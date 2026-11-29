@@ -36,7 +36,7 @@ class ConfigStore {
 
   static const String termsOfServiceUrl = String.fromEnvironment(
     'TERMS_OF_SERVICE_URL',
-    defaultValue: '',
+    defaultValue: 'https://vartalap.one9x.org/terms',
   );
 
   // --- Runtime state (needs async init) ----------------------------------

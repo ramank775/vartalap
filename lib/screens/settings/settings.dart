@@ -23,7 +23,9 @@ import 'package:vartalap/screens/qr/qr.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/push_service.dart';
+import 'package:vartalap/services/crash_reports.dart' show kCrashReportsTo;
 import 'package:vartalap/services/v2_archive.dart';
+import 'package:vartalap/utils/url_helper.dart';
 import 'package:vartalap/widgets/Inherited/app_services.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/avator.dart';
@@ -698,6 +700,25 @@ class _HelpPageState extends State<_HelpPage> {
             applicationVersion:
                 info == null ? null : '${info.version}+${info.buildNumber}',
           ),
+        ),
+        ListTile(
+          leading:
+              Icon(Icons.privacy_tip_outlined, color: scheme.onSurfaceVariant),
+          title: const Text('Privacy policy'),
+          onTap: () => launchUrl(ConfigStore.privacyPolicyUrl),
+        ),
+        ListTile(
+          leading: Icon(Icons.gavel_outlined, color: scheme.onSurfaceVariant),
+          title: const Text('Terms of use'),
+          onTap: () => launchUrl(ConfigStore.termsOfServiceUrl),
+        ),
+        // IT Rules 2021: the Grievance Officer's contact, in the app too.
+        ListTile(
+          leading: Icon(Icons.mail_outline, color: scheme.onSurfaceVariant),
+          title: const Text('Contact us'),
+          subtitle: const Text('Questions, complaints, grievances: '
+              '$kCrashReportsTo'),
+          onTap: () => launchUrl('mailto:$kCrashReportsTo'),
         ),
         if (kDebugMode)
           ListTile(
