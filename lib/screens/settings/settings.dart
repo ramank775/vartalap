@@ -23,7 +23,7 @@ import 'package:vartalap/screens/qr/qr.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/push_service.dart';
-import 'package:vartalap/services/crash_reports.dart' show kCrashReportsTo;
+import 'package:vartalap/services/crash_reports.dart' show kContactEmail;
 import 'package:vartalap/services/v2_archive.dart';
 import 'package:vartalap/utils/url_helper.dart';
 import 'package:vartalap/widgets/Inherited/app_services.dart';
@@ -717,8 +717,8 @@ class _HelpPageState extends State<_HelpPage> {
           leading: Icon(Icons.mail_outline, color: scheme.onSurfaceVariant),
           title: const Text('Contact us'),
           subtitle: const Text('Questions, complaints, grievances: '
-              '$kCrashReportsTo'),
-          onTap: () => launchUrl('mailto:$kCrashReportsTo'),
+              '$kContactEmail'),
+          onTap: () => launchUrl('mailto:$kContactEmail'),
         ),
         if (kDebugMode)
           ListTile(

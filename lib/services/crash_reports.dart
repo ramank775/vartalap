@@ -19,8 +19,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// The project's address, as on the website.
-const kCrashReportsTo = 'vartalap@one9x.org';
+/// Where crash, error and connection reports go (owner, 2026-11-29).
+const kCrashReportsTo = 'reports-vartalap@one9x.org';
+
+/// Questions and complaints: the Grievance Officer's address, as on the
+/// website (decision 270).
+const kContactEmail = 'vartalap@one9x.org';
 
 class CrashReports {
   /// `<files dir>/crash_reports`, where `Application.kt` writes too. Each

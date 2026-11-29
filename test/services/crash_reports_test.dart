@@ -120,7 +120,7 @@ void main() {
 
     final [(method, mail)] = handOffs;
     expect(method, 'email');
-    expect(mail['to'], 'vartalap@one9x.org');
+    expect(mail['to'], 'reports-vartalap@one9x.org');
     expect(mail['subject'], 'Vartalap crash report (build 80)',
         reason: 'the newest report\'s build');
     expect(
