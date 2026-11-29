@@ -70,6 +70,13 @@ class WsTransport implements Transport {
   int _reconnectAttempt = 0;
   Timer? _reconnectTimer;
 
+  /// Why the upgrade keeps failing: the last error (the cause, unwrapped
+  /// from web_socket_channel's exception), how many failed in a row and
+  /// since when. Set before the `disconnected` it causes, so a
+  /// listener of [state] reads it; cleared once one succeeds or on
+  /// [stop]. The chat list says why from it (decision 269).
+  ({Object error, int count, DateTime since})? failure;
+
   /// Random source for backoff jitter. Seedable for deterministic tests
   /// (though the transport tests don't currently exercise backoff).
   final Random _rng;
@@ -142,6 +149,7 @@ class WsTransport implements Transport {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _reconnectAttempt = 0;
+    failure = null;
     await _closeChannel();
     _buffering = false;
     _pushBuffer.clear();
@@ -189,6 +197,9 @@ class WsTransport implements Transport {
         protocols: ['accesskey.$token'],
         headers: appBuild?.headers,
         pingInterval: const Duration(seconds: 30),
+        // A network that drops packets would otherwise hold "Connecting…"
+        // for the OS's TCP timeout, about two minutes per attempt.
+        connectTimeout: const Duration(seconds: 20),
       );
       // web_socket_channel v3: `ready` completes once the upgrade succeeds.
       await socket.ready;
@@ -198,6 +209,7 @@ class WsTransport implements Transport {
       }
       _channel = socket;
       _reconnectAttempt = 0;
+      failure = null;
       // Arm the buffer BEFORE announcing `connected` so any frame the
       // server sends out the gate is captured rather than fanned out.
       // The state-stream listener will trigger a sync pull and call
@@ -220,9 +232,15 @@ class WsTransport implements Transport {
       // Upgrade failed (401, DNS, refused, etc.). Schedule reconnect.
       // ignore: avoid_print
       print('WsTransport: connect failed: $e');
+      final f = failure;
+      failure = (
+        error: e is WebSocketChannelException ? (e.inner ?? e) : e,
+        count: (f?.count ?? 0) + 1,
+        since: f?.since ?? DateTime.now()
+      );
       _setState(TransportState.disconnected);
       // Decision 192: this build is refused; retrying cannot change that.
-      if (_upgradeStatus(e) == 426) {
+      if (upgradeStatus(e) == 426) {
         appBuild?.observe(426, null);
         return;
       }
@@ -230,7 +248,7 @@ class WsTransport implements Transport {
       // WS_REAUTH_REQUIRED: ask for a refresh like that frame does, or
       // this retries the dead key forever and nothing arrives until a
       // send fails. The reconnect picks up the new key.
-      if (_upgradeStatus(e) == 401 && !_reauthCtrl.isClosed) {
+      if (upgradeStatus(e) == 401 && !_reauthCtrl.isClosed) {
         _reauthCtrl.add(null);
       }
       _scheduleReconnect();
@@ -238,7 +256,7 @@ class WsTransport implements Transport {
   }
 
   /// The HTTP status a refused upgrade answered with, if any.
-  static int? _upgradeStatus(Object e) {
+  static int? upgradeStatus(Object e) {
     final cause = e is WebSocketChannelException ? e.inner : e;
     return cause is WebSocketException ? cause.httpStatusCode : null;
   }

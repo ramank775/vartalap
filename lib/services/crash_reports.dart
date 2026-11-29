@@ -1,8 +1,10 @@
 /// Crash and error reports, the app's own (decision 214 took Sentry out).
 ///
 /// Uncaught Dart errors (here) and Android crashes (`Application.kt`) are
-/// written to files on the phone. On the next start the home screen asks
-/// once; on Send it opens the phone's email app with them filled in, to
+/// written to files on the phone. A Dart error in the open app offers
+/// "Report" at once ([onRecorded]); what is left, and Android's crashes,
+/// the home screen asks about once at the next start. On Send it opens
+/// the phone's email app with them filled in, to
 /// [kCrashReportsTo], for the user to read and send (owner: "start with a
 /// simple mail"). Either way they then leave the phone. A report is the
 /// app build, Android version, device model, the time and the error's type
@@ -59,6 +61,11 @@ class CrashReports {
 
   final _seen = <String>{};
 
+  /// Told, on a later event, each time [record] keeps a new report: the
+  /// open app offers to send it then (decision 269). Unset in engines with
+  /// no screen; theirs wait for the next start.
+  void Function()? onRecorded;
+
   /// There once "Don't show this again" was ticked: nothing is kept or
   /// asked about after. Not a `.txt`, so never a report.
   File get _off => File('${dir.path}/off');
@@ -106,7 +113,18 @@ class CrashReports {
         ms++; // two in one millisecond
       }
       File('${dir.path}/$ms.dart.txt').writeAsStringSync('$build\n$trace');
-    } catch (_) {}
+    } catch (_) {
+      return;
+    }
+    final told = onRecorded;
+    // Not now: this may run inside a build or layout.
+    if (told != null) {
+      Future(() {
+        try {
+          told();
+        } catch (_) {}
+      });
+    }
   }
 
   /// The reports on the phone, oldest first.
@@ -189,15 +207,33 @@ class CrashReports {
     }
     if (ok == true) {
       final device = await this.device().catchError((_) => <String, String>{});
-      final mail = this.mail(reports, device);
-      var taken = false;
-      try {
-        taken = await handOff('email', mail) || await handOff('share', mail);
-      } catch (_) {}
-      if (!taken) return;
+      if (!await _send(mail(reports, device))) return;
     }
     _delete(reports);
   }
+
+  /// [text] to [kCrashReportsTo] under [subject], after a line with the
+  /// build, Android version and model, in an email app else the share
+  /// sheet. False when nothing took it.
+  Future<bool> mailUs(String subject, String text) async {
+    final device = await this.device().catchError((_) => <String, String>{});
+    return _send({
+      'to': kCrashReportsTo,
+      'subject': subject,
+      'body': '${_deviceLine(device)}, build $build\n\n$text',
+    });
+  }
+
+  Future<bool> _send(Map<String, String> mail) async {
+    try {
+      return await handOff('email', mail) || await handOff('share', mail);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static String _deviceLine(Map<String, String> device) =>
+      'Android ${device['android'] ?? '?'}, ${device['model'] ?? '?'}';
 
   void _delete(List<File> reports) {
     for (final f in reports) {
@@ -208,10 +244,7 @@ class CrashReports {
   /// One mail for [reports], newest first, its body cut at [maxBody].
   Map<String, String> mail(List<File> reports, Map<String, String> device) {
     var newestBuild = '';
-    final body = StringBuffer(
-      'Android ${device['android'] ?? '?'}, '
-      '${device['model'] ?? '?'}\n',
-    );
+    final body = StringBuffer('${_deviceLine(device)}\n');
     for (final file in reports.reversed) {
       final [ms, kind, ...] = file.uri.pathSegments.last.split('.');
       final text = file.readAsStringSync();

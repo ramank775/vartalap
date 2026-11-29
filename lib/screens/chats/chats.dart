@@ -27,6 +27,7 @@ import 'package:vartalap/screens/invites/invites.dart';
 import 'package:vartalap/screens/settings/settings.dart';
 import 'package:vartalap/screens/starred/starred.dart';
 import 'package:vartalap/screens/battery/background_access.dart';
+import 'package:vartalap/screens/chats/connection_banner.dart';
 import 'package:vartalap/screens/update/app_update.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
@@ -160,6 +161,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         context, wsTransport, chatColors, channels),
             body: Column(children: [
               AppUpdateBanner(appBuild: widget.config.appBuild),
+              ConnectionBanner(
+                  ws: wsTransport,
+                  rest: AppServicesProvider.maybeOf(context)?.restTransport),
               BackgroundAccessBanner(
                   push: AppServicesProvider.maybeOf(context)?.pushService),
               // decision 219: whoever wants to chat, above the chats
@@ -629,6 +633,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
     List<ChannelListEntry> channels,
   ) {
     final scheme = Theme.of(context).colorScheme;
+    final rest = AppServicesProvider.maybeOf(context)?.restTransport;
     return AppBar(
       title: StreamBuilder<TransportState>(
         stream: wsTransport?.state,
@@ -654,18 +659,24 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   children: [
                     Text(widget.config.packageInfo.appName),
                     if (state != TransportState.connected)
-                      Text(
-                        _statusLabel(state),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.normal,
-                          // On the app bar, so its foreground, not
-                          // onSurface (dark on the green bar).
-                          color: (Theme.of(context)
-                                      .appBarTheme
-                                      .foregroundColor ??
-                                  scheme.onSurface)
-                              .withValues(alpha: 0.8),
+                      // the phone's network too: "Waiting for network…"
+                      StreamBuilder<TransportState>(
+                        stream: rest?.state,
+                        builder: (context, _) => Text(
+                          rest?.currentState == TransportState.disconnected
+                              ? 'Waiting for network…'
+                              : 'Connecting…',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.normal,
+                            // On the app bar, so its foreground, not
+                            // onSurface (dark on the green bar).
+                            color: (Theme.of(context)
+                                        .appBarTheme
+                                        .foregroundColor ??
+                                    scheme.onSurface)
+                                .withValues(alpha: 0.8),
+                          ),
                         ),
                       ),
                   ],
@@ -730,17 +741,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
         return colors.statusConnecting;
       case TransportState.disconnected:
         return colors.statusDisconnected;
-    }
-  }
-
-  static String _statusLabel(TransportState state) {
-    switch (state) {
-      case TransportState.connecting:
-        return 'Connecting…';
-      case TransportState.disconnected:
-        return 'Waiting for network…';
-      case TransportState.connected:
-        return '';
     }
   }
 

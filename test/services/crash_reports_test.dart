@@ -49,6 +49,27 @@ void main() {
         reason: 'a crash loop does not fill the phone');
   });
 
+  test('a new report is told at once, a repeat is not', () async {
+    var told = 0;
+    reports.onRecorded = () => told++;
+    final stack = StackTrace.current;
+    reports.record(StateError('a'), stack);
+    reports.record(StateError('a'), stack);
+    expect(told, 0, reason: 'never inside record: it may be in a build');
+    await Future<void>.delayed(Duration.zero);
+    expect(told, 1);
+  });
+
+  test('mailUs sends any text with the phone and build on top', () async {
+    expect(await reports.mailUs('Subject', 'what happened'), isTrue);
+    final (method, mail) = handOffs.single;
+    expect(method, 'email');
+    expect(mail['to'], kCrashReportsTo);
+    expect(mail['subject'], 'Subject');
+    expect(mail['body'],
+        'Android 7.0 (API 24), Xiaomi Redmi 4, build 3.0.0+90\n\nwhat happened');
+  });
+
   Future<BuildContext> home(WidgetTester tester) async {
     late BuildContext context;
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (ctx) {

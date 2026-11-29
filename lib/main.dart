@@ -834,6 +834,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   // pushed on top of the chat list (Profile, Settings, …) survive the
   // logout and the user has to back out of them manually.
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+
+  /// A "Report" snack bar is up: one at a time, however many errors.
+  bool _reportOffered = false;
 
   /// A `vartalap://u/` profile link (decision 152) waiting for a signed
   /// in user with a handle: opened from the camera, a browser or chat.
@@ -855,6 +859,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     IsolateNameServer.removePortNameMapping(_actionPort);
     IsolateNameServer.registerPortWithName(_actions.sendPort, _actionPort);
     _actions.listen(_onNotificationAction);
+    CrashReports.instance?.onRecorded = _offerReport;
     // Cold start: Flutter hands the link over as the initial route.
     final initial = WidgetsBinding.instance.platformDispatcher.defaultRouteName;
     if (parseUsernameLink(initial) != null) _pendingLink = initial;
@@ -1178,6 +1183,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
             theme: VartalapTheme.light.data,
             darkTheme: VartalapTheme.dark.data,
             navigatorKey: _navKey,
+            scaffoldMessengerKey: _messenger,
             navigatorObservers: [chatRouteObserver],
             builder: (context, child) => _SystemBars(
                 child: AppUpdateGate(
@@ -1230,9 +1236,36 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       );
   }
 
+  /// An error was just kept: offer to send it now rather than at the next
+  /// start (decision 269). Report opens the usual dialog; ignored, it
+  /// waits for the next start as before.
+  void _offerReport() {
+    final messenger = _messenger.currentState;
+    if (_reportOffered || messenger == null) return;
+    _reportOffered = true;
+    messenger
+        .showSnackBar(SnackBar(
+          content: const Text('Vartalap ran into a problem'),
+          duration: const Duration(seconds: 8),
+          persist: false,
+          action: SnackBarAction(
+            label: 'Report',
+            onPressed: () {
+              final context = _navKey.currentContext;
+              if (context != null) CrashReports.instance?.offer(context);
+            },
+          ),
+        ))
+        .closed
+        .then((_) => _reportOffered = false);
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (CrashReports.instance?.onRecorded == _offerReport) {
+      CrashReports.instance?.onRecorded = null;
+    }
     _markOnScreen(false);
     _onScreen.close();
     IsolateNameServer.removePortNameMapping(_actionPort);

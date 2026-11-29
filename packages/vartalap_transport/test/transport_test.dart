@@ -819,6 +819,26 @@ void _appBuildTests() {
     expect(server.attempts, 2);
   });
 
+  test('a refused upgrade is kept as the failure until one succeeds',
+      () async {
+    final server = _WsEchoServer()..refuseWith = 403;
+    await server.start();
+    addTearDown(server.stop);
+    final transport = WsTransport(endpoint: server.uri, auth: _FakeAuth('a'));
+    addTearDown(transport.dispose);
+
+    await transport.start();
+    expect(transport.failure?.count, 1);
+    expect(WsTransport.upgradeStatus(transport.failure!.error), 403,
+        reason: "the cause, not web_socket_channel's wrapper");
+
+    server.refuseWith = null;
+    await transport.state
+        .firstWhere((s) => s == TransportState.connected)
+        .timeout(const Duration(seconds: 5));
+    expect(transport.failure, isNull);
+  });
+
   group('AppBuild (decision 192)', () {
     test('the socket sends the build and stops retrying once refused',
         () async {
