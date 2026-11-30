@@ -1672,6 +1672,10 @@ this network…", `device` "…from this phone today…", `unattested` "Too
 many sign-in attempts right now…". There is no cap on everyone together:
 real sign-ups are never refused because others signed up.
 
+Decision 282: a number the operator lists with a fixed code (the app
+reviewers' sign-in in Play Console) spends none of these budgets: it
+sends nothing, and its code is checked on the server.
+
 Implementation: sliding-window counters in Redis, key
 `otp:rate:phone:<phone>` and `otp:rate:ip:<ip>`. On in-memory
 fallback (small deployments without Redis), limits apply per
