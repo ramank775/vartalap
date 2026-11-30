@@ -15,6 +15,10 @@ discovery, and account lifecycle.
 revision).
 
 **Changelog:**
+- **Decision 278 (2026-11-30):** OTP device attestation. New
+  `POST /v3.0/auth/otp/challenge` (§3.4); `/otp/send` takes an optional
+  `attestation` (§3.1); sends without a valid one share one hourly budget
+  (§10.1).
 - **v1.1 (2026-09-20):** Greenfield end-state identity model.
   `username` is **required** and is the primary public identifier —
   a mandatory, non-skippable "choose username" step follows signup,
@@ -417,6 +421,7 @@ account) and login (phone has an account).
 |---|---|---|---|
 | `phone` | string | yes | E.164 format. Server rejects non-E.164 with `INVALID_PHONE_FORMAT`. |
 | `deviceId` | string | yes | Client-generated UUIDv7 stable for the lifetime of the install. Persisted in `flutter_secure_storage`. Used to bind sessions to a device. |
+| `attestation` | object | no | Decision 278: `{"challenge": "<from §3.4, as issued>", "chain": ["<base64 DER>", ...]}`, the Android Key Attestation chain of a keystore key made over the decoded challenge, leaf first (`KeyStore.getCertificateChain` order), at most 10 certificates. |
 
 **Success response `200 OK`:**
 ```json
@@ -445,6 +450,20 @@ it with a default of `false` and never branched on it), same rate-limit
 budgets, same work. The client learns whether the account is new only
 from `/verify` (`isNew`, `username`; `username: null` means the
 choose-username step is next, §2.4).
+
+**Attestation (decision 278).** With `--otp-attestation=on` the server
+checks `attestation`: the challenge was issued by §3.4 and not used
+before; every certificate is signed by the next and none is on Google's
+revocation list (https://android.googleapis.com/attestation/status,
+fetched daily); the last one carries a Google attestation root key; the
+leaf's KeyDescription says TrustedEnvironment or StrongBox, holds the
+challenge, and names the package (`--attestation-package`) and one of
+its signing certificates (`--attestation-cert-digests`, SHA-256). The
+boot state is logged, not judged. A send that fails any of these, or
+carries none (builds up to 90), is not refused: it spends the shared
+unattested budget as well (§10.1), and so do its `/resend`s. The client
+never waits on attestation to sign in: when it can't attest (no hardware
+attestation, a §3.4 error) it sends without.
 
 **Errors:** see §11.
 
@@ -559,6 +578,21 @@ starts over with `/send`, as it does for the other 404/410/423 answers.
 session — the OTP attempt count from §6 carries forward. A user can
 resend subject to the per-phone and per-IP SMS budgets. Neither the expiry
 nor the wrong-code counter resets.
+
+### 3.4 `POST /v3.0/auth/otp/challenge`
+
+Decision 278. A one-time challenge for the §3.1 `attestation`. Body `{}`.
+
+**Success response `200 OK`:**
+```json
+{ "challenge": "q3Xo4l0yX9cH8m2Vb6e1p0rTqK5w7ZsN3uYdJf2aLkE", "expiresInSec": 600 }
+```
+
+`challenge` is 32 random bytes, base64url without padding; the client
+passes the decoded bytes to `KeyGenParameterSpec.Builder.setAttestationChallenge`
+and sends the string back unchanged. It is good for one `/send` within
+`expiresInSec`. Per IP: 3 x `--otp-rate-ip-hour` an hour, then
+`429 OTP_RATE_LIMITED`.
 
 ---
 
@@ -1623,6 +1657,7 @@ below.
 | Per phone | 5 sends | rolling 1h | `--otp-rate-phone-hour` |
 | Per phone | 15 sends | rolling 24h | `--otp-rate-phone-day` |
 | Per IP | 20 sends | rolling 1h | `--otp-rate-ip-hour` |
+| All sends without a valid attestation, together (decision 278) | 20 sends | 1h | `--otp-rate-unattested-hour` (`OTP_RATE_UNATTESTED_HOUR`), with `--otp-attestation=on` (`OTP_ATTESTATION`) |
 
 Implementation: sliding-window counters in Redis, key
 `otp:rate:phone:<phone>` and `otp:rate:ip:<ip>`. On in-memory
