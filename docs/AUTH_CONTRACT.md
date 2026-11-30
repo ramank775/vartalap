@@ -15,6 +15,9 @@ discovery, and account lifecycle.
 revision).
 
 **Changelog:**
+- **Decision 279 (2026-11-30):** tighter per-person OTP budgets, a
+  per-install budget, IPv6 counted per /64, and 429 messages the app
+  shows as is (§10.1). No cap on everyone together.
 - **Decision 278 (2026-11-30):** OTP device attestation. New
   `POST /v3.0/auth/otp/challenge` (§3.4); `/otp/send` takes an optional
   `attestation` (§3.1); sends without a valid one share one hourly budget
@@ -1654,10 +1657,20 @@ below.
 
 | Scope | Limit | Window | Flag |
 |---|---|---|---|
-| Per phone | 5 sends | rolling 1h | `--otp-rate-phone-hour` |
-| Per phone | 15 sends | rolling 24h | `--otp-rate-phone-day` |
-| Per IP | 20 sends | rolling 1h | `--otp-rate-ip-hour` |
+| Per phone | 3 sends | rolling 1h | `--otp-rate-phone-hour` |
+| Per phone | 5 sends | rolling 24h | `--otp-rate-phone-day` |
+| Per IP (IPv6: per /64) | 10 sends | rolling 1h | `--otp-rate-ip-hour` |
+| Per IP (IPv6: per /64) | 30 sends | rolling 24h | `--otp-rate-ip-day` |
+| Per install (`deviceId`, `/send` only) | 5 sends | rolling 24h | `--otp-rate-device-day` |
 | All sends without a valid attestation, together (decision 278) | 20 sends | 1h | `--otp-rate-unattested-hour` (`OTP_RATE_UNATTESTED_HOUR`), with `--otp-attestation=on` (`OTP_ATTESTATION`) |
+
+Decision 279: an IPv6 address counts as its /64 (a phone or a home gets a
+whole /64, so per address it could rotate past the per-IP budgets), for
+every per-IP budget. Each OTP 429 carries a message the app shows as is,
+by `scope`: `phone` "Too many codes sent to this number…", `ip` "…from
+this network…", `device` "…from this phone today…", `unattested` "Too
+many sign-in attempts right now…". There is no cap on everyone together:
+real sign-ups are never refused because others signed up.
 
 Implementation: sliding-window counters in Redis, key
 `otp:rate:phone:<phone>` and `otp:rate:ip:<ip>`. On in-memory

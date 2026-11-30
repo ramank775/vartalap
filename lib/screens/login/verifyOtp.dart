@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/theme/theme.dart';
+import 'package:vartalap_transport/vartalap_transport.dart';
 
 class VerifyOtpScreen extends StatefulWidget {
   final AuthService authService;
@@ -73,7 +74,10 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
         SnackBar(content: Text('Code sent to ${widget.phone}')),
       );
     } catch (e) {
-      _showError(['Unable to resend the code.', e.toString()]);
+      // decision 279: the server says which limit, in words for people
+      _showError(e is AuthClientException && e.isRateLimited
+          ? [e.message ?? 'Too many attempts. Please try again later.']
+          : ['Unable to resend the code.', e.toString()]);
     } finally {
       if (mounted) setState(() => _resending = false);
     }

@@ -151,6 +151,22 @@ void main() {
     expect(find.text('Resend code in 0:30'), findsOneWidget);
   });
 
+  testWidgets('a rate limit shows the server\'s words, not the exception',
+      (tester) async {
+    final auth = _FakeAuthService()
+      ..sendError = const AuthClientException('sendOtp', 429,
+          'OTP_RATE_LIMITED', 'Too many codes sent to this number.');
+    await pumpLogin(tester, authService: auth);
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Phone number'), '9999999999');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Too many codes sent to this number.'), findsOneWidget);
+    expect(find.textContaining('AuthClientException'), findsNothing);
+  });
+
   test('country lookups', () {
     expect(countryForIso('in')!.flag, '\u{1F1EE}\u{1F1F3}');
     expect(countryForDialCode('44')!.iso, 'GB');
@@ -164,6 +180,9 @@ class _FakeAuthService extends AuthService {
   final List<String> sentPhones = [];
   final List<String> resentPhones = [];
 
+  /// Thrown by [sendOtp] when set.
+  Object? sendError;
+
   _FakeAuthService()
       : super(
           client: AuthClient(baseUrl: Uri.parse('https://example.invalid')),
@@ -173,6 +192,7 @@ class _FakeAuthService extends AuthService {
   @override
   Future<OtpSendResult> sendOtp(String phone) async {
     sentPhones.add(phone);
+    if (sendError != null) throw sendError!;
     return const OtpSendResult(
       sessionId: 'sess-1',
       retryAfter: Duration(seconds: 30),

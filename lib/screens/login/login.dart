@@ -11,6 +11,7 @@ import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/utils/countries.dart';
 import 'package:vartalap/utils/phone_number.dart';
 import 'package:vartalap/widgets/app_logo.dart';
+import 'package:vartalap_transport/vartalap_transport.dart';
 
 class LoginScreen extends StatefulWidget {
   final AuthService authService;
@@ -110,11 +111,14 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
-      _showError([
-        'Unable to send one-time password.',
-        'Please verify the phone number and try again.',
-        e.toString(),
-      ]);
+      // decision 279: the server says which limit, in words for people
+      _showError(e is AuthClientException && e.isRateLimited
+          ? [e.message ?? 'Too many attempts. Please try again later.']
+          : [
+              'Unable to send one-time password.',
+              'Please verify the phone number and try again.',
+              e.toString(),
+            ]);
     }
   }
 
