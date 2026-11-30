@@ -29,6 +29,7 @@ void main() {
             jsonDecode(await utf8.decodeStream(req)) as Map<String, dynamic>;
         expect(body['phone'], '+919876543210');
         expect(body['deviceId'], 'device-001');
+        expect(body.containsKey('attestation'), isFalse);
         _respond(req, 200, {
           'sessionId': 'sess-123',
           'resendAfterSec': 30,
@@ -40,6 +41,34 @@ void main() {
       expect(result.sessionId, 'sess-123');
       expect(result.retryAfter, const Duration(seconds: 30));
       expect(result.expiresIn, const Duration(seconds: 600));
+    });
+
+    test('an attestation goes in the body as given (decision 278)', () async {
+      const attestation = {
+        'challenge': 'nonce_1',
+        'chain': ['bGVhZg==', 'cm9vdA=='],
+      };
+      server.handler = (req) async {
+        final body =
+            jsonDecode(await utf8.decodeStream(req)) as Map<String, dynamic>;
+        expect(body['attestation'], attestation);
+        _respond(req, 200, {
+          'sessionId': 'sess-123',
+          'resendAfterSec': 30,
+          'expiresInSec': 600,
+        });
+      };
+      await client.sendOtp(phone: '+919876543210', attestation: attestation);
+    });
+
+    test('otpChallenge posts to the challenge endpoint (decision 278)',
+        () async {
+      server.handler = (req) async {
+        expect(req.method, 'POST');
+        expect(req.uri.path, '/v3.0/auth/otp/challenge');
+        _respond(req, 200, {'challenge': 'nonce_1', 'expiresInSec': 600});
+      };
+      expect(await client.otpChallenge(), 'nonce_1');
     });
 
     test('429 throws AuthClientException with rate-limit info', () async {

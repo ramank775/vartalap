@@ -115,8 +115,21 @@ class AuthClient implements AuthTokenProvider {
 
   // ---- AUTH_CONTRACT endpoints -----------------------------------------
 
-  /// `POST /v3.0/auth/otp/send` — AUTH_CONTRACT §3.1.
-  Future<OtpSendResult> sendOtp({required String phone}) async {
+  /// `POST /v3.0/auth/otp/challenge` (decision 278): a single-use nonce,
+  /// base64url, for the Key Attestation that goes with [sendOtp].
+  Future<String> otpChallenge() async {
+    final resp = await _post('/v3.0/auth/otp/challenge', body: {});
+    _assertOk(resp, 'otpChallenge');
+    return _decodeJson(resp)['challenge'] as String;
+  }
+
+  /// `POST /v3.0/auth/otp/send` — AUTH_CONTRACT §3.1. [attestation] is
+  /// `{challenge, chain}` (decision 278); without it the server still
+  /// sends, from a small shared budget.
+  Future<OtpSendResult> sendOtp({
+    required String phone,
+    Map<String, Object?>? attestation,
+  }) async {
     final did = _deviceId;
     if (did == null) {
       throw StateError('AuthClient.sendOtp: deviceId not set');
@@ -124,6 +137,7 @@ class AuthClient implements AuthTokenProvider {
     final resp = await _post('/v3.0/auth/otp/send', body: {
       'phone': phone,
       'deviceId': did,
+      if (attestation != null) 'attestation': attestation,
     });
     _assertOk(resp, 'sendOtp');
     return OtpSendResult._fromJson(_decodeJson(resp));

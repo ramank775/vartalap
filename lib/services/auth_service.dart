@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
@@ -63,9 +64,16 @@ enum Discoverability {
 /// The server's `chosen` list limit.
 const int kChosenPhonesMax = 500;
 
+/// Decision 278: an Android Key Attestation chain (leaf first) whose
+/// leaf certifies [challenge] (KeyAttestation.kt).
+Future<List<Uint8List>> _keyAttestation(Uint8List challenge) async =>
+    (await const MethodChannel('vartalap/attest')
+        .invokeListMethod<Uint8List>('chain', challenge))!;
+
 class AuthService {
   final AuthClient _client;
   final FlutterSecureStorage _storage;
+  final Future<List<Uint8List>> Function(Uint8List challenge) _attest;
 
   /// Emits [true] after a successful [verifyOtp]; emits [false] after
   /// [logout]. Consumed by `main.dart` to route between login and the
@@ -125,7 +133,9 @@ class AuthService {
   AuthService({
     required AuthClient client,
     FlutterSecureStorage? storage,
+    Future<List<Uint8List>> Function(Uint8List challenge)? attest,
   })  : _client = client,
+        _attest = attest ?? _keyAttestation,
         _storage = storage ??
             const FlutterSecureStorage(
                 aOptions: AndroidOptions(resetOnError: false));
@@ -383,11 +393,33 @@ class AuthService {
   /// verify-OTP screen doesn't need to carry it.
   Future<OtpSendResult> sendOtp(String phone) async {
     _phoneNumber = phone;
-    final result = await _client.sendOtp(phone: phone);
+    final result =
+        await _client.sendOtp(phone: phone, attestation: await _attestation());
     _otpSessionId = result.sessionId;
     await _storage.write(key: _keyOtpSessionId, value: result.sessionId);
     await _storage.write(key: _keyOtpPhone, value: phone);
     return result;
+  }
+
+  /// Decision 278: proof that a real phone asks for the code, or null
+  /// (an older server, no hardware attestation, too slow). The server
+  /// sends without it too, from a small shared budget, so sign-in never
+  /// waits on it.
+  Future<Map<String, Object?>?> _attestation() async {
+    try {
+      return await () async {
+        final challenge = await _client.otpChallenge();
+        final chain =
+            await _attest(base64Url.decode(base64Url.normalize(challenge)));
+        return {
+          'challenge': challenge,
+          'chain': [for (final cert in chain) base64.encode(cert)],
+        };
+      }()
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Resend on the OTP screen: the same session (§3.3), so the wrong-code

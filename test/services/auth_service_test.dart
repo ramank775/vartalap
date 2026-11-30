@@ -5,6 +5,7 @@
 library vartalap.services.auth_service_test;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -173,6 +174,48 @@ void main() {
       ]);
       expect(again.sessionId, 'otp-2');
       await auth.dispose();
+    });
+
+    test('sendOtp attests when it can and sends without it otherwise '
+        '(decision 278)', () async {
+      final client = _FakeAuthClient()..challenge = 'AAECAw';
+      Uint8List? certified;
+      final auth = AuthService(
+        client: client,
+        storage: _InMemoryStorage(),
+        attest: (challenge) async {
+          certified = challenge;
+          return [
+            Uint8List.fromList([1, 2]),
+            Uint8List.fromList([3])
+          ];
+        },
+      );
+      await auth.init();
+      await auth.sendOtp('+911234567890');
+      expect(certified, [0, 1, 2, 3], reason: 'the decoded base64url nonce');
+      expect(client.attestations.last, {
+        'challenge': 'AAECAw',
+        'chain': ['AQI=', 'Aw=='],
+      });
+
+      // a phone without hardware attestation still gets its code
+      final unattested = AuthService(
+        client: client,
+        storage: _InMemoryStorage(),
+        attest: (_) async => throw StateError('no attestation'),
+      );
+      await unattested.init();
+      await unattested.sendOtp('+911234567890');
+      expect(client.attestations.last, isNull);
+
+      // so does one talking to an older server
+      client.challenge = null;
+      await auth.sendOtp('+911234567890');
+      expect(client.attestations.last, isNull);
+      expect(client.calls, ['send', 'send', 'send']);
+      await auth.dispose();
+      await unattested.dispose();
     });
 
     test('discoverability: chosen numbers go hashed, stay on this phone, '
@@ -395,6 +438,17 @@ class _FakeAuthClient extends AuthClient {
   int? resendStatus;
   int _sessions = 0;
 
+  /// What otpChallenge answers; null = an older server without it (404).
+  String? challenge;
+
+  /// The attestation of each sendOtp, in order.
+  final List<Map<String, Object?>?> attestations = [];
+
+  @override
+  Future<String> otpChallenge() async =>
+      challenge ??
+      (throw AuthClientException('otpChallenge', 404, 'NOT_FOUND', null));
+
   _FakeAuthClient() : super(baseUrl: Uri.parse('https://example.invalid'));
 
   /// The last setDiscoverability: [mode, phoneHashes].
@@ -435,8 +489,12 @@ class _FakeAuthClient extends AuthClient {
   }
 
   @override
-  Future<OtpSendResult> sendOtp({required String phone}) async {
+  Future<OtpSendResult> sendOtp({
+    required String phone,
+    Map<String, Object?>? attestation,
+  }) async {
     calls.add('send');
+    attestations.add(attestation);
     _sessions += 1;
     return OtpSendResult(
       sessionId: 'otp-$_sessions',
