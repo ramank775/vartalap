@@ -264,6 +264,27 @@ void main() {
     expect(svc.calls.last, 'post(Diwali, [/photos/a.jpg, /photos/c.jpg], {1})');
   });
 
+  testWidgets('one photo: the caption appears and the bar under it still works',
+      (tester) async {
+    final svc = _FakeChat();
+    await _pump(
+        tester,
+        PostComposerScreen(
+          chatService: svc,
+          photo: true,
+          pickPhotos: (camera, max) async => ['/photos/c.jpg'],
+        ));
+    await tester.tap(find.text('Choose from gallery'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(TextField), findsOneWidget, reason: 'the caption');
+    expect(find.widgetWithText(TextButton, 'All contacts'), findsOneWidget);
+    expect(send(tester).onPressed, isNotNull);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(svc.calls.last, 'post(, [/photos/c.jpg], null)');
+  });
+
   testWidgets('nobody to share with: the composer says so and will not post',
       (tester) async {
     final svc = _FakeChat()..lastAudience = {3};

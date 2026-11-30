@@ -490,6 +490,10 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
   Widget _bottomBar() {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
+      // Keyed: the caption that appears above it with the first photo is a
+      // Padding too, and without a key it would take this element, so the bar
+      // was built anew and listened to the one-listener `_labels` again.
+      key: const ValueKey('bottom-bar'),
       padding: const EdgeInsets.all(kSpaceSm),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
