@@ -70,6 +70,19 @@ void main() {
         'Android 7.0 (API 24), Xiaomi Redmi 4, build 3.0.0+90\n\nwhat happened');
   });
 
+  test('mailFile attaches a file: an email app, else the share sheet (281)',
+      () async {
+    final log = File('${dir.path}/log.txt')..writeAsStringSync('x');
+    takes = {'emailFile': false, 'shareFile': true};
+    expect(await reports.mailFile('Logs', 'when?\n', log), isTrue);
+    expect(handOffs.map((h) => h.$1), ['emailFile', 'shareFile']);
+    final mail = handOffs.last.$2;
+    expect(mail['to'], kCrashReportsTo);
+    expect(mail['file'], log.path);
+    expect(mail['body'],
+        'when?\n---\nAndroid 7.0 (API 24), Xiaomi Redmi 4, build 3.0.0+90');
+  });
+
   Future<BuildContext> home(WidgetTester tester) async {
     late BuildContext context;
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (ctx) {

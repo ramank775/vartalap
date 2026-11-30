@@ -45,6 +45,7 @@ import 'package:vartalap/services/account_db.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/crash_reports.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/services/device_contacts.dart';
 import 'package:vartalap/services/live_location.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
@@ -62,7 +63,11 @@ import 'package:workmanager/workmanager.dart' as wm show BackoffPolicy;
 
 final ConfigStore configStore = ConfigStore();
 
-void main(List<String> args) async {
+// Each entry point runs in TesterLog.zoned: tester mode logs its prints
+// (decision 281).
+void main(List<String> args) => TesterLog.zoned(() => _main(args));
+
+Future<void> _main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   // The system photo picker (redacts GPS, no storage permission) for
   // photos *and* videos; the plugin's default is a generic file browser.
@@ -96,24 +101,27 @@ void main(List<String> args) async {
 /// is the periodic check for messages (decision 201).
 @pragma('vm:entry-point')
 void backgroundJob() {
-  Workmanager().executeTask((task, _) async {
-    DartPluginRegistrant.ensureInitialized();
-    // The app on screen has its socket, and says itself what came.
-    if (IsolateNameServer.lookupPortByName(_onScreenPort) != null) return true;
-    final services = await initializeApp(background: true, pushEvents: false);
-    if (task != AppServices._pollJob) {
-      return services.sendQueued(scheduleRest: false);
-    }
-    if (services.store == null) {
-      // Signed out (or locked): nothing to check until the app is back.
-      await Workmanager().cancelByUniqueName(AppServices._pollJob);
-      return true;
-    }
-    await services.pullPendingSync();
-    await services.notifications.showUnread();
-    await services.sendQueued();
+  Workmanager()
+      .executeTask((task, _) => TesterLog.zoned(() => _backgroundTask(task)));
+}
+
+Future<bool> _backgroundTask(String task) async {
+  DartPluginRegistrant.ensureInitialized();
+  // The app on screen has its socket, and says itself what came.
+  if (IsolateNameServer.lookupPortByName(_onScreenPort) != null) return true;
+  final services = await initializeApp(background: true, pushEvents: false);
+  if (task != AppServices._pollJob) {
+    return services.sendQueued(scheduleRest: false);
+  }
+  if (services.store == null) {
+    // Signed out (or locked): nothing to check until the app is back.
+    await Workmanager().cancelByUniqueName(AppServices._pollJob);
     return true;
-  });
+  }
+  await services.pullPendingSync();
+  await services.notifications.showUnread();
+  await services.sendQueued();
+  return true;
 }
 
 /// Registered while the app is on screen, so a job in a second engine of
@@ -134,7 +142,7 @@ Future<void> notificationAction(NotificationResponse r) =>
     // One at a time: this engine stays for the process, and two taps in
     // a row would share, and close, one database.
     _lastAction = _lastAction
-        .then((_) => _notificationAction(r))
+        .then((_) => TesterLog.zoned(() => _notificationAction(r)))
         .catchError((Object e) => debugPrint('Notification action: $e'));
 
 Future<void> _lastAction = Future.value();
@@ -587,6 +595,9 @@ Future<AppServices> initializeApp({
   await configStore.init();
   final info = configStore.packageInfo;
   await CrashReports.install(build: '${info.version}+${info.buildNumber}');
+  await TesterLog.install(
+      engine: background ? (pushEvents ? 'wake' : 'bg') : 'app',
+      build: '${info.version}+${info.buildNumber}');
 
   // --- config / secure-storage bootstrapping --------------------------------
   final prefs = await SharedPreferences.getInstance();
@@ -635,6 +646,7 @@ Future<AppServices> initializeApp({
   // pulls and notifies, and its socket would outlive the wake and fight
   // the app's own for this device (the server keeps one per device),
   // each replacing the other about once a second.
+  TesterLog.instance?.watch(wsTransport, restTransport);
   if (!background) await wsTransport.start();
   try {
     await Workmanager().initialize(backgroundJob);
@@ -683,6 +695,7 @@ Future<AppServices> initializeApp({
   // and the real pull lands after Android has frozen the app.
   final accountOpened = Completer<void>();
   pushService.onWake = () async {
+    TesterLog.instance?.add('push', 'wake');
     if (!background) await wsTransport.start();
     await accountOpened.future;
     final pulled = await services.pullPendingSync();

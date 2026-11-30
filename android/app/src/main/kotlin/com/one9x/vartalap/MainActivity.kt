@@ -1,6 +1,7 @@
 package com.one9x.vartalap
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -218,6 +219,27 @@ class MainActivity: FlutterActivity() {
                             .putExtra(Intent.EXTRA_TEXT, call.argument<String>("body")),
                         null
                     )
+                    // Tester mode's log (lib/services/tester_log.dart),
+                    // attached: an email app, else the share sheet.
+                    "emailFile", "shareFile" -> {
+                        val uri = FileProvider.getUriForFile(
+                            this, "$packageName.files", File(call.argument<String>("file")!!)
+                        )
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_EMAIL, arrayOf(call.argument<String>("to")))
+                            .putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
+                            .putExtra(Intent.EXTRA_TEXT, call.argument<String>("body"))
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        // the grant travels with the clip, through a chooser too
+                        send.clipData = ClipData.newRawUri("", uri)
+                        if (call.method == "emailFile") {
+                            send.apply { selector = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")) }
+                        } else {
+                            Intent.createChooser(send, null)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    }
                     // Open in Maps: every app that opens a geo: link, picked
                     // each time (a chooser has no "Always"); false when none
                     // does, and the app falls back to a web map.

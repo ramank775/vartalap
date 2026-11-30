@@ -2,6 +2,8 @@
 /// profile header and area rows, then each page's prefs and dialogs.
 library vartalap.screens.settings_screen_test;
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/config/config_store.dart';
 import 'package:vartalap/screens/settings/settings.dart';
 import 'package:vartalap/services/auth_service.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
@@ -59,6 +62,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Version'), findsOneWidget);
     expect(find.text('Open source licenses'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Help: Send logs shows only while Tester mode is on (decision 281)',
+      (tester) async {
+    final dir = Directory.systemTemp.createTempSync('tester_help');
+    TesterLog.instance = TesterLog(dir);
+    addTearDown(() {
+      TesterLog.instance = null;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    await pumpSettings(tester, authService: _FakeAuthService(), page: 'Help');
+
+    expect(find.text('Tester mode'), findsOneWidget);
+    expect(find.text('Send logs'), findsNothing);
+    await tester.ensureVisible(find.text('Tester mode'));
+    await tester.tap(find.text('Tester mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send logs'), findsOneWidget);
+    expect(File('${dir.path}/log-0.txt').existsSync(), isTrue);
+
+    await tester.tap(find.text('Tester mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send logs'), findsNothing);
+    expect(dir.existsSync(), isFalse, reason: 'off deletes the log');
   });
 
   testWidgets('Privacy: who can find me by my number, from the server',

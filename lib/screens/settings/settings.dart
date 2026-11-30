@@ -23,7 +23,9 @@ import 'package:vartalap/screens/qr/qr.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/push_service.dart';
-import 'package:vartalap/services/crash_reports.dart' show kContactEmail;
+import 'package:vartalap/services/crash_reports.dart'
+    show CrashReports, kContactEmail, kCrashReportsTo;
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/services/v2_archive.dart';
 import 'package:vartalap/utils/url_helper.dart';
 import 'package:vartalap/widgets/Inherited/app_services.dart';
@@ -596,6 +598,27 @@ class _HelpPageState extends State<_HelpPage> {
   /// Both steps are mock-only; the endpoint exists only on the dev
   /// server and the contact rows live in the emulator's address book.
   /// Release builds never see the action.
+  /// The log attached, in the user's email app (decision 281).
+  Future<void> _sendLogs(TesterLog log) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final file = log.export();
+    final reports = CrashReports.instance;
+    if (file == null || reports == null) {
+      messenger.showSnackBar(
+          const SnackBar(content: Text('Nothing logged yet')));
+      return;
+    }
+    final sent = await reports.mailFile(
+      'Vartalap tester logs (build ${reports.build.split('+').last})',
+      'What went wrong, and roughly when?\n\n\n',
+      file,
+    );
+    if (!sent) {
+      messenger.showSnackBar(
+          const SnackBar(content: Text('No email app to send it with')));
+    }
+  }
+
   Future<void> _seedDummyContacts() async {
     final messenger = ScaffoldMessenger.of(context);
     final uri = Uri.parse(ConfigStore.apiUrl).resolve('/v3.0/_dev/seed-users');
@@ -720,6 +743,35 @@ class _HelpPageState extends State<_HelpPage> {
               '$kContactEmail'),
           onTap: () => launchUrl('mailto:$kContactEmail'),
         ),
+        // Decision 281: a detailed log for those who want to help.
+        if (TesterLog.instance case final log?)
+          ValueListenableBuilder<bool>(
+            valueListenable: log.enabled,
+            builder: (context, on, _) => Column(
+              children: [
+                SwitchListTile(
+                  secondary: Icon(Icons.bug_report_outlined,
+                      color: scheme.onSurfaceVariant),
+                  title: const Text('Tester mode'),
+                  subtitle: Text(
+                    'Keeps a detailed log on this phone to help us fix '
+                    'problems. No message text.'
+                    '${on ? ' Turning it off deletes the log.' : ''}',
+                  ),
+                  value: on,
+                  onChanged: log.setEnabled,
+                ),
+                if (on)
+                  ListTile(
+                    leading: Icon(Icons.outgoing_mail,
+                        color: scheme.onSurfaceVariant),
+                    title: const Text('Send logs'),
+                    subtitle: const Text('Email the log to $kCrashReportsTo'),
+                    onTap: () => _sendLogs(log),
+                  ),
+              ],
+            ),
+          ),
         if (kDebugMode)
           ListTile(
             leading:

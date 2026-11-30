@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the attachment hand-off folder is shareable (see chat.dart _openFile). -->
+<!-- Shareable: the attachment hand-off folder (see chat.dart _openFile) and
+     tester mode's log (tester_log.dart, decision 281). -->
 <paths>
     <cache-path name="open" path="open/" />
+    <files-path name="tester-logs" path="tester-logs/" />
 </paths>

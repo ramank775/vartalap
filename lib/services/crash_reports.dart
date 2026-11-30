@@ -35,8 +35,8 @@ class CrashReports {
   final String build;
 
   /// MainActivity's `vartalap/intents`: `email` (an email app) or `share`
-  /// (the share sheet) with `to`, `subject` and `body`; false when nothing
-  /// took it.
+  /// (the share sheet) with `to`, `subject` and `body`, and `emailFile` /
+  /// `shareFile` with a `file` attached too; false when nothing took it.
   Future<bool> Function(String method, Map<String, String> mail) handOff =
       (method, mail) async =>
           await const MethodChannel('vartalap/intents')
@@ -224,19 +224,33 @@ class CrashReports {
     return _send({
       'to': kCrashReportsTo,
       'subject': subject,
-      'body': '${_deviceLine(device)}, build $build\n\n$text',
+      'body': '${deviceLine(device)}, build $build\n\n$text',
     });
   }
 
-  Future<bool> _send(Map<String, String> mail) async {
+  /// Like [mailUs], with [file] attached (tester mode's log, decision
+  /// 281); the device line goes last, under [text].
+  Future<bool> mailFile(String subject, String text, File file) async {
+    final device = await this.device().catchError((_) => <String, String>{});
+    return _send({
+      'to': kCrashReportsTo,
+      'subject': subject,
+      'body': '$text---\n${deviceLine(device)}, build $build',
+      'file': file.path,
+    }, attached: true);
+  }
+
+  Future<bool> _send(Map<String, String> mail, {bool attached = false}) async {
+    final kind = attached ? 'File' : '';
     try {
-      return await handOff('email', mail) || await handOff('share', mail);
+      return await handOff('email$kind', mail) ||
+          await handOff('share$kind', mail);
     } catch (_) {
       return false;
     }
   }
 
-  static String _deviceLine(Map<String, String> device) =>
+  static String deviceLine(Map<String, String> device) =>
       'Android ${device['android'] ?? '?'}, ${device['model'] ?? '?'}';
 
   void _delete(List<File> reports) {
@@ -248,7 +262,7 @@ class CrashReports {
   /// One mail for [reports], newest first, its body cut at [maxBody].
   Map<String, String> mail(List<File> reports, Map<String, String> device) {
     var newestBuild = '';
-    final body = StringBuffer('${_deviceLine(device)}\n');
+    final body = StringBuffer('${deviceLine(device)}\n');
     for (final file in reports.reversed) {
       final [ms, kind, ...] = file.uri.pathSegments.last.split('.');
       final text = file.readAsStringSync();
