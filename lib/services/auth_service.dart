@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -511,6 +512,7 @@ class AuthService {
 
   Future<bool> _doRefresh() async {
     final newKey = await _client.refresh();
+    debugPrint('Auth: session refresh ${newKey == null ? 'failed' : 'done'}');
     if (newKey == null) {
       // Refresh failed — refresh token is gone or rejected. Force the
       // user back to login by tearing down the session.
@@ -550,6 +552,7 @@ class AuthService {
   Future<void> logout() => _logout();
 
   Future<void> _logout({bool erase = false}) async {
+    debugPrint('Auth: signed out${erase ? ', account deleted' : ''}');
     final userId = currentUserId;
     try {
       await onBeforeLogout?.call();

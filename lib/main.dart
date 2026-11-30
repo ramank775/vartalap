@@ -549,6 +549,7 @@ Future<int> pullPendingPages(
     // Live frames stop moving the pointer while this runs: until it
     // has every page, they may be newer than what it has yet to bring.
     final token = receiver.holdSyncPointer();
+    final from = receiver.syncPointer;
     while (true) {
       final since = receiver.syncPointer;
       final page = await rest.pullPendingSync(since: since);
@@ -577,6 +578,8 @@ Future<int> pullPendingPages(
       // op_id tie-break in the cursor.
       if (!page.more || receiver.syncPointer <= since) break;
     }
+    debugPrint('Sync: pulled $pulled frames, pointer $from -> '
+        '${receiver.syncPointer}');
   } finally {
     ws.endSyncBuffer();
   }

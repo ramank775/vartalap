@@ -171,6 +171,10 @@ class RestTransport implements Transport {
     }
 
     final reason = _parseErrorCode(resp);
+    if (resp.statusCode >= 300) {
+      print('RestTransport: $method ${uri.path} answered ${resp.statusCode}'
+          '${reason == null ? '' : ' $reason'}');
+    }
     final outcome = classifyHttpStatus(resp.statusCode, reason: reason);
     _emit(AckFrame(opId: opId, outcome: outcome));
   }
@@ -251,7 +255,10 @@ class RestTransport implements Transport {
     } catch (_) {
       return null;
     }
-    if (resp.statusCode != 200) return null;
+    if (resp.statusCode != 200) {
+      print('RestTransport: GET ${uri.path} answered ${resp.statusCode}');
+      return null;
+    }
     final pb.PendingPage page;
     try {
       page = pb.PendingPage.fromBuffer(resp.bodyBytes);

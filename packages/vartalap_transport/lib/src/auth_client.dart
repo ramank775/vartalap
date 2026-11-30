@@ -635,10 +635,13 @@ class AuthClient implements AuthTokenProvider {
 
   void _assertOk(http.Response resp, String method) {
     if (resp.statusCode >= 200 && resp.statusCode < 300) return;
+    final code = _tryParseErrorCode(resp);
+    print('AuthClient: $method answered ${resp.statusCode}'
+        '${code == null ? '' : ' $code'}');
     throw AuthClientException(
       method,
       resp.statusCode,
-      _tryParseErrorCode(resp),
+      code,
       _tryParseErrorMessage(resp),
     );
   }

@@ -198,6 +198,7 @@ class MessageNotifications {
         for (final c in contacts.values) c.userId: c.displayLabel,
       };
       var chats = 0, messages = 0, posted = false;
+      var shown = 0, onScreen = 0, muted = 0;
       for (final chat in await store.fetchChannelList()) {
         if (chat.unreadCount == 0) continue;
         final lines = await _unreadLines(store, chat, self);
@@ -208,13 +209,21 @@ class MessageNotifications {
         next[chat.channelId] = mark;
         // On screen or muted: nothing goes up, but the lines count as
         // notified, so leaving the app or unmuting never alerts for them.
-        if (quiet || chat.isMutedAt(now)) continue;
+        if (quiet) {
+          onScreen++;
+          continue;
+        }
+        if (chat.isMutedAt(now)) {
+          muted++;
+          continue;
+        }
         chats++;
         messages += chat.unreadCount;
         final seen = notified[chat.channelId];
         if (seen != null && seen.compareTo(mark) >= 0) continue;
         await _showChat(chat, lines, self, contacts);
         posted = true;
+        shown++;
       }
       // Decision 219: an invite to us alerts like a message, once.
       final invites = [
@@ -233,6 +242,10 @@ class MessageNotifications {
       // drops its entry, and the next message there alerts afresh.
       await prefs.setString(keyNotified, jsonEncode(next));
       if (posted && chats > 1) await _showSummary(chats, messages);
+      if (shown + onScreen + muted > 0) {
+        debugPrint('Notifications: $shown chats posted, $onScreen skipped '
+            '(app on screen), $muted skipped (muted)');
+      }
       return chats;
     } catch (e) {
       debugPrint('Message notifications failed: $e');

@@ -334,6 +334,7 @@ class PushService {
       await prefs.setString(kPushChoiceKey, resolved);
       await _requestNotificationPermission();
     }
+    debugPrint('Push: registering with $resolved');
     if (resolved == kPushChoiceGoogle) {
       // Decision 209: Firebase's own token; no distributor, no VAPID.
       state.value = PushState.unknown;
@@ -431,6 +432,7 @@ class PushService {
     int? pulled;
     try {
       pulled = await onWake?.call().timeout(wakeBudget);
+      debugPrint('Push wake: pulled $pulled frames');
     } catch (e) {
       debugPrint('Push wake pull failed: $e');
     }
@@ -479,6 +481,7 @@ class PushService {
       }
       await _storage.write(key: keyRegisteredEndpoint, value: marker);
       state.value = PushState.registered;
+      debugPrint('Push: topic registered on the server');
     } catch (e) {
       debugPrint('push/topic registration failed: $e');
       state.value = PushState.failed;

@@ -339,6 +339,8 @@ class SyncScheduler {
     );
     try {
       await transport.send(frame);
+      print('SyncScheduler: sent op=${op.opId} kind=${op.kind} '
+          'via=${op.transport.name} attempt=${op.attempts + 1}');
     } catch (e) {
       // Per SPIKE_B_SYNC.md §7: "Scheduler reverts in_flight → pending
       // on throw." The transport couldn't even queue the frame — treat
@@ -355,6 +357,7 @@ class SyncScheduler {
 
   /// Like a transient reject, charged against the op's attempts.
   Future<void> _sealFailed(OutboundOpRow op, Object error) async {
+    print('SyncScheduler: could not seal op=${op.opId}: $error');
     final current = await store.fetchOutboundOp(op.opId) ?? op;
     if (_exhausted(current)) {
       await _moveToDeadLetter(current, 'seal_failed');
@@ -379,6 +382,13 @@ class SyncScheduler {
     if (op == null) return; // Double-ack, or row GC'd. Safe to ignore.
 
     final outcome = ack.outcome;
+    print('SyncScheduler: ack op=${op.opId} ${switch (outcome) {
+      AckSuccess() => 'ok',
+      AckTransientReject(:final reason) =>
+        'retry later (${reason ?? 'transient'})',
+      AckPermanentReject(:final reason) => 'rejected ($reason)',
+      AckAuthFailure() => 'auth failure',
+    }}');
     switch (outcome) {
       case AckSuccess():
         await _handleSuccess(op, outcome);
@@ -473,6 +483,8 @@ class SyncScheduler {
     if (!_running) return;
     for (final op in stuck) {
       if (!_running) return;
+      print('SyncScheduler: no ack for op=${op.opId} '
+          'in ${inFlightTimeout.inSeconds} s');
       if (_exhausted(op)) {
         await _moveToDeadLetter(op, 'ack_timeout');
       } else {
@@ -503,6 +515,7 @@ class SyncScheduler {
   }
 
   Future<void> _moveToDeadLetter(OutboundOpRow op, String reason) async {
+    print('SyncScheduler: gave up on op=${op.opId} kind=${op.kind}: $reason');
     await store.markOpDeadLetter(
       opId: op.opId,
       reason: reason,

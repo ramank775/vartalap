@@ -28,6 +28,9 @@ class AppBuild {
   void observe(int status, String? latestHeader) {
     final latest = int.tryParse(latestHeader ?? '') ?? 0;
     final required = _upgradeRequired || status == 426;
+    if (required && !_upgradeRequired) {
+      print('AppBuild: build $build refused (426), update required');
+    }
     if (latest == _latest && required == _upgradeRequired) return;
     _latest = latest;
     _upgradeRequired = required;
