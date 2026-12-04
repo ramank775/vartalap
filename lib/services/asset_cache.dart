@@ -105,6 +105,9 @@ class AssetCache {
   /// Bytes for [uri], or null if they cannot be had (unknown fileId,
   /// deleted local file, no network). Never throws: every caller is a
   /// widget that must render something regardless.
+  /// [uri]'s bytes if already in memory, without waiting a frame.
+  Uint8List? peek(String uri) => _mem[uri];
+
   Future<Uint8List?> bytes(String uri) {
     if (uri.isEmpty) return Future.value(null);
     final cached = _mem[uri];

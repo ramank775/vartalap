@@ -43,23 +43,33 @@ class AssetImageView extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = cache ?? AssetCache.instance;
     if (c == null || uri.isEmpty) return fallback ?? placeholder;
+    // Bytes already in memory paint in this frame. Every rebuild (a chat
+    // list emission, a keystroke in the composer) made a new future, so
+    // the FutureBuilder showed the placeholder for a frame: avatars and
+    // photos flickered.
+    final hit = c.peek(uri);
+    if (hit != null) return _image(hit);
     return FutureBuilder<Uint8List?>(
       future: c.bytes(uri),
       builder: (context, snap) {
-        if (snap.connectionState != ConnectionState.done) return placeholder;
         final bytes = snap.data;
-        if (bytes == null) return fallback ?? placeholder;
-        return Image.memory(
-          bytes,
-          width: width,
-          height: height,
-          fit: fit,
-          gaplessPlayback: true,
-          errorBuilder: (_, __, ___) => fallback ?? placeholder,
-        );
+        if (bytes != null) return _image(bytes);
+        if (snap.connectionState != ConnectionState.done) return placeholder;
+        return fallback ?? placeholder;
       },
     );
   }
+
+  // The same bytes object every time, so Image.memory's provider key stays
+  // equal and the decoded image comes from the cache.
+  Widget _image(Uint8List bytes) => Image.memory(
+        bytes,
+        width: width,
+        height: height,
+        fit: fit,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => fallback ?? placeholder,
+      );
 }
 
 /// Neutral block behind an image that hasn't loaded, so a bubble or a
