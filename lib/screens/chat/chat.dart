@@ -3376,7 +3376,13 @@ class _SecureCard extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(8, 2, 6, 4),
           child: Align(alignment: Alignment.centerRight, child: footer),
         ),
-        Divider(height: 1, thickness: 1, color: tint.withValues(alpha: 0.15)),
+        // The theme's list indent would cut it short (the other cards').
+        Divider(
+            height: 1,
+            thickness: 1,
+            indent: 0,
+            endIndent: 0,
+            color: tint.withValues(alpha: 0.15)),
         TextButton(
           onPressed: onView,
           style: TextButton.styleFrom(

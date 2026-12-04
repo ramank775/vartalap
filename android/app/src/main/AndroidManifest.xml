@@ -19,6 +19,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Decision 222: BiometricPrompt (Android 10+) opens a secure message
+         with the screen lock; without it authenticate() throws. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <queries>
         <!-- If your app opens https URLs -->
         <intent>
