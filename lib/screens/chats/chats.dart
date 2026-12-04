@@ -1073,7 +1073,9 @@ class ChannelTile extends StatelessWidget {
     }
 
     final preview = entry.lastMessageTombstoned
-        ? '(message deleted)'
+        ? (entry.lastMessageContentType == kExpiredType
+            ? '(message expired)'
+            : '(message deleted)')
         : eventText ?? messagePreview(
             entry.lastMessagePreview ?? '',
             entry.lastMessageContentType,

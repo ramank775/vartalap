@@ -19,6 +19,11 @@ const String kUndecryptedType = 'application/x-vartalap-undecrypted';
 String undecryptedMessageId(String senderUserId, String opId) =>
     'undecrypted:$senderUserId:$opId';
 
+/// `content_type` of a timed message whose time is up (decision 222): a
+/// tombstoned row, its content gone, kept as "This message expired" so the
+/// chat shows where it was.
+const String kExpiredType = 'application/x-vartalap-expired';
+
 /// `content_type` of a secure message (decision 222): its secret is in
 /// [MessageRow.secure], never in `body`, so no preview, notification or
 /// search ever holds it. Its `body` holds its optional title, which is

@@ -138,7 +138,9 @@ void main() {
       // Its second is up; the armed timer fires on real time.
       clock.advance(const Duration(seconds: 1));
       await Future<void>.delayed(const Duration(milliseconds: 1200));
-      expect(await store.fetchMessage(m.messageId), isNull);
+      final gone = (await store.fetchMessage(m.messageId))!;
+      expect([gone.tombstoned, gone.body, gone.contentType],
+          [true, null, kExpiredType]);
     });
   });
 

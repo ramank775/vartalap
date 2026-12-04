@@ -2871,6 +2871,10 @@ class _MessageBubble extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final failed = onRetry != null;
     final tombstoned = message.tombstoned;
+    // A timed message whose time is up keeps its place (decision 222).
+    final expired = tombstoned && message.contentType == kExpiredType;
+    final tombstoneText =
+        expired ? 'This message expired' : 'This message was deleted';
     final waiting = message.contentType == kUndecryptedType;
     // Decision 222: a card saying how it opens, never the secret.
     final secure = !tombstoned && message.contentType == kSecureType;
@@ -3116,12 +3120,14 @@ class _MessageBubble extends StatelessWidget {
                               children: [
                                 WidgetSpan(
                                   alignment: PlaceholderAlignment.middle,
-                                  child: Icon(Icons.block,
+                                  child: Icon(
+                                      expired
+                                          ? Icons.timer_off_outlined
+                                          : Icons.block,
                                       size: 14,
                                       color: fg.withValues(alpha: 0.6)),
                                 ),
-                                const TextSpan(
-                                    text: ' This message was deleted'),
+                                TextSpan(text: ' $tombstoneText'),
                               ],
                             )
                           : waiting
@@ -3165,7 +3171,7 @@ class _MessageBubble extends StatelessWidget {
                                   : _marked(body, searchQuery),
                       // A screen reader gets a long text whole.
                       tombstoned
-                          ? 'This message was deleted'
+                          ? tombstoneText
                           : waiting
                               ? _waitingText
                               : body,

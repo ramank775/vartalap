@@ -230,8 +230,8 @@ void main() {
 
   group('timed messages', () {
     test(
-        'a timed message goes at its server time plus its timer, and an '
-        'unread one stops counting', () async {
+        'a timed message empties at its server time plus its timer, keeps '
+        'its place as expired, and an unread one stops counting', () async {
       await inbound('m-0', 'u-peer', 'hello', 500);
       await store.markChannelRead('c-1', 600);
       await inbound('m-1', 'u-peer', 'OTP 1234', 1000, timerSec: 60);
@@ -248,17 +248,28 @@ void main() {
           await store.deleteExpiredMessages(
               nowMs: 61000, localUserId: 'u-self'),
           {'c-1'});
-      expect(await store.fetchMessage('m-1'), isNull);
+      final gone = (await store.fetchMessage('m-1'))!;
+      expect([gone.tombstoned, gone.body, gone.contentType],
+          [true, null, kExpiredType]);
       final chat = (await store.fetchChannelList()).single;
       expect(chat.unreadCount, 0);
-      expect(chat.lastMessagePreview, 'hello');
+      expect([chat.lastMessageTombstoned, chat.lastMessageContentType],
+          [true, kExpiredType]);
       expect(await store.nextExpiryMs(), isNull);
+      expect(
+          await store.deleteExpiredMessages(
+              nowMs: 99000, localUserId: 'u-self'),
+          isEmpty,
+          reason: 'swept once');
     });
 
-    test('one whose time was up before it arrived is never stored', () async {
+    test('one whose time was up before it arrived comes as expired, unread '
+        'by no one', () async {
       await inbound('m-1', 'u-peer', 'OTP 1234', 1000,
           timerSec: 60, nowMs: 61000);
-      expect(await store.fetchMessage('m-1'), isNull);
+      final m = (await store.fetchMessage('m-1'))!;
+      expect([m.tombstoned, m.body, m.contentType], [true, null, kExpiredType]);
+      expect((await store.fetchChannelList()).single.unreadCount, 0);
       expect(await store.hasSeenOpId('c-1', 'op-m-1'), isTrue);
     });
 
@@ -340,7 +351,8 @@ void main() {
           nowMs: 5000);
       expect((await store.fetchMessage('m-own'))!.expiresAtMs, 305000);
       await store.deleteExpiredMessages(nowMs: 305000, localUserId: 'u-self');
-      expect(await store.fetchMessage('m-own'), isNull);
+      final gone = (await store.fetchMessage('m-own'))!;
+      expect([gone.tombstoned, gone.body], [true, null]);
     });
   });
 

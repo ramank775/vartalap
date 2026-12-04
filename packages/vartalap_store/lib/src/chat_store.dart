@@ -1032,37 +1032,36 @@ class ChatStore {
     Uint8List? secure,
     Uint8List? linkPreview,
   }) async {
-    final bumpUnread = senderUserId != localUserId;
+    // Decision 222: a timed message whose time is up before it got here
+    // never shows its content, only its place, like one that expired here
+    // ([deleteExpiredMessages]); it never counts as unread.
+    final expired =
+        timerSec != null && serverTimestampMs + timerSec * 1000 <= nowMs;
+    final bumpUnread = senderUserId != localUserId && !expired;
     var inserted = false;
     await db.transaction((txn) async {
-      // Decision 222: a timed message whose time is up never shows.
-      if (timerSec != null && serverTimestampMs + timerSec * 1000 <= nowMs) {
-        await txn.rawInsert(
-            _markOpIdSeenSql, [channelId, opId, nowMs, channelId]);
-        return;
-      }
       inserted = await txn.insert(
             'messages',
             {
               'message_id': messageId,
               'channel_id': channelId,
               'author_user_id': senderUserId,
-              'body': body,
-              'content_type': contentType,
+              'body': expired ? null : body,
+              'content_type': expired ? kExpiredType : contentType,
               'reply_to_message_id': replyToMessageId,
-              'attachments': attachments,
-              'forward_source': forwardSource,
+              'attachments': expired ? null : attachments,
+              'forward_source': expired ? null : forwardSource,
               'client_timestamp_ms': clientTimestampMs,
               'server_timestamp_ms': serverTimestampMs,
               'message_state': MessageState.sent.wire,
               'state_updated_at': nowMs,
               'is_edited': 0,
               'last_edit_ms': null,
-              'tombstoned': 0,
+              'tombstoned': expired ? 1 : 0,
               'tombstone_pending_until': null,
               'timer_sec': timerSec,
-              'secure': secure,
-              'link_preview': linkPreview,
+              'secure': expired ? null : secure,
+              'link_preview': expired ? null : linkPreview,
             },
             conflictAlgorithm: ConflictAlgorithm.ignore,
           ) !=
@@ -2681,10 +2680,11 @@ class ChatStore {
     _notify(const {'messages', 'reactions', 'channels'});
   }
 
-  /// Decision 222: delete every timed message whose time is up (server
-  /// time plus timer, by this phone's clock), as if it had never come:
-  /// reactions and versions go with it, an unread one stops counting, and
-  /// each chat's preview moves back. Returns the chats it touched.
+  /// Decision 222: empty every timed message whose time is up (server
+  /// time plus timer, by this phone's clock). Its content, reactions,
+  /// versions and answers go; the row stays as a [kExpiredType] tombstone,
+  /// "This message expired", and an unread one stops counting. Returns the
+  /// chats it touched.
   Future<Set<String>> deleteExpiredMessages({
     required int nowMs,
     required String localUserId,
@@ -2697,12 +2697,30 @@ class ChatStore {
                  (SELECT r.server_timestamp_ms FROM messages r
                    WHERE r.message_id = c.last_read_message_id), 0) AS unread
           FROM messages m JOIN channels c ON c.channel_id = m.channel_id
-         WHERE m.timer_sec IS NOT NULL
+         WHERE m.timer_sec IS NOT NULL AND m.tombstoned = 0
            AND m.server_timestamp_ms + m.timer_sec * 1000 <= ?''',
           [localUserId, nowMs]);
       for (final r in rows) {
-        await txn.delete('messages',
-            where: 'message_id = ?', whereArgs: [r['message_id']]);
+        final id = [r['message_id']];
+        await txn.update(
+          'messages',
+          {
+            'tombstoned': 1,
+            'body': null,
+            'content_type': kExpiredType,
+            'attachments': null,
+            'secure': null,
+            'link_preview': null,
+            'rollback_body': null,
+            'starred_at': null,
+            'state_updated_at': nowMs,
+          },
+          where: 'message_id = ?',
+          whereArgs: id,
+        );
+        for (final t in const ['reactions', 'message_versions', 'event_rsvps']) {
+          await txn.delete(t, where: 'message_id = ?', whereArgs: id);
+        }
         touched.add(r['channel_id'] as String);
         if (r['unread'] == 1) {
           await txn.rawUpdate(
@@ -2710,16 +2728,6 @@ class ChatStore {
               'WHERE channel_id = ?',
               [r['channel_id']]);
         }
-      }
-      for (final c in touched) {
-        await txn.rawUpdate('''
-          UPDATE channels
-             SET last_message_id = COALESCE(
-                   (SELECT message_id FROM messages
-                     WHERE channel_id = channels.channel_id
-                     ORDER BY $_newestFirst LIMIT 1),
-                   last_message_id)
-           WHERE channel_id = ?''', [c]);
       }
     });
     if (touched.isNotEmpty) {
@@ -2731,7 +2739,7 @@ class ChatStore {
   /// When the next timed message's time is up; null when none waits.
   Future<int?> nextExpiryMs() async => (await db.rawQuery(
           'SELECT MIN(server_timestamp_ms + timer_sec * 1000) AS at '
-          'FROM messages WHERE timer_sec IS NOT NULL '
+          'FROM messages WHERE timer_sec IS NOT NULL AND tombstoned = 0 '
           'AND server_timestamp_ms IS NOT NULL'))
       .single['at'] as int?;
 
