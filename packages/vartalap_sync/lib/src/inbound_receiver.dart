@@ -140,6 +140,11 @@ class InboundReceiver {
   /// sends none sees none). A group's are applied as ever. Unset: on.
   final bool Function()? dmReadReceipts;
 
+  /// Decision 285: someone whose number this phone looked up and did not
+  /// find can be found now ([userId]). The app looks the address book up
+  /// again. Not awaited: a lookup must not hold up the frames behind it.
+  final void Function(String userId)? contactJoined;
+
   StreamSubscription<InboundEnvelope>? _sub;
   bool _running = false;
 
@@ -216,6 +221,7 @@ class InboundReceiver {
     this.undecryptable,
     this.liveLocation,
     this.dmReadReceipts,
+    this.contactJoined,
   });
 
   /// Subscribe to inbound pushes. Idempotent — re-calling after [stop]
@@ -689,6 +695,13 @@ class InboundReceiver {
         await _handleInviteSent(env, sep.inviteSent);
       case pb.ServerEventPayload_Body.inviteAnswered:
         await _handleInviteAnswered(env, sep.inviteAnswered);
+      case pb.ServerEventPayload_Body.contactJoined:
+        // Decision 285: every miss is forgotten, so the next lookup asks
+        // for all of them: at once in the app, at its next start after a
+        // push wake.
+        await store.clearLookupMisses();
+        await store.markOpIdSeen(env.channelId, env.opId, clock.nowMs());
+        contactJoined?.call(sep.contactJoined.userId);
       case pb.ServerEventPayload_Body.typing:
         // Typing should never arrive on the persistent path — it's
         // routed via the ephemeral flag. If we see it here a peer/server

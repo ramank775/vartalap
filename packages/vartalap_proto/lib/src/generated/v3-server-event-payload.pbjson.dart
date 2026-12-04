@@ -32,6 +32,7 @@ const ServerEventType$json = {
     {'1': 'INVITE_SENT', '2': 20},
     {'1': 'INVITE_ANSWERED', '2': 21},
     {'1': 'PRESENCE', '2': 50},
+    {'1': 'CONTACT_JOINED', '2': 60},
   ],
 };
 
@@ -42,7 +43,7 @@ final $typed_data.Uint8List serverEventTypeDescriptor = $convert.base64Decode(
     'Ul9SRU1PVkVEEAMSEgoOQ0hBTk5FTF9FRElURUQQBBITCg9DSEFOTkVMX0RFTEVURUQQBRISCg'
     '5QUk9GSUxFX0VESVRFRBAGEhQKEFVTRVJOQU1FX0NIQU5HRUQQBxIZChVNRVNTQUdFX1NUQVRF'
     'X0NIQU5HRUQQCBIKCgZUWVBJTkcQCRIPCgtJTlZJVEVfU0VOVBAUEhMKD0lOVklURV9BTlNXRV'
-    'JFRBAVEgwKCFBSRVNFTkNFEDI=');
+    'JFRBAVEgwKCFBSRVNFTkNFEDISEgoOQ09OVEFDVF9KT0lORUQQPA==');
 
 @$core.Deprecated('Use messageStateValueDescriptor instead')
 const MessageStateValue$json = {
@@ -198,6 +199,15 @@ const ServerEventPayload$json = {
       '9': 0,
       '10': 'presence'
     },
+    {
+      '1': 'contact_joined',
+      '3': 150,
+      '4': 1,
+      '5': 11,
+      '6': '.vartalap.v3.payload.ContactJoined',
+      '9': 0,
+      '10': 'contactJoined'
+    },
   ],
   '8': [
     {'1': 'body'},
@@ -224,7 +234,8 @@ final $typed_data.Uint8List serverEventPayloadDescriptor = $convert.base64Decode
     'EoCzIfLnZhcnRhbGFwLnYzLnBheWxvYWQuSW52aXRlU2VudEgAUgppbnZpdGVTZW50Ek4KD2lu'
     'dml0ZV9hbnN3ZXJlZBhRIAEoCzIjLnZhcnRhbGFwLnYzLnBheWxvYWQuSW52aXRlQW5zd2VyZW'
     'RIAFIOaW52aXRlQW5zd2VyZWQSPAoIcHJlc2VuY2UYjAEgASgLMh0udmFydGFsYXAudjMucGF5'
-    'bG9hZC5QcmVzZW5jZUgAUghwcmVzZW5jZUIGCgRib2R5');
+    'bG9hZC5QcmVzZW5jZUgAUghwcmVzZW5jZRJMCg5jb250YWN0X2pvaW5lZBiWASABKAsyIi52YX'
+    'J0YWxhcC52My5wYXlsb2FkLkNvbnRhY3RKb2luZWRIAFINY29udGFjdEpvaW5lZEIGCgRib2R5');
 
 @$core.Deprecated('Use channelCreatedDescriptor instead')
 const ChannelCreated$json = {
@@ -480,3 +491,15 @@ final $typed_data.Uint8List inviteAnsweredDescriptor = $convert.base64Decode(
     'Cg5JbnZpdGVBbnN3ZXJlZBIdCgpjaGFubmVsX2lkGAEgASgJUgljaGFubmVsSWQSEgoEdXNlch'
     'gCIAEoCVIEdXNlchI5CgZhbnN3ZXIYAyABKA4yIS52YXJ0YWxhcC52My5wYXlsb2FkLkludml0'
     'ZUFuc3dlclIGYW5zd2VyEhMKBWF0X21zGAQgASgEUgRhdE1z');
+
+@$core.Deprecated('Use contactJoinedDescriptor instead')
+const ContactJoined$json = {
+  '1': 'ContactJoined',
+  '2': [
+    {'1': 'user_id', '3': 1, '4': 1, '5': 9, '10': 'userId'},
+  ],
+};
+
+/// Descriptor for `ContactJoined`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List contactJoinedDescriptor = $convert
+    .base64Decode('Cg1Db250YWN0Sm9pbmVkEhcKB3VzZXJfaWQYASABKAlSBnVzZXJJZA==');

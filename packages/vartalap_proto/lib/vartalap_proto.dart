@@ -31,6 +31,7 @@ export 'src/generated/v3-server-event-payload.pb.dart'
         MessageStateChanged,
         Typing,
         Presence,
+        ContactJoined,
         InviteSent,
         InviteAnswered;
 export 'src/generated/v3-server-event-payload.pbenum.dart'

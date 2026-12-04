@@ -496,6 +496,12 @@ class AppServices {
       undecryptable: crypto!.requestResend,
       liveLocation: LiveLocation.instance?.apply,
       dmReadReceipts: () => chatService.readReceipts.value,
+      // Decision 285: someone in the address book just joined. A push
+      // wake only forgets the misses; the app's next start looks up.
+      contactJoined: adoptGroups
+          ? (_) => unawaited(
+              syncDeviceContacts(chatService).catchError((Object _) {}))
+          : null,
     );
     await next.start();
     inboundReceiver = next;

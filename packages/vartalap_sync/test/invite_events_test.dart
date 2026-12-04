@@ -75,6 +75,33 @@ void main() {
             pb.InviteAnswered(channelId: group, user: user, answer: answer),
       );
 
+  test('someone we looked up joined (decision 285): every miss is '
+      'forgotten and the app looks up again', () async {
+    final told = <String>[];
+    await receiver.stop();
+    receiver = InboundReceiver(
+      store: store,
+      pushes: pushes.stream,
+      localUserId: _me,
+      clock: FakeClock(1000),
+      contactJoined: told.add,
+    );
+    await receiver.start();
+    await store.recordLookupMisses(['hash-1', 'hash-2'], 900);
+
+    await push(
+        _ravi,
+        pb.ServerEventPayload(
+          version: 1,
+          type: pb.ServerEventType.CONTACT_JOINED,
+          contactJoined: pb.ContactJoined(userId: _ravi),
+        ));
+    expect(await store.recentLookupMisses(0), isEmpty);
+    expect(told, [_ravi]);
+    expect(await store.channelExists(dmChannelId(_ravi, _me)), isFalse,
+        reason: 'no chat comes of it');
+  });
+
   test('a 1:1 invite to us is stored, and announced so it notifies', () async {
     final announced = receiver.peerMessagesStored.first;
     await push(_ravi, sent(users: [_me]));

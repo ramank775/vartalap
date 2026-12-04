@@ -34,6 +34,7 @@ enum ServerEventPayload_Body {
   inviteSent,
   inviteAnswered,
   presence,
+  contactJoined,
   notSet
 }
 
@@ -61,6 +62,7 @@ class ServerEventPayload extends $pb.GeneratedMessage {
     InviteSent? inviteSent,
     InviteAnswered? inviteAnswered,
     Presence? presence,
+    ContactJoined? contactJoined,
   }) {
     final result = create();
     if (version != null) result.version = version;
@@ -78,6 +80,7 @@ class ServerEventPayload extends $pb.GeneratedMessage {
     if (inviteSent != null) result.inviteSent = inviteSent;
     if (inviteAnswered != null) result.inviteAnswered = inviteAnswered;
     if (presence != null) result.presence = presence;
+    if (contactJoined != null) result.contactJoined = contactJoined;
     return result;
   }
 
@@ -104,6 +107,7 @@ class ServerEventPayload extends $pb.GeneratedMessage {
     80: ServerEventPayload_Body.inviteSent,
     81: ServerEventPayload_Body.inviteAnswered,
     140: ServerEventPayload_Body.presence,
+    150: ServerEventPayload_Body.contactJoined,
     0: ServerEventPayload_Body.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
@@ -111,7 +115,7 @@ class ServerEventPayload extends $pb.GeneratedMessage {
       package:
           const $pb.PackageName(_omitMessageNames ? '' : 'vartalap.v3.payload'),
       createEmptyInstance: create)
-    ..oo(0, [10, 11, 12, 13, 14, 15, 16, 17, 18, 80, 81, 140])
+    ..oo(0, [10, 11, 12, 13, 14, 15, 16, 17, 18, 80, 81, 140, 150])
     ..aI(1, _omitFieldNames ? '' : 'version', fieldType: $pb.PbFieldType.OU3)
     ..aE<ServerEventType>(2, _omitFieldNames ? '' : 'type',
         enumValues: ServerEventType.values)
@@ -139,6 +143,8 @@ class ServerEventPayload extends $pb.GeneratedMessage {
         subBuilder: InviteAnswered.create)
     ..aOM<Presence>(140, _omitFieldNames ? '' : 'presence',
         subBuilder: Presence.create)
+    ..aOM<ContactJoined>(150, _omitFieldNames ? '' : 'contactJoined',
+        subBuilder: ContactJoined.create)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -172,6 +178,7 @@ class ServerEventPayload extends $pb.GeneratedMessage {
   @$pb.TagNumber(80)
   @$pb.TagNumber(81)
   @$pb.TagNumber(140)
+  @$pb.TagNumber(150)
   ServerEventPayload_Body whichBody() =>
       _ServerEventPayload_BodyByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(10)
@@ -186,6 +193,7 @@ class ServerEventPayload extends $pb.GeneratedMessage {
   @$pb.TagNumber(80)
   @$pb.TagNumber(81)
   @$pb.TagNumber(140)
+  @$pb.TagNumber(150)
   void clearBody() => $_clearField($_whichOneof(0));
 
   /// Server-authored schema version. Bumped only when the wire shape
@@ -344,6 +352,18 @@ class ServerEventPayload extends $pb.GeneratedMessage {
   void clearPresence() => $_clearField(140);
   @$pb.TagNumber(140)
   Presence ensurePresence() => $_ensure(13);
+
+  /// 150-159: contact discovery (decision 285).
+  @$pb.TagNumber(150)
+  ContactJoined get contactJoined => $_getN(14);
+  @$pb.TagNumber(150)
+  set contactJoined(ContactJoined value) => $_setField(150, value);
+  @$pb.TagNumber(150)
+  $core.bool hasContactJoined() => $_has(14);
+  @$pb.TagNumber(150)
+  void clearContactJoined() => $_clearField(150);
+  @$pb.TagNumber(150)
+  ContactJoined ensureContactJoined() => $_ensure(14);
 }
 
 /// Emitted on REST `POST /v3.0/channels` to every member (creator included
@@ -1528,6 +1548,68 @@ class InviteAnswered extends $pb.GeneratedMessage {
   $core.bool hasAtMs() => $_has(3);
   @$pb.TagNumber(4)
   void clearAtMs() => $_clearField(4);
+}
+
+/// Decision 285: someone whose number this user looked up and did not find
+/// can now be found by them: they joined, or let more people find them.
+/// Sent once, when they save who may find them (PUT users/me/discoverability),
+/// to each user whose lookup missed their number in the last 30 days and who
+/// may now find them. Addressed 1:1 like an invite (peer = the recipient, the
+/// op_id carries the joiner's user bits). It carries no phone: the recipient
+/// looks its address book up again, which finds them.
+class ContactJoined extends $pb.GeneratedMessage {
+  factory ContactJoined({
+    $core.String? userId,
+  }) {
+    final result = create();
+    if (userId != null) result.userId = userId;
+    return result;
+  }
+
+  ContactJoined._();
+
+  factory ContactJoined.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory ContactJoined.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'ContactJoined',
+      package:
+          const $pb.PackageName(_omitMessageNames ? '' : 'vartalap.v3.payload'),
+      createEmptyInstance: create)
+    ..aOS(1, _omitFieldNames ? '' : 'userId')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ContactJoined clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ContactJoined copyWith(void Function(ContactJoined) updates) =>
+      super.copyWith((message) => updates(message as ContactJoined))
+          as ContactJoined;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static ContactJoined create() => ContactJoined._();
+  @$core.override
+  ContactJoined createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static ContactJoined getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ContactJoined>(create);
+  static ContactJoined? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get userId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set userId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasUserId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearUserId() => $_clearField(1);
 }
 
 const $core.bool _omitFieldNames =

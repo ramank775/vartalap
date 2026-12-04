@@ -1619,6 +1619,10 @@ class ChatStore {
     await batch.commit(noResult: true);
   }
 
+  /// Decision 285: someone in the address book can be found now, so no
+  /// miss waits out its cooldown: the next lookup asks for every number.
+  Future<void> clearLookupMisses() => db.delete('phone_lookup_misses');
+
   /// Address-book names for contacts already matched by phone hash
   /// (hash → name), so a renamed entry shows without a lookup.
   Future<void> setContactBookNamesByPhoneHash(Map<String, String> names) async {

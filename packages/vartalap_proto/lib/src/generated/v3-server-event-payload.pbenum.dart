@@ -46,6 +46,10 @@ class ServerEventType extends $pb.ProtobufEnum {
   static const ServerEventType PRESENCE =
       ServerEventType._(50, _omitEnumNames ? '' : 'PRESENCE');
 
+  /// 60-69: contact discovery (decision 285).
+  static const ServerEventType CONTACT_JOINED =
+      ServerEventType._(60, _omitEnumNames ? '' : 'CONTACT_JOINED');
+
   static const $core.List<ServerEventType> values = <ServerEventType>[
     SERVER_EVENT_UNSPECIFIED,
     CHANNEL_CREATED,
@@ -60,6 +64,7 @@ class ServerEventType extends $pb.ProtobufEnum {
     INVITE_SENT,
     INVITE_ANSWERED,
     PRESENCE,
+    CONTACT_JOINED,
   ];
 
   static final $core.Map<$core.int, ServerEventType> _byValue =
