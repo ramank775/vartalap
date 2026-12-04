@@ -66,6 +66,8 @@ class NewChatScreen extends StatefulWidget {
 }
 
 class _NewChatScreenState extends State<NewChatScreen> {
+  final _contacts = GlobalKey<_ContactsTabState>();
+
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
@@ -88,6 +90,21 @@ class _NewChatScreenState extends State<NewChatScreen> {
                 ),
               ),
             ),
+            // WhatsApp's contact picker: ⋮ › Refresh.
+            Builder(
+              builder: (context) => PopupMenuButton<void>(
+                tooltip: 'More options',
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    onTap: () {
+                      DefaultTabController.of(context).animateTo(0);
+                      _contacts.currentState?.refresh();
+                    },
+                    child: const Text('Refresh'),
+                  ),
+                ],
+              ),
+            ),
           ],
           bottom: const TabBar(
             tabs: [
@@ -103,6 +120,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
           child: TabBarView(
             children: [
               _ContactsTab(
+                key: _contacts,
                 chatService: widget.chatService,
                 authService: widget.authService,
                 readContacts: widget.readContacts,
@@ -129,6 +147,7 @@ class _ContactsTab extends StatefulWidget {
   final Future<(List<String>, Map<String, String>)> Function() readContacts;
 
   const _ContactsTab({
+    super.key,
     required this.chatService,
     required this.authService,
     required this.readContacts,
@@ -139,7 +158,14 @@ class _ContactsTab extends StatefulWidget {
 }
 
 class _ContactsTabState extends State<_ContactsTab>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, AutomaticKeepAliveClientMixin {
+  /// Kept while Groups shows: no second lookup on a swipe back, and the
+  /// menu's Refresh always finds this state.
+  @override
+  bool get wantKeepAlive => true;
+
+  final _refresher = GlobalKey<RefreshIndicatorState>();
+
   bool _creating = false;
   Future<PermissionStatus>? _permissionFuture;
   Future<List<ContactRow>>? _contactsFuture;
@@ -206,7 +232,27 @@ class _ContactsTabState extends State<_ContactsTab>
     });
   }
 
-  Future<List<ContactRow>> _fetchAndDiscover() async {
+  /// Manual refresh (⋮ › Refresh, or pulling the list down): every
+  /// number not on Vartalap is asked again, past the cooldown (decision
+  /// 208), so someone who just joined shows. The list stays up meanwhile.
+  Future<void> refresh() => _refresher.currentState?.show() ?? _refreshNow();
+
+  Future<void> _refreshNow() async {
+    if (_lastStatus != PermissionStatus.granted) return;
+    final next = _fetchAndDiscover(fresh: true);
+    setState(() {
+      _contactsFuture = next;
+    });
+    try {
+      await next;
+    } catch (_) {
+      // the list shows the error, with Retry
+    }
+  }
+
+  /// [fresh]: skip the cooldown. Opening Contacts keeps it: looking up
+  /// thousands of numbers each time made the screen too slow to use.
+  Future<List<ContactRow>> _fetchAndDiscover({bool fresh = false}) async {
     final (phones, names) = await widget.readContacts();
     _phoneByHash
       ..clear()
@@ -215,6 +261,7 @@ class _ContactsTabState extends State<_ContactsTab>
     final found = await widget.chatService.discoverContacts(
       normalizedPhones: phones,
       contactBookNamesByPhone: names,
+      cooldown: !fresh,
     );
     // Someone on Vartalap with a second number (a landline) is not
     // invited: their saved name is already among the found.
@@ -315,6 +362,7 @@ class _ContactsTabState extends State<_ContactsTab>
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return FutureBuilder<PermissionStatus>(
       future: _permissionFuture,
       builder: (context, snapshot) {
@@ -382,7 +430,8 @@ class _ContactsTabState extends State<_ContactsTab>
                 contactsFuture: _contactsFuture!,
                 creating: _creating,
                 onTap: _onContactTap,
-                onRetry: _loadContacts,
+                refresher: _refresher,
+                onRefresh: _refreshNow,
                 filter: _filter,
                 invites: _filterInvites,
                 onInvite: _invite,
@@ -403,7 +452,8 @@ class _ContactsList extends StatelessWidget {
   final Future<List<ContactRow>> contactsFuture;
   final bool creating;
   final ValueChanged<ContactRow> onTap;
-  final VoidCallback onRetry;
+  final GlobalKey<RefreshIndicatorState> refresher;
+  final Future<void> Function() onRefresh;
   final List<ContactRow> Function(List<ContactRow>) filter;
 
   /// The invite section's rows, read once the lookup is done.
@@ -418,7 +468,8 @@ class _ContactsList extends StatelessWidget {
     required this.contactsFuture,
     required this.creating,
     required this.onTap,
-    required this.onRetry,
+    required this.refresher,
+    required this.onRefresh,
     required this.filter,
     required this.invites,
     required this.onInvite,
@@ -432,7 +483,9 @@ class _ContactsList extends StatelessWidget {
     return FutureBuilder<List<ContactRow>>(
       future: contactsFuture,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        // A refresh keeps the rows it has on screen.
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            (snapshot.data?.isEmpty ?? true)) {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
@@ -470,7 +523,7 @@ class _ContactsList extends StatelessWidget {
                   ),
                   const SizedBox(height: kSpaceLg),
                   ElevatedButton.icon(
-                    onPressed: onRetry,
+                    onPressed: onRefresh,
                     icon: const Icon(Icons.refresh),
                     label: const Text('Retry'),
                   ),
@@ -519,7 +572,7 @@ class _ContactsList extends StatelessWidget {
                   ),
                   const SizedBox(height: kSpaceLg),
                   TextButton.icon(
-                    onPressed: onRetry,
+                    onPressed: onRefresh,
                     icon: const Icon(Icons.refresh),
                     label: const Text('Refresh'),
                   ),
@@ -531,37 +584,43 @@ class _ContactsList extends StatelessWidget {
         }
 
         // Lazy: an address book of thousands builds only what shows.
-        return compactTiles(ListView.builder(
-          itemCount: contacts.length +
-              1 +
-              (invites.isEmpty ? 0 : invites.length + 1),
-          itemBuilder: (ctx, i) {
-            if (i < contacts.length) {
-              final contact = contacts[i];
-              return _ContactTile(
-                contact: contact,
-                onTap: creating ? null : () => onTap(contact),
-              );
-            }
-            i -= contacts.length;
-            if (i == 0) return footer;
-            if (i == 1) {
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(
-                    kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
-                child: Text(
-                  'Invite to Vartalap',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
-                ),
-              );
-            }
-            final who = invites[i - 2];
-            return _InviteTile(who: who, onInvite: () => onInvite(who));
-          },
-        ));
+        return RefreshIndicator(
+          key: refresher,
+          onRefresh: onRefresh,
+          child: compactTiles(ListView.builder(
+            // pull-to-refresh with only a few rows too
+            physics: const AlwaysScrollableScrollPhysics(),
+            itemCount: contacts.length +
+                1 +
+                (invites.isEmpty ? 0 : invites.length + 1),
+            itemBuilder: (ctx, i) {
+              if (i < contacts.length) {
+                final contact = contacts[i];
+                return _ContactTile(
+                  contact: contact,
+                  onTap: creating ? null : () => onTap(contact),
+                );
+              }
+              i -= contacts.length;
+              if (i == 0) return footer;
+              if (i == 1) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
+                  child: Text(
+                    'Invite to Vartalap',
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleSmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                );
+              }
+              final who = invites[i - 2];
+              return _InviteTile(who: who, onInvite: () => onInvite(who));
+            },
+          )),
+        );
       },
     );
   }

@@ -43,10 +43,12 @@ void main() {
   });
 
   Future<void> pump(WidgetTester tester,
-      {List<String>? phones, Map<String, String>? names}) async {
+      {List<String>? phones,
+      Map<String, String>? names,
+      _FakeChat? chat}) async {
     await tester.pumpWidget(MaterialApp(
       home: NewChatScreen(
-        chatService: _FakeChat(),
+        chatService: chat ?? _FakeChat(),
         authService: _FakeAuth(),
         readContacts: () async => (
           phones ?? [_asha, _ashaLandline, _bina, _unnamed],
@@ -85,6 +87,28 @@ void main() {
     expect(kInviteText, contains('https://vartalap.one9x.org'));
   });
 
+  testWidgets(
+      'opening keeps the lookup cooldown; ⋮ › Refresh and pulling the '
+      'list down skip it', (tester) async {
+    final chat = _FakeChat();
+    await pump(tester, chat: chat);
+    expect(chat.cooldowns, [true]);
+
+    await tester.tap(find.byTooltip('More options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Refresh'));
+    await tester.pump();
+    expect(find.text('Asha'), findsOneWidget,
+        reason: 'the list stays up while it refreshes');
+    await tester.pumpAndSettle();
+    expect(chat.cooldowns, [true, false]);
+
+    await tester.fling(find.text('Asha'), const Offset(0, 400), 1000);
+    await tester.pumpAndSettle();
+    expect(chat.cooldowns, [true, false, false]);
+    expect(find.text('Asha'), findsOneWidget);
+  });
+
   testWidgets('search filters both sections, by name or number',
       (tester) async {
     await pump(tester);
@@ -119,13 +143,16 @@ void main() {
 }
 
 class _FakeChat implements ChatService {
+  /// Each lookup's `cooldown`.
+  final cooldowns = <bool>[];
+
   @override
   Future<List<ContactRow>> discoverContacts({
     List<String> normalizedPhones = const [],
     Map<String, String> contactBookNamesByPhone = const {},
     bool cooldown = false,
   }) async =>
-      [
+      (cooldowns..add(cooldown)).isEmpty ? const [] : [
         ContactRow(
           userId: '00000000a',
           phoneHash: _hash(_asha),

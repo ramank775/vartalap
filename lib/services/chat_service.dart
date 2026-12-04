@@ -168,8 +168,8 @@ const String kLinkPreviewsPrefKey = 'privacy.link_previews';
 /// AUTH_CONTRACT §7.2: the most phone hashes one lookup may carry.
 const int kContactLookupBatch = 5000;
 
-/// Decision 208: how long a number found not on Vartalap waits before
-/// the app's own start-up lookup asks again (opening Contacts never waits).
+/// Decision 208: how long a number found not on Vartalap waits before it
+/// is looked up again (Contacts › Refresh never waits).
 const Duration kContactLookupCooldown = Duration(minutes: 15);
 
 class ChatService with TimelineService, AlbumService {
@@ -1118,8 +1118,8 @@ class ChatService with TimelineService, AlbumService {
   }
 
   /// [cooldown]: skip the numbers missed in the last
-  /// [kContactLookupCooldown] (decision 208), for the lookup the app makes
-  /// by itself at start. Opening Contacts asks again for every unknown
+  /// [kContactLookupCooldown] (decision 208): the lookups at app start and
+  /// when Contacts opens. Contacts › Refresh asks again for every unknown
   /// number, so someone who just joined shows at once.
   Future<List<ContactRow>> discoverContacts({
     List<String> normalizedPhones = const [],
