@@ -77,6 +77,7 @@ class _FakeChatService implements ChatService {
   Future<List<ContactRow>> discoverContacts({
     List<String> normalizedPhones = const [],
     Map<String, String> contactBookNamesByPhone = const {},
+    bool cooldown = false,
   }) async =>
       const [_asha, _ravi, _meena, _stranger];
 

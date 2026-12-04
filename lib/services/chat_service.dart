@@ -169,7 +169,7 @@ const String kLinkPreviewsPrefKey = 'privacy.link_previews';
 const int kContactLookupBatch = 5000;
 
 /// Decision 208: how long a number found not on Vartalap waits before
-/// it is looked up again.
+/// the app's own start-up lookup asks again (opening Contacts never waits).
 const Duration kContactLookupCooldown = Duration(minutes: 15);
 
 class ChatService with TimelineService, AlbumService {
@@ -1117,9 +1117,14 @@ class ChatService with TimelineService, AlbumService {
     return known.where((c) => hashes.contains(c.phoneHash)).firstOrNull;
   }
 
+  /// [cooldown]: skip the numbers missed in the last
+  /// [kContactLookupCooldown] (decision 208), for the lookup the app makes
+  /// by itself at start. Opening Contacts asks again for every unknown
+  /// number, so someone who just joined shows at once.
   Future<List<ContactRow>> discoverContacts({
     List<String> normalizedPhones = const [],
     Map<String, String> contactBookNamesByPhone = const {},
+    bool cooldown = false,
   }) async {
     if (normalizedPhones.isEmpty) {
       return _store.fetchContacts();
@@ -1144,8 +1149,10 @@ class ChatService with TimelineService, AlbumService {
       for (final e in hashByName.entries)
         if (known.contains(e.key)) e.key: e.value,
     });
-    final cooling = await _store.recentLookupMisses(
-        now - kContactLookupCooldown.inMilliseconds);
+    final cooling = cooldown
+        ? await _store.recentLookupMisses(
+            now - kContactLookupCooldown.inMilliseconds)
+        : const <String>{};
     final unknown =
         hashes.toSet().difference(known).difference(cooling).toList();
     for (var i = 0; i < unknown.length; i += kContactLookupBatch) {

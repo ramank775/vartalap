@@ -387,8 +387,9 @@ void main() {
       await store.close();
     });
 
-    test('looks up only unknown numbers, a miss again after its cooldown',
-        () async {
+    test(
+        'looks up only unknown numbers; at start a miss waits out its '
+        'cooldown, opening Contacts never waits', () async {
       final store = await ChatStore.open(path: inMemoryDatabasePath);
       final clock = FakeClock(4000000);
       final scheduler = SyncScheduler(
@@ -421,19 +422,27 @@ void main() {
       expect(fakeAuth.batchSizes, [kContactLookupBatch, 10]);
       expect(first.single.contactBookName, 'Asha');
 
-      // Inside the cooldown nothing is sent; a rename still shows.
+      // The start-up lookup inside the cooldown sends nothing; a rename
+      // still shows.
       clock.advance(const Duration(minutes: 14));
       final renamed = await chat.discoverContacts(
           normalizedPhones: phones,
-          contactBookNamesByPhone: {phones[0]: 'Asha Iyer'});
+          contactBookNamesByPhone: {phones[0]: 'Asha Iyer'},
+          cooldown: true);
       expect(fakeAuth.batchSizes, hasLength(2));
       expect(renamed.single.contactBookName, 'Asha Iyer');
 
       // After it, every miss again, never the known number.
       clock.advance(const Duration(minutes: 2));
-      await chat.discoverContacts(normalizedPhones: phones);
+      await chat.discoverContacts(normalizedPhones: phones, cooldown: true);
       expect(fakeAuth.batchSizes.skip(2), [kContactLookupBatch, 9]);
       expect(fakeAuth.lastHashes, isNot(contains(hashOf)));
+
+      // Opening Contacts a minute later asks for every miss again: someone
+      // who just joined shows at once.
+      clock.advance(const Duration(minutes: 1));
+      await chat.discoverContacts(normalizedPhones: phones);
+      expect(fakeAuth.batchSizes.skip(4), [kContactLookupBatch, 9]);
 
       await scheduler.stop();
       await store.close();

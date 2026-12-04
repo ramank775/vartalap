@@ -48,5 +48,6 @@ Future<void> syncDeviceContacts(ChatService chat) async {
   await chat.discoverContacts(
     normalizedPhones: phones,
     contactBookNamesByPhone: names,
+    cooldown: true,
   );
 }
