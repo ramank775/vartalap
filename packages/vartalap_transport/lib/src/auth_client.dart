@@ -72,6 +72,7 @@ class AuthClient implements AuthTokenProvider {
   /// Drops in-memory session state. Caller is responsible for clearing
   /// `flutter_secure_storage` and the local store.
   void clearSession() {
+    attestationJwt = null;
     _accesskey = null;
     _userId = null;
     _refreshToken = null;
@@ -90,6 +91,9 @@ class AuthClient implements AuthTokenProvider {
 
   @override
   String? get currentUserId => _userId;
+
+  @override
+  String? attestationJwt;
 
   /// Current in-memory refresh token. Exposed so the persistence layer
   /// (`AuthService`) can write it back to secure storage after
@@ -115,16 +119,18 @@ class AuthClient implements AuthTokenProvider {
 
   // ---- AUTH_CONTRACT endpoints -----------------------------------------
 
-  /// `POST /v3.0/users/me/attestation` (decision 296): this signed-in
-  /// device's key attestation over an [otpChallenge] nonce, for a phone
-  /// that signed in before attestation. 422 when it does not verify.
-  Future<void> attestDevice(Map<String, Object?> attestation) async {
+  /// `POST /v3.0/users/me/attestation` (decisions 296, 297): this
+  /// signed-in device's lasting key, attested over an [otpChallenge]
+  /// nonce; the `kid` its attestation JWTs name. 422 when it does not
+  /// verify.
+  Future<String> attestDevice(Map<String, Object?> attestation) async {
     final resp = await _client.post(
       baseUrl.resolve('/v3.0/users/me/attestation'),
       headers: _authHeaders(),
       body: jsonEncode(attestation),
     );
     _assertOk(resp, 'attestDevice');
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['kid'] as String;
   }
 
   /// `POST /v3.0/auth/otp/challenge` (decision 278): a single-use nonce,
@@ -604,6 +610,7 @@ class AuthClient implements AuthTokenProvider {
       'Authorization': 'Bearer $key',
       'Content-Type': 'application/json',
       'Accept': 'application/json',
+      ...attestationHeader(this),
     };
   }
 

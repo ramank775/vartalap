@@ -17,4 +17,15 @@ abstract class AuthTokenProvider {
   /// attempt a session refresh and return the new accesskey, or null
   /// if refresh fails (scheduler will surface the auth failure).
   Future<String?> refresh();
+
+  /// Decision 297: this device's attestation JWT, or null; sent with every
+  /// authenticated request.
+  String? get attestationJwt;
+}
+
+/// The `X-Attestation` header for [auth]'s attestation JWT (decision 297),
+/// empty without one. The server only logs what it makes of it, for now.
+Map<String, String> attestationHeader(AuthTokenProvider auth) {
+  final jwt = auth.attestationJwt;
+  return jwt == null ? const {} : {'X-Attestation': jwt};
 }

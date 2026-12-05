@@ -135,6 +135,7 @@ class RestTransport implements Transport {
       'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
       'Accept': 'application/json',
+      ...attestationHeader(auth),
     };
 
     // Issue the request — failures are handed back via `acks`, not via
@@ -251,6 +252,7 @@ class RestTransport implements Transport {
       resp = await _client.get(uri, headers: {
         'Authorization': 'Bearer $token',
         'Accept': 'application/x-protobuf',
+        ...attestationHeader(auth),
       });
     } catch (_) {
       return null;

@@ -73,6 +73,7 @@ class OpsTransport implements Transport {
                 'Authorization': 'Bearer $token',
                 'Content-Type': 'application/json',
                 'Accept': 'application/json',
+                ...attestationHeader(auth),
               },
               body: body)
           .timeout(const Duration(seconds: 15));

@@ -27,7 +27,7 @@ export 'src/auth_client.dart'
         OtpVerifyResult,
         SessionRefreshResult,
         UsernameAvailability;
-export 'src/auth_token_provider.dart' show AuthTokenProvider;
+export 'src/auth_token_provider.dart' show AuthTokenProvider, attestationHeader;
 export 'src/dm_channel_id.dart' show dmChannelId, isDmChannelId;
 export 'src/device_keys.dart'
     show

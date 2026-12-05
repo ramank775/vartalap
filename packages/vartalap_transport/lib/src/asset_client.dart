@@ -44,7 +44,11 @@ class AssetClient {
     if (key == null) {
       throw StateError('AssetClient: no accesskey — not signed in');
     }
-    return {'Authorization': 'Bearer $key', 'Accept': 'application/json'};
+    return {
+      'Authorization': 'Bearer $key',
+      'Accept': 'application/json',
+      ...attestationHeader(auth),
+    };
   }
 
   /// Reserve a fileId and get the signed PUT url. [ext] is the bare

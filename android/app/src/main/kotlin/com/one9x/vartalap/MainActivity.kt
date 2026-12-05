@@ -57,8 +57,7 @@ class MainActivity: FlutterActivity() {
         // OTP device attestation (decision 278, KeyAttestation.kt).
         MethodChannel(messenger, "vartalap/attest")
             .setMethodCallHandler { call, result ->
-                if (call.method == "chain") KeyAttestation.chain(call.arguments as ByteArray, result)
-                else result.notImplemented()
+                KeyAttestation.handle(call.method, call.arguments as ByteArray, result)
             }
         // SIM country for the phone screen's default country; needs no permission.
         MethodChannel(messenger, "vartalap/sim")

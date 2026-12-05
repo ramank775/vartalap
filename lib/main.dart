@@ -768,10 +768,11 @@ Future<AppServices> initializeApp({
         unawaited(syncDeviceContacts(services.chatService)
             .catchError((Object _) {}));
       }
-      // Decision 296: a phone signed in before attestation attests now,
-      // without signing in again.
+      // Decisions 296, 297: the device's attestation JWT, made or renewed
+      // on every start (phones signed in before attestation included);
+      // never a sign-out.
       if (!background && authService.username != null) {
-        unawaited(authService.attestDevice().catchError((Object _) {}));
+        unawaited(authService.attestOnLaunch().catchError((Object _) {}));
       }
     }
   } finally {
@@ -932,7 +933,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         unawaited(syncDeviceContacts(widget.services.chatService)
             .catchError((Object _) {}));
         unawaited(widget.services.authService
-            .attestDevice()
+            .attestOnLaunch()
             .catchError((Object _) {}));
       }
     });

@@ -167,6 +167,7 @@ class TimelineClient {
 
   Map<String, String> get _headers => {
         'Authorization': 'Bearer ${auth.currentAccesskey}',
+        ...attestationHeader(auth),
         'Accept': 'application/json',
         'Content-Type': 'application/json',
       };

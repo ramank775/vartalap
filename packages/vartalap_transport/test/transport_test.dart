@@ -938,6 +938,9 @@ class _HttpServer {
 }
 
 class _FakeAuth implements AuthTokenProvider {
+  @override
+  String? get attestationJwt => null;
+
   _FakeAuth(this.currentAccesskey);
 
   @override

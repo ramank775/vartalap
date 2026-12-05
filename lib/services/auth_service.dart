@@ -35,11 +35,18 @@ const String _keyUsernameKey = 'v3.usernameKey';
 const String _keyDiscoverability = 'v3.discoverability';
 const String _keyChosenPhones = 'v3.chosenPhones';
 
-/// Decision 296: "done" once this sign-in's device attested; else when it
-/// last tried (ms since epoch).
-const String _keyAttested = 'v3.attested';
+/// Decision 297: the `kid` the server registered this sign-in's
+/// attestation key under, and the latest attestation JWT.
+const String _keyAttestKid = 'v3.attestKid';
+const String _keyAttestJwt = 'v3.attestJwt';
+
+/// How long a device attestation JWT is good for (the server allows at
+/// most its --attestation-jwt-days, 7).
+const Duration kAttestationJwtLife = Duration(days: 7);
+
 const _sessionKeys = [
-  _keyAttested,
+  _keyAttestKid,
+  _keyAttestJwt,
   _keyDiscoverability,
   _keyChosenPhones,
   _keyAccesskey,
@@ -76,10 +83,23 @@ Future<List<Uint8List>> _keyAttestation(Uint8List challenge) async =>
     (await const MethodChannel('vartalap/attest')
         .invokeListMethod<Uint8List>('chain', challenge))!;
 
+/// Decision 297: the lasting attestation key made anew over [challenge];
+/// its chain, leaf first.
+Future<List<Uint8List>> _attestationJwtKey(Uint8List challenge) async =>
+    (await const MethodChannel('vartalap/attest')
+        .invokeListMethod<Uint8List>('jwtKey', challenge))!;
+
+/// Decision 297: [data] signed by that key, ES256 (r || s).
+Future<Uint8List> _attestationJwtSign(Uint8List data) async =>
+    (await const MethodChannel('vartalap/attest')
+        .invokeMethod<Uint8List>('jwtSign', data))!;
+
 class AuthService {
   final AuthClient _client;
   final FlutterSecureStorage _storage;
   final Future<List<Uint8List>> Function(Uint8List challenge) _attest;
+  final Future<List<Uint8List>> Function(Uint8List challenge) _jwtKey;
+  final Future<Uint8List> Function(Uint8List data) _jwtSign;
 
   /// Emits [true] after a successful [verifyOtp]; emits [false] after
   /// [logout]. Consumed by `main.dart` to route between login and the
@@ -140,8 +160,12 @@ class AuthService {
     required AuthClient client,
     FlutterSecureStorage? storage,
     Future<List<Uint8List>> Function(Uint8List challenge)? attest,
+    Future<List<Uint8List>> Function(Uint8List challenge)? jwtKey,
+    Future<Uint8List> Function(Uint8List data)? jwtSign,
   })  : _client = client,
         _attest = attest ?? _keyAttestation,
+        _jwtKey = jwtKey ?? _attestationJwtKey,
+        _jwtSign = jwtSign ?? _attestationJwtSign,
         _storage = storage ??
             const FlutterSecureStorage(
                 aOptions: AndroidOptions(resetOnError: false));
@@ -193,6 +217,7 @@ class AuthService {
         refreshToken: refreshToken,
         deviceId: deviceId,
       );
+      _client.attestationJwt = await _storage.read(key: _keyAttestJwt);
     }
 
     // Restore in-flight OTP session (survives hot restart).
@@ -428,31 +453,83 @@ class AuthService {
     }
   }
 
-  /// Decision 296: a phone signed in before attestation (builds up to 90),
-  /// or whose sign-in was not attested, attests now, in the background:
-  /// never a sign-out, never a wait. Once per sign-in; after a failure
-  /// (an older server, no hardware attestation, offline) it tries again a
-  /// day later.
-  Future<void> attestDevice({DateTime? now}) async {
-    if (_client.currentAccesskey == null) return;
-    final state = await _storage.read(key: _keyAttested);
-    if (state == 'done') return;
-    final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    final last = int.tryParse(state ?? '');
-    if (last != null && at - last < const Duration(days: 1).inMilliseconds) {
+  /// Decision 297: this device's attestation JWT, made and signed here
+  /// with a hardware key the server registered once per sign-in (decision
+  /// 296's attestation, which also covers phones signed in before
+  /// attestation). Called at every app start and after a sign-in, in the
+  /// background: never a sign-out, never a wait. Registers the key when
+  /// this sign-in has none yet, and makes a new JWT when the last has
+  /// under a day left; a failure (an older server, no hardware
+  /// attestation, offline) waits for the next start.
+  Future<void> attestOnLaunch({DateTime? now}) async {
+    final userId = _client.currentUserId;
+    final deviceId = await _storage.read(key: _keyDeviceId);
+    if (_client.currentAccesskey == null ||
+        userId == null ||
+        deviceId == null) {
       return;
     }
-    var done = false;
-    final attestation = await _attestation();
-    if (attestation != null) {
+    final at = now ?? DateTime.now();
+    var kid = await _storage.read(key: _keyAttestKid);
+    if (kid == null) {
       try {
-        await _client.attestDevice(attestation);
-        done = true;
+        kid = await () async {
+          final challenge = await _client.otpChallenge();
+          final chain = await _jwtKey(
+              base64Url.decode(base64Url.normalize(challenge)));
+          return _client.attestDevice({
+            'challenge': challenge,
+            'chain': [for (final cert in chain) base64.encode(cert)],
+          });
+        }()
+            .timeout(const Duration(seconds: 20));
       } catch (_) {
-        // tried; again tomorrow
+        return; // again at the next start
       }
+      await _storage.write(key: _keyAttestKid, value: kid);
+      await _storage.delete(key: _keyAttestJwt);
     }
-    await _storage.write(key: _keyAttested, value: done ? 'done' : '$at');
+    final held = await _storage.read(key: _keyAttestJwt);
+    if (held != null &&
+        _jwtExpiry(held).difference(at) > const Duration(days: 1)) {
+      _client.attestationJwt = held;
+      return;
+    }
+    try {
+      final jwt = await _makeJwt(kid, userId, deviceId, at);
+      await _storage.write(key: _keyAttestJwt, value: jwt);
+      _client.attestationJwt = jwt;
+    } catch (_) {
+      // the key is gone (a restored backup): register a new one next start
+      await _storage.delete(key: _keyAttestKid);
+    }
+  }
+
+  Future<String> _makeJwt(
+      String kid, String userId, String deviceId, DateTime at) async {
+    String part(Map<String, Object?> json) =>
+        base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
+    final iat = at.millisecondsSinceEpoch ~/ 1000;
+    final input = '${part({'alg': 'ES256', 'typ': 'JWT', 'kid': kid})}.'
+        '${part({
+          'sub': userId,
+          'did': deviceId,
+          'iat': iat,
+          'exp': iat + kAttestationJwtLife.inSeconds,
+        })}';
+    final sig = await _jwtSign(Uint8List.fromList(utf8.encode(input)));
+    return '$input.${base64Url.encode(sig).replaceAll('=', '')}';
+  }
+
+  static DateTime _jwtExpiry(String jwt) {
+    try {
+      final claims = jsonDecode(utf8.decode(
+              base64Url.decode(base64Url.normalize(jwt.split('.')[1]))))
+          as Map<String, dynamic>;
+      return DateTime.fromMillisecondsSinceEpoch((claims['exp'] as int) * 1000);
+    } catch (_) {
+      return DateTime.fromMillisecondsSinceEpoch(0);
+    }
   }
 
   /// Resend on the OTP screen: the same session (§3.3), so the wrong-code
@@ -504,8 +581,9 @@ class AuthService {
     lastDefaultChannelId = result.defaultChannelId;
     await _storage.delete(key: _keyOtpSessionId);
     await _storage.delete(key: _keyOtpPhone);
-    // a new session: the server attests it afresh (decision 296)
-    await _storage.delete(key: _keyAttested);
+    // a new session: its attestation key is registered afresh (297)
+    await _storage.delete(key: _keyAttestKid);
+    await _storage.delete(key: _keyAttestJwt);
     try {
       await onLogin?.call(result.userId);
       await _storage.write(key: _keyUserId, value: result.userId);

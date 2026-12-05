@@ -219,9 +219,9 @@ void main() {
     });
 
     test(
-        'a phone signed in before attestation attests in the background, '
-        'once per sign-in; a failure tries again a day later (decision 296)',
-        () async {
+        'the device registers its attestation key once per sign-in and signs '
+        'its own JWT, kid + exp, renewed near expiry; never signed out '
+        '(decisions 296, 297)', () async {
       final storage = _InMemoryStorage(initial: {
         'v3.accesskey': 'sk_live',
         'v3.user_id': 'c9d8e7f65',
@@ -229,28 +229,56 @@ void main() {
       final client = _FakeAuthClient()
         ..challenge = 'AAECAw'
         ..attestDeviceThrows = true;
+      final signed = <String>[];
       final auth = AuthService(
         client: client,
         storage: storage,
-        attest: (_) async => [Uint8List.fromList([1])],
+        jwtKey: (_) async => [Uint8List.fromList([1])],
+        jwtSign: (data) async {
+          signed.add(utf8.decode(data));
+          return Uint8List(64);
+        },
       );
       await auth.init();
       final day0 = DateTime(2026, 12, 5, 9);
-      await auth.attestDevice(now: day0);
+      await auth.attestOnLaunch(now: day0);
       expect(client.devicesAttested, 1, reason: 'an older server says no');
-      await auth.attestDevice(now: day0.add(const Duration(hours: 2)));
-      expect(client.devicesAttested, 1, reason: 'not again the same day');
+      expect(client.attestationJwt, isNull);
 
       client.attestDeviceThrows = false;
-      await auth.attestDevice(
-          now: day0.add(const Duration(days: 1, minutes: 1)));
+      await auth.attestOnLaunch(now: day0);
       expect(client.devicesAttested, 2);
-      await auth.attestDevice(now: day0.add(const Duration(days: 9)));
-      expect(client.devicesAttested, 2, reason: 'done for this sign-in');
+      final jwt = client.attestationJwt!;
+      Map<String, dynamic> part(int i) => jsonDecode(utf8.decode(
+              base64Url.decode(base64Url.normalize(jwt.split('.')[i]))))
+          as Map<String, dynamic>;
+      expect(part(0), {'alg': 'ES256', 'typ': 'JWT', 'kid': 'kid-2'});
+      final iat = day0.millisecondsSinceEpoch ~/ 1000;
+      expect(part(1)['sub'], 'c9d8e7f65');
+      expect(part(1)['did'], isNotEmpty);
+      expect(part(1)['exp'], iat + 7 * 86400);
+      expect(signed.single, jwt.substring(0, jwt.lastIndexOf('.')),
+          reason: 'the device signs header.payload');
+
+      await auth.attestOnLaunch(now: day0.add(const Duration(days: 5)));
+      expect((client.devicesAttested, signed.length), (2, 1),
+          reason: 'registered once; the JWT kept while 2 days are left');
+      await auth.attestOnLaunch(
+          now: day0.add(const Duration(days: 6, hours: 1)));
+      expect((client.devicesAttested, signed.length), (2, 2),
+          reason: 'under a day left: a new one, same key');
+      expect(client.attestationJwt, isNot(jwt));
+
+      // a restart picks the JWT up before anything is sent
+      final restarted = _FakeAuthClient();
+      final again = AuthService(client: restarted, storage: storage);
+      await again.init();
+      expect(restarted.attestationJwt, client.attestationJwt);
       expect(auth.currentUserId, 'c9d8e7f65', reason: 'never signed out');
       expect(client.calls.where((c) => c == 'send'), isEmpty,
           reason: 'no new code asked for');
       await auth.dispose();
+      await again.dispose();
     });
 
     test('discoverability: chosen numbers go hashed, stay on this phone, '
@@ -279,8 +307,10 @@ void main() {
       expect(client.discoverability, ['nobody', null]);
       expect(auth.chosenPhones, hasLength(3));
 
-      final again = AuthService(client: _FakeAuthClient(), storage: storage);
+      final restarted = _FakeAuthClient();
+      final again = AuthService(client: restarted, storage: storage);
       await again.init();
+      expect(restarted.attestationJwt, client.attestationJwt);
       expect(again.discoverability, Discoverability.nobody);
       expect(again.chosenPhones,
           ['+919876543210', '+919876543211', '+919876543210']);
@@ -484,11 +514,12 @@ class _FakeAuthClient extends AuthClient {
   bool attestDeviceThrows = false;
 
   @override
-  Future<void> attestDevice(Map<String, Object?> attestation) async {
+  Future<String> attestDevice(Map<String, Object?> attestation) async {
     devicesAttested++;
     if (attestDeviceThrows) {
       throw AuthClientException('attestDevice', 404, 'NOT_FOUND', null);
     }
+    return 'kid-$devicesAttested';
   }
 
   @override
