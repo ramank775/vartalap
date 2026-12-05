@@ -61,6 +61,18 @@ void main() {
     expect(messagePreview('Sunset', 'image/jpeg', attachment: true),
         '📷 Sunset');
   });
+
+  test('a location request previews by its type, never its body', () {
+    expect(locationRequestBody(live: false), '📍 Asked for your location');
+    expect(locationRequestBody(live: true),
+        '📍 Asked for your live location');
+    expect(messagePreview('anything', kLocationRequestType, attachment: false),
+        '📍 Asked for location');
+    expect(
+        messagePreview('anything', kLiveLocationRequestType,
+            attachment: false),
+        '📍 Asked for live location');
+  });
 }
 
 String _utc(DateTime d) {

@@ -22,6 +22,8 @@ bool isRichType(String? contentType) =>
     contentType == kContactType ||
     contentType == kLocationType ||
     contentType == kLiveLocationType ||
+    contentType == kLocationRequestType ||
+    contentType == kLiveLocationRequestType ||
     contentType == kAlbumType ||
     contentType == kEventType;
 
@@ -66,6 +68,11 @@ class RichMessageView extends StatelessWidget {
   final ValueChanged<bool>? onRsvp;
   final String Function(String userId)? nameOf;
 
+  /// A location request's sender, and its Share (live or not), which
+  /// opens this phone's own share screens; null where we cannot send.
+  final String? authorUserId;
+  final ValueChanged<bool>? onShareLocation;
+
   const RichMessageView({
     super.key,
     required this.contentType,
@@ -79,6 +86,8 @@ class RichMessageView extends StatelessWidget {
     this.selfUserId,
     this.onRsvp,
     this.nameOf,
+    this.authorUserId,
+    this.onShareLocation,
   });
 
   @override
@@ -93,6 +102,17 @@ class RichMessageView extends StatelessWidget {
             footer: footer,
             messageId: messageId,
             mine: mine),
+        kLocationRequestType || kLiveLocationRequestType =>
+          _LocationRequestCard(
+            live: contentType == kLiveLocationRequestType,
+            mine: mine,
+            who: mine
+                ? 'You'
+                : nameOf?.call(authorUserId ?? '') ?? 'Someone',
+            tint: tint,
+            footer: footer,
+            onShare: mine ? null : onShareLocation,
+          ),
         kAlbumType => _AlbumCard(
             note: AlbumNote.parse(body), tint: tint, footer: footer),
         _ => _EventCard(
@@ -365,6 +385,48 @@ class _LocationCard extends StatelessWidget {
         _line('${p.lat.toStringAsFixed(5)}, ${p.lng.toStringAsFixed(5)}', tint),
       ],
       actions: [('Open in maps', () => openInMaps(p))],
+    );
+  }
+}
+
+/// "Asha asked for your live location" (SYNC_PROTOCOL §21.6). Its
+/// Share opens the screens Attach › Location would, so nothing goes out
+/// until the receiver confirms there; the asker's own card only says
+/// what they asked for.
+class _LocationRequestCard extends StatelessWidget {
+  final bool live;
+  final bool mine;
+  final String who;
+  final Color tint;
+  final Widget? footer;
+  final ValueChanged<bool>? onShare;
+
+  const _LocationRequestCard({
+    required this.live,
+    required this.mine,
+    required this.who,
+    required this.tint,
+    this.footer,
+    this.onShare,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final what = live ? 'live location' : 'location';
+    final share = onShare == null ? null : () => onShare!(live);
+    return _Card(
+      leading: _tile(
+          live ? Icons.share_location : Icons.location_on_outlined, tint),
+      tint: tint,
+      footer: footer,
+      onTap: share,
+      lines: [
+        _title('$who asked for ${mine ? 'their' : 'your'} $what', tint),
+        _line(
+            mine ? 'They choose whether to share' : 'Shared only if you choose',
+            tint),
+      ],
+      actions: [if (share != null) ('Share $what', share)],
     );
   }
 }

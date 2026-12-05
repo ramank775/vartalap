@@ -226,7 +226,10 @@ void main() {
         body: '{"until":1}', contentType: kLiveLocationType);
     final timed = await received('m-7', body: 'OTP 1234', timerSec: 3600);
     final waiting = await received('m-8', contentType: kUndecryptedType);
-    for (final m in [live, timed, waiting]) {
+    final ask = await received('m-9',
+        body: locationRequestBody(live: true),
+        contentType: kLiveLocationRequestType);
+    for (final m in [live, timed, waiting, ask]) {
       expect(ChatService.canForward(m), isFalse, reason: m.contentType);
     }
     await uploadingPhoto(dm, '/data/user/0/files/assets/1/a.jpg');

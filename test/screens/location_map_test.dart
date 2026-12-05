@@ -77,14 +77,16 @@ void main() {
 
   group('Send location', () {
     Future<List<Object?>> open(
-        WidgetTester tester, Future<GeoPoint?> Function() locate) async {
+        WidgetTester tester, Future<GeoPoint?> Function() locate,
+        {bool canRequest = false}) async {
       final popped = <Object?>[];
       await tester.pumpWidget(MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
             onPressed: () async => popped.add(await Navigator.of(context)
                 .push<Object>(MaterialPageRoute(
-                    builder: (_) => SendLocationScreen(locate: locate)))),
+                    builder: (_) => SendLocationScreen(
+                        locate: locate, canRequest: canRequest)))),
             child: const Text('open'),
           ),
         ),
@@ -110,6 +112,20 @@ void main() {
       await tester.tap(find.text('Share live location'));
       await tester.pumpAndSettle();
       expect(popped, [SendLocationScreen.kShareLive]);
+    });
+
+    testWidgets('Request location, where offered, pops request',
+        (tester) async {
+      var popped = await open(tester, () async => const GeoPoint(1, 2));
+      expect(find.text('Request location'), findsNothing,
+          reason: "a request's Share does not ask back");
+
+      await tester.pumpWidget(const SizedBox());
+      popped = await open(tester, () async => null, canRequest: true);
+      await tester.tap(find.text('Request location'));
+      await tester.pumpAndSettle();
+      expect(popped, [SendLocationScreen.kRequest],
+          reason: 'asking needs no fix of our own');
     });
 
     testWidgets('no fix: says so, cannot send, and Try again finds it',

@@ -29,7 +29,8 @@ import 'package:vartalap/services/album_client.dart';
 import 'dart:isolate';
 
 import 'package:vartalap/services/message_crypto.dart';
-import 'package:vartalap/utils/rich_message.dart' show kLiveLocationType;
+import 'package:vartalap/utils/rich_message.dart'
+    show kLiveLocationRequestType, kLiveLocationType, kLocationRequestType;
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_store/vartalap_store.dart';
@@ -664,7 +665,8 @@ class ChatService with TimelineService, AlbumService {
   /// one still waiting to decrypt; not a live location (the sharer's, and
   /// live) or a timed message (its sender meant it to go); not an
   /// attachment still on its way up (its url is a file on this phone);
-  /// not an album's note (only its own chat can open the album).
+  /// not an album's note (only its own chat can open the album); not a
+  /// location request (it asks this chat).
   static bool canForward(MessageRow m) {
     if (m.tombstoned ||
         m.timerSec != null ||
@@ -672,6 +674,8 @@ class ChatService with TimelineService, AlbumService {
           kUndecryptedType,
           kGroupEventType,
           kLiveLocationType,
+          kLocationRequestType,
+          kLiveLocationRequestType,
           kAlbumType,
         }.contains(m.contentType)) {
       return false;

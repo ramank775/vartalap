@@ -49,20 +49,106 @@ void _toast(BuildContext context, String text) => ScaffoldMessenger.of(context)
   ..showSnackBar(SnackBar(content: Text(text)));
 
 /// The attach menu's Location ([SendLocationScreen]): live (for a while)
-/// or where you are now ([sendCurrent], the one-shot location message).
+/// or where you are now ([sendCurrent], the one-shot location message),
+/// and, given [onRequest], Request location.
 Future<void> showLocationSheet(
   BuildContext context, {
   required String channelId,
   required Future<void> Function(GeoPoint point) sendCurrent,
+  Future<void> Function()? onRequest,
 }) async {
-  final choice = await Navigator.of(context).push<Object>(
-      MaterialPageRoute(builder: (_) => const SendLocationScreen()));
+  final choice = await Navigator.of(context).push<Object>(MaterialPageRoute(
+      builder: (_) => SendLocationScreen(canRequest: onRequest != null)));
   if (choice == null || !context.mounted) return;
   if (choice is GeoPoint) return sendCurrent(choice);
+  if (choice == SendLocationScreen.kRequest) return onRequest!();
+  await shareLiveFor(context, channelId);
+}
+
+/// Share live location's how long, then the share.
+Future<void> shareLiveFor(BuildContext context, String channelId) async {
   final duration =
       await pickLiveDuration(context, title: 'Share live location for');
   if (duration == null || !context.mounted) return;
   await shareLiveLocation(context, channelId, duration);
+}
+
+/// Request location (SYNC_PROTOCOL §21.6): [send] the request for where
+/// they are now or live. A contact who lets us turn their live location
+/// on ([LiveLocation.allowedBy], 1:1 only) is offered that too, as in
+/// chat info.
+Future<void> askForLocation(
+  BuildContext context, {
+  required Future<void> Function(bool live) send,
+  String? peerUserId,
+  String peerName = '',
+}) async {
+  final live = LiveLocation.instance;
+  final canTurnOn =
+      peerUserId != null && live != null && await live.allowedBy(peerUserId);
+  if (!context.mounted) return;
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                kSpaceMd, kSpaceMd, kSpaceMd, kSpaceSm),
+            child: Text('Ask for their location',
+                style: Theme.of(ctx).textTheme.titleMedium),
+          ),
+          ListTile(
+            leading: const Icon(Icons.my_location),
+            title: const Text('Current location'),
+            subtitle: const Text('Where they are now'),
+            onTap: () => Navigator.of(ctx).pop('now'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.share_location),
+            title: const Text('Live location'),
+            subtitle: const Text('Where they are, for as long as they '
+                'choose'),
+            onTap: () => Navigator.of(ctx).pop('live'),
+          ),
+          if (canTurnOn)
+            ListTile(
+              leading: const Icon(Icons.person_pin_circle_outlined),
+              title: Text("Turn on $peerName's live location"),
+              subtitle: Text('$peerName lets you turn it on without '
+                  'asking'),
+              onTap: () => Navigator.of(ctx).pop('on'),
+            ),
+          const SizedBox(height: kSpaceSm),
+        ],
+      ),
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+  if (choice == 'on') {
+    return turnOnLiveLocation(context, live!, peerUserId!, peerName);
+  }
+  await send(choice == 'live');
+}
+
+/// Remote on (SYNC_PROTOCOL §21.2): how long, then ask [peer]'s phone,
+/// which starts only if it still allows us.
+Future<void> turnOnLiveLocation(
+  BuildContext context,
+  LiveLocation live,
+  String peer,
+  String name,
+) async {
+  final duration = await pickLiveDuration(context,
+      title: "Turn on $name's live location for");
+  if (duration == null || !context.mounted) return;
+  await live.remote(peer, duration);
+  if (context.mounted) {
+    _toast(context, "Asked $name's phone to share. It starts when their "
+        'phone gets the message.');
+  }
 }
 
 /// 15 minutes, 1 hour or 8 hours ([kLiveDurations]).
@@ -130,15 +216,18 @@ Future<void> shareLiveLocation(
 }
 
 /// WhatsApp's Send location: a map of where you are, then Share live
-/// location or Send your current location. Pops the [GeoPoint] to send,
-/// [kShareLive] for live, or null.
+/// location or Send your current location, and with [canRequest]
+/// Request location. Pops the [GeoPoint] to send, [kShareLive] for
+/// live, [kRequest], or null.
 class SendLocationScreen extends StatefulWidget {
   /// Injected by tests; defaults to the phone's position.
   final Future<GeoPoint?> Function()? locate;
+  final bool canRequest;
 
-  const SendLocationScreen({super.key, this.locate});
+  const SendLocationScreen({super.key, this.locate, this.canRequest = false});
 
   static const kShareLive = 'live';
+  static const kRequest = 'request';
 
   @override
   State<SendLocationScreen> createState() => _SendLocationScreenState();
@@ -240,6 +329,19 @@ class _SendLocationScreenState extends State<SendLocationScreen> {
                       : 'Accurate to ${p!.accuracyM!.round()} m'),
                   onTap: () => Navigator.of(context).pop(p),
                 ),
+                if (widget.canRequest)
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: scheme.primary,
+                      foregroundColor: scheme.onPrimary,
+                      child: const Icon(Icons.person_pin_circle_outlined),
+                    ),
+                    title: const Text('Request location'),
+                    subtitle:
+                        const Text('Ask them to share where they are'),
+                    onTap: () => Navigator.of(context)
+                        .pop(SendLocationScreen.kRequest),
+                  ),
               ],
             ),
           ),

@@ -144,17 +144,8 @@ class _LiveLocationControlsState extends State<LiveLocationControls> {
     }
   }
 
-  Future<void> _turnOn() async {
-    final name = widget.peerName;
-    final duration = await pickLiveDuration(context,
-        title: "Turn on $name's live location for");
-    if (duration == null || !mounted) return;
-    await _live!.remote(widget.peerUserId, duration);
-    if (mounted) {
-      _toast("Asked $name's phone to share. It starts when their phone "
-          'gets the message.');
-    }
-  }
+  Future<void> _turnOn() =>
+      turnOnLiveLocation(context, _live!, widget.peerUserId, widget.peerName);
 
   Future<void> _turnOff() async {
     await _live!.remote(widget.peerUserId, null);

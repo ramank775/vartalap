@@ -27,6 +27,9 @@ String messagePreview(
     kContactType => '👤 ${contactName(body)}',
     kLocationType => '📍 Location',
     kLiveLocationType => '📍 Live location',
+    // Never its body: the type says what was asked for.
+    kLocationRequestType => '📍 Asked for location',
+    kLiveLocationRequestType => '📍 Asked for live location',
     kAlbumType => '🖼️ Album: ${AlbumNote.parse(body)?.title ?? ''}',
     kEventType => '📅 ${EventInfo.parse(body)?.title ?? 'Event'}',
     kUndecryptedType => 'Waiting for this message',

@@ -21,6 +21,7 @@ import 'package:emoji_picker_flutter/emoji_picker_flutter.dart'
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/screens/albums/albums.dart';
 import 'package:vartalap/screens/chat/chat.dart';
+import 'package:vartalap/screens/chat/live_location.dart';
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
@@ -966,6 +967,74 @@ void main() {
     final op = (await ops(tester)).last;
     expect(_payload(op).type, pb.ChatPayloadType.TYPE_EVENT_RSVP);
     expect(_payload(op).eventRsvp, pb.EventRsvp.EVENT_RSVP_GOING);
+  });
+
+  group('location request (SYNC_PROTOCOL §21.6)', () {
+    setUp(() {
+      // Location access: refused, so the screens ask for nothing more.
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const permissions =
+          MethodChannel('flutter.baseflow.com/permissions/methods');
+      messenger.setMockMethodCallHandler(
+          permissions, (call) async => <int, int>{});
+      addTearDown(() => messenger.setMockMethodCallHandler(permissions, null));
+    });
+
+    Future<void> beat(WidgetTester tester) async {
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets("a live one's Share goes straight to how long",
+        (tester) async {
+      await pumpChat(tester,
+          seed: () => _insert(store, mPeer2, peerUserId,
+              locationRequestBody(live: true), 3,
+              contentType: kLiveLocationRequestType));
+      expect(find.text('Peer asked for your live location'), findsOneWidget);
+      await tester.tap(find.text('Share live location'));
+      await beat(tester);
+      expect(find.text('Share live location for'), findsOneWidget);
+      expect(find.text('1 hour'), findsOneWidget);
+    });
+
+    testWidgets("a current one's Share opens Send location, without asking "
+        'back', (tester) async {
+      await pumpChat(tester,
+          seed: () => _insert(store, mPeer2, peerUserId,
+              locationRequestBody(live: false), 3,
+              contentType: kLocationRequestType));
+      await tester.tap(find.text('Share location'));
+      await beat(tester);
+      expect(find.byType(SendLocationScreen), findsOneWidget);
+      expect(find.text('Send your current location'), findsOneWidget);
+      expect(find.text('Request location'), findsNothing);
+    });
+
+    testWidgets('Attach › Location › Request location sends the request',
+        (tester) async {
+      await pumpChat(tester);
+      await tester.tap(find.byTooltip('Attach'));
+      await beat(tester);
+      await tester.tap(find.text('Location'));
+      await beat(tester);
+      await tester.tap(find.text('Request location'));
+      await beat(tester);
+      await tester.tap(find.text('Live location'));
+      await beat(tester);
+      await until(tester, () async => (await ops(tester)).isNotEmpty);
+
+      final sent = _payload((await ops(tester)).last);
+      expect(sent.type, pb.ChatPayloadType.TYPE_MESSAGE_CREATE);
+      expect(sent.contentType, kLiveLocationRequestType);
+      expect(sent.body, '📍 Asked for your live location',
+          reason: 'what an older build shows');
+      final mine = find.text('You asked for their live location');
+      await until(tester, () async => mine.evaluate().isNotEmpty);
+      expect(mine, findsOneWidget);
+      expect(find.text('Share live location'), findsNothing);
+    });
   });
 
   testWidgets('an inbound voice note shows a play button and its length',

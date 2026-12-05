@@ -13,6 +13,16 @@ const kEventType = 'text/calendar';
 /// JSON (`LiveShare`), kept up to date by the share's later ops.
 const kLiveLocationType = 'application/x-vartalap-live-location';
 
+/// A request for the chat's location, now or live (SYNC_PROTOCOL §21.6):
+/// the type says which; the body is only for builds that predate it,
+/// which show it as an ordinary text ([locationRequestBody]).
+const kLocationRequestType = 'application/x-vartalap-location-request';
+const kLiveLocationRequestType =
+    'application/x-vartalap-live-location-request';
+
+String locationRequestBody({required bool live}) =>
+    '📍 Asked for your ${live ? 'live ' : ''}location';
+
 /// Name on a shared vCard, or 'Contact' when it has none.
 String contactName(String vcard) {
   try {

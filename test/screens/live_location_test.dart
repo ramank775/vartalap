@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vartalap/screens/chat/live_location.dart';
 import 'package:vartalap/screens/chat/rich_messages.dart';
 import 'package:vartalap/screens/chat_info/live_location_controls.dart';
 import 'package:vartalap/services/live_location.dart';
@@ -324,6 +325,109 @@ void main() {
       await tester.tap(find.text('1 hour'));
       await settle(tester);
       final [control] = await queued(tester);
+      expect(control.type, pb.ChatPayloadType.TYPE_LIVE_LOCATION_CONTROL);
+      expect(control.liveLocationDurationSec, 3600);
+    });
+  });
+
+  group('location request (§21.6)', () {
+    testWidgets(
+        "the receiver's card shares with its mode; the asker's only says "
+        'what they asked', (tester) async {
+      final shared = <bool>[];
+      Widget request(String type, {bool mine = false}) => MaterialApp(
+            home: Scaffold(
+              body: RichMessageView(
+                contentType: type,
+                body: locationRequestBody(live: type != kLocationRequestType),
+                tint: Colors.black,
+                mine: mine,
+                authorUserId: _peer,
+                nameOf: (id) => id == _peer ? 'Rahul' : '?',
+                onShareLocation: shared.add,
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(request(kLiveLocationRequestType));
+      expect(find.text('Rahul asked for your live location'), findsOneWidget);
+      await tester.tap(find.text('Share live location'));
+      expect(shared, [true]);
+
+      await tester.pumpWidget(request(kLocationRequestType));
+      expect(find.text('Rahul asked for your location'), findsOneWidget);
+      await tester.tap(find.text('Share location'));
+      await tester.tap(find.text('Rahul asked for your location'));
+      expect(shared, [true, false, false], reason: 'the whole card is Share');
+
+      await tester.pumpWidget(request(kLocationRequestType, mine: true));
+      expect(find.text('You asked for their location'), findsOneWidget);
+      expect(find.text('Share location'), findsNothing);
+      await tester.tap(find.text('You asked for their location'));
+      expect(shared, hasLength(3));
+    });
+
+    Future<void> ask(WidgetTester tester, List<bool> sent) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => askForLocation(context,
+                  peerUserId: _peer,
+                  peerName: 'Rahul',
+                  send: (live) async => sent.add(live)),
+              child: const Text('ask'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('ask'));
+      await settle(tester);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Request location asks for now or live', (tester) async {
+      await open(tester);
+      final sent = <bool>[];
+      await ask(tester, sent);
+      expect(find.text('Current location'), findsOneWidget);
+      expect(find.textContaining('Turn on'), findsNothing,
+          reason: 'Rahul has not allowed it');
+      await tester.tap(find.text('Live location'));
+      await tester.pumpAndSettle();
+      await ask(tester, sent);
+      await tester.tap(find.text('Current location'));
+      await tester.pumpAndSettle();
+      expect(sent, [true, false]);
+    });
+
+    testWidgets('a contact who lets us turn theirs on is offered that too',
+        (tester) async {
+      await open(tester);
+      await q(tester, () async {
+        final allow = pb.ChatPayload(
+            version: 1,
+            type: pb.ChatPayloadType.TYPE_LIVE_LOCATION_PERMISSION,
+            liveLocationAllowed: true);
+        await live.apply(
+            InboundEnvelope(
+              opId: '0190aaaa-bbbb-7ccc-8ddd-000000000003',
+              channelId: dm,
+              senderUserId: _peer,
+              payload: allow.writeToBuffer(),
+            ),
+            allow);
+      });
+      final sent = <bool>[];
+      await ask(tester, sent);
+      await tester.tap(find.text("Turn on Rahul's live location"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 hour'));
+      await settle(tester);
+      expect(sent, isEmpty, reason: 'no request message: it just turns on');
+      final ops = await q(tester, () => store.db.query('outbound_ops'));
+      final control = pb.ChatPayload.fromBuffer(
+          ops.single['payload'] as List<int>);
       expect(control.type, pb.ChatPayloadType.TYPE_LIVE_LOCATION_CONTROL);
       expect(control.liveLocationDurationSec, 3600);
     });

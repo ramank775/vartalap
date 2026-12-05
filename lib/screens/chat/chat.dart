@@ -1428,11 +1428,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     );
     if (choice == null || !mounted) return;
     if (choice == 'contact') return _shareContact();
-    if (choice == 'location') {
-      return showLocationSheet(context,
-          channelId: widget.channelId,
-          sendCurrent: (p) => _sendRich(p.toUri(), kLocationType));
-    }
+    if (choice == 'location') return _shareLocation();
     if (choice == 'event') return _shareEvent();
     if (choice == 'album') return _albumChoice();
 
@@ -1500,6 +1496,23 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  /// Attach › Location, which also asks for theirs; or a location
+  /// request's Share ([live] set), the same screens: live goes straight
+  /// to how long, as if picked there (SYNC_PROTOCOL §21.6).
+  Future<void> _shareLocation({bool? live}) async {
+    if (live == true) return shareLiveFor(context, widget.channelId);
+    await showLocationSheet(context,
+        channelId: widget.channelId,
+        sendCurrent: (p) => _sendRich(p.toUri(), kLocationType),
+        onRequest: live != null
+            ? null
+            : () => askForLocation(context,
+                peerUserId: widget.channelKind == 'group' ? null : _peerUserId,
+                peerName: widget.channelName,
+                send: (live) => _sendRich(locationRequestBody(live: live),
+                    live ? kLiveLocationRequestType : kLocationRequestType)));
   }
 
   /// Send a contact, location or event: standard text in the body,
@@ -1946,6 +1959,11 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                   final isSelected = _selectedIds.contains(msg.messageId);
                   final selecting = _selectedIds.isNotEmpty;
                   final replyTo = msg.replyToMessageId;
+                  // Only where we may still write (a group we left, a
+                  // 1:1 chat not connected: the server would refuse).
+                  final writable = _canSend &&
+                      _link?.connected != false &&
+                      _link?.blocked != true;
                   if (event == null && msg.contentType != kGroupEventType) {
                   items.add(_SwipeToReply(
                     key: ValueKey('swipe-${msg.messageId}'),
@@ -1991,11 +2009,10 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                     onRetry:
                         failedOpId == null ? null : () => _retry(failedOpId),
                     onMessageContact: _messageContact,
-                    // Only where we may still write (a group we left, a
-                    // 1:1 chat not connected: the server would refuse).
-                    onRsvp: !_canSend ||
-                            _link?.connected == false ||
-                            _link?.blocked == true
+                    onShareLocation: writable
+                        ? (live) => _shareLocation(live: live)
+                        : null,
+                    onRsvp: !writable
                         ? null
                         : (going) => widget.chatService.rsvp(
                               channelId: widget.channelId,
@@ -2852,6 +2869,9 @@ class _MessageBubble extends StatelessWidget {
   final ValueChanged<bool>? onRsvp;
   final String Function(String userId)? nameOf;
 
+  /// A location request's Share (live or not).
+  final ValueChanged<bool>? onShareLocation;
+
   const _MessageBubble({
     super.key,
     required this.message,
@@ -2875,6 +2895,7 @@ class _MessageBubble extends StatelessWidget {
     this.onEditedTap,
     this.onRsvp,
     this.nameOf,
+    this.onShareLocation,
   });
 
   /// `messages.attachments` is a ChatPayload holding only the repeated
@@ -3129,6 +3150,8 @@ class _MessageBubble extends StatelessWidget {
                       selfUserId: localUserId,
                       onRsvp: onRsvp,
                       nameOf: nameOf,
+                      authorUserId: message.authorUserId,
+                      onShareLocation: onShareLocation,
                     ),
                   if (secure)
                     _SecureCard(

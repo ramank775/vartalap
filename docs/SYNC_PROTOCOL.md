@@ -2103,6 +2103,26 @@ the background; `FOREGROUND_SERVICE_LOCATION`. Android 12+ allows that
 start only after a high-priority FCM message or with the app left out of
 battery optimization, which the permission flow asks for.
 
+### 21.6 Location request (decision 289)
+
+Asking someone for their location is an ordinary `TYPE_MESSAGE_CREATE`,
+1:1 or group, with `content_type` saying what is asked:
+`"application/x-vartalap-location-request"` (where they are now) or
+`"application/x-vartalap-live-location-request"` (live). The receiver
+reads the type, never the body; the body is plain text for builds that
+predate the type, which show it as an ordinary message: "📍 Asked for
+your location" / "📍 Asked for your live location".
+
+The receiver's card ("Asha asked for your live location") has one
+button, Share location / Share live location, which opens the phone's
+own share screens (Attach › Location; for live, its how-long picker), so
+what goes out is an ordinary location or live location message, and only
+after the receiver confirms. A request never starts anything by itself,
+even from a contact allowed to turn live location on (§21.2): that stays
+a separate CONTROL, offered in the asker's Request location sheet as
+"Turn on Asha's live location" when Asha has allowed it. A request is
+not forwardable.
+
 ---
 
 ## 22. Presence: last seen and online, read receipts and typing (decision 223, track F)
