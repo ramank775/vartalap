@@ -8,7 +8,7 @@ library vartalap.screens.chat_info.media;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:vartalap/screens/chat/link_preview.dart' show openChatLink;
 import 'package:vartalap/screens/chat/voice_note.dart' show mmss;
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/chat_service.dart';
@@ -400,7 +400,7 @@ class _SecureRow extends StatelessWidget {
 }
 
 /// A message's first link: its host, the URL, and the message text when
-/// there is more to it than the URL. Opens in the browser.
+/// there is more to it than the URL. Opens as a link in the chat does.
 class _LinkRow extends StatelessWidget {
   final MessageRow message;
   const _LinkRow({required this.message});
@@ -434,20 +434,7 @@ class _LinkRow extends StatelessWidget {
           if (more) Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
         ],
       ),
-      onTap: uri == null
-          ? null
-          : () async {
-              final messenger = ScaffoldMessenger.of(context);
-              final ok = await launchUrl(
-                uri,
-                mode: LaunchMode.externalApplication,
-              ).catchError((_) => false);
-              if (!ok) {
-                messenger.showSnackBar(
-                  const SnackBar(content: Text("Couldn't open this link")),
-                );
-              }
-            },
+      onTap: uri == null ? null : () => openChatLink(context, url),
     );
   }
 }

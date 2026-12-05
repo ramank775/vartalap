@@ -15,6 +15,7 @@ import 'package:emoji_picker_flutter/emoji_picker_flutter.dart'
         SkinToneConfig;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -2743,20 +2744,42 @@ class _UndoCountdownState extends State<_UndoCountdown> {
 }
 
 /// [text] with every case-insensitive [query] in it marked, as
-/// WhatsApp's in-chat search marks its hits.
-InlineSpan _marked(String text, String query) {
-  if (query.isEmpty) return TextSpan(text: text);
+/// WhatsApp's in-chat search marks its hits, and every link in [link]'s
+/// style, opening with [onLink] (decision 286).
+InlineSpan _marked(String text, String query,
+    {required TextStyle link, required ValueChanged<String> onLink}) {
   final spans = <InlineSpan>[];
   var at = 0;
-  for (final m in RegExp(RegExp.escape(query), caseSensitive: false)
-      .allMatches(text)) {
-    spans
-      ..add(TextSpan(text: text.substring(at, m.start)))
-      ..add(TextSpan(text: m[0], style: _matchStyle));
+  for (final m in ChatStore.linkPattern.allMatches(text)) {
+    final url = m[0]!;
+    _hits(spans, text.substring(at, m.start), query);
+    _hits(spans, url, query, link,
+        TapGestureRecognizer()..onTap = () => onLink(url));
     at = m.end;
   }
-  spans.add(TextSpan(text: text.substring(at)));
+  _hits(spans, text.substring(at), query);
   return TextSpan(children: spans);
+}
+
+/// [text] into [out] with [query]'s hits marked. A tap goes to the span
+/// it lands on, so each piece of a link carries [tap].
+void _hits(List<InlineSpan> out, String text, String query,
+    [TextStyle? style, GestureRecognizer? tap]) {
+  var at = 0;
+  if (query.isNotEmpty) {
+    for (final m in RegExp(RegExp.escape(query), caseSensitive: false)
+        .allMatches(text)) {
+      out
+        ..add(TextSpan(
+            text: text.substring(at, m.start), style: style, recognizer: tap))
+        ..add(TextSpan(
+            text: m[0],
+            style: style?.merge(_matchStyle) ?? _matchStyle,
+            recognizer: tap));
+      at = m.end;
+    }
+  }
+  out.add(TextSpan(text: text.substring(at), style: style, recognizer: tap));
 }
 
 /// Dark text on amber reads the same on either theme's bubbles.
@@ -2978,11 +3001,21 @@ class _MessageBubble extends StatelessWidget {
         if (isMine && !tombstoned) const WidgetSpan(child: SizedBox(width: 18)),
       ],
     );
+    // WhatsApp's links: underlined, and a tap opens them.
+    final linkStyle = TextStyle(
+      color: chatColors.linkText,
+      decoration: TextDecoration.underline,
+      decorationColor: chatColors.linkText,
+    );
+    void openLink(String url) => openChatLink(context, url);
     Widget withMeta(InlineSpan content, String spoken) => Stack(
           children: [
             Text.rich(
               TextSpan(children: [content, metaSpace]),
-              semanticsLabel: spoken,
+              // A link stays a link to a screen reader, at the price of
+              // hearing the time twice.
+              semanticsLabel:
+                  ChatStore.linkPattern.hasMatch(spoken) ? null : spoken,
               style: TextStyle(color: fg, fontSize: 16, height: 1.35),
             ),
             Positioned(right: 0, bottom: 1, child: meta),
@@ -3149,7 +3182,8 @@ class _MessageBubble extends StatelessWidget {
                                 )
                               : cut != null
                                   ? TextSpan(children: [
-                                      _marked(cut, searchQuery),
+                                      _marked(cut, searchQuery,
+                                          link: linkStyle, onLink: openLink),
                                       const TextSpan(text: '… '),
                                       WidgetSpan(
                                         alignment: PlaceholderAlignment.baseline,
@@ -3168,7 +3202,8 @@ class _MessageBubble extends StatelessWidget {
                                         ),
                                       ),
                                     ])
-                                  : _marked(body, searchQuery),
+                                  : _marked(body, searchQuery,
+                                      link: linkStyle, onLink: openLink),
                       // A screen reader gets a long text whole.
                       tombstoned
                           ? tombstoneText

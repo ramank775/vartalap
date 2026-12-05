@@ -175,26 +175,13 @@ class LinkPreviewCard extends StatelessWidget {
 
   const LinkPreviewCard({super.key, required this.preview, required this.tint});
 
-  Future<void> _open(BuildContext context) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final uri = Uri.tryParse(preview.url);
-    final ok = uri != null &&
-        await launchUrl(uri, mode: LaunchMode.externalApplication)
-            .catchError((_) => false);
-    if (!ok) {
-      messenger.showSnackBar(
-        const SnackBar(content: Text("Couldn't open this link")),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final muted = tint.withValues(alpha: 0.7);
     return Padding(
       padding: const EdgeInsets.only(bottom: kSpaceXs),
       child: GestureDetector(
-        onTap: () => _open(context),
+        onTap: () => openChatLink(context, preview.url),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(kRadiusSm),
           child: Container(
@@ -257,6 +244,22 @@ class LinkPreviewCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Opens [url] as WhatsApp does: in the app that handles it (Android's
+/// app links: a YouTube link in YouTube), else in the browser; says so
+/// when nothing can.
+Future<void> openChatLink(BuildContext context, String url) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final uri = Uri.tryParse(url);
+  final ok = uri != null &&
+      await launchUrl(uri, mode: LaunchMode.externalApplication)
+          .catchError((_) => false);
+  if (!ok) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text("Couldn't open this link")),
     );
   }
 }

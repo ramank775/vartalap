@@ -367,7 +367,7 @@ final ChatColors lightChatColors = ChatColors(
   statusConnected: const Color(0xFF4CAF50),
   statusConnecting: const Color(0xFFFFA726),
   statusDisconnected: const Color(0xFFEF5350),
-  linkText: _lightScheme.primary,
+  linkText: const Color(0xFF027EB5), // WhatsApp's link blue
   unreadBadge: _lightScheme.primary,
   unreadBadgeText: _lightScheme.onPrimary,
   messageTimestamp: const Color(0xFF8E8E93),

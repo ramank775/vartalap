@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -276,6 +277,30 @@ void main() {
       // The composer's card went with the text; the bubble has its own.
       expect(find.text('Example title'), findsOneWidget);
       expect(find.byType(LinkPreviewCard), findsOneWidget);
+    });
+
+    testWidgets(
+        'a link in the text is a link: a tap opens it in its app or the '
+        'browser (decision 286)', (tester) async {
+      final launched = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/url_launcher'),
+          (call) async {
+        launched.add((call.arguments as Map)['url'] as String);
+        return true;
+      });
+      await pumpChat(tester, seed: [
+        (
+          '0190aaaa-0000-7000-8000-00000000b004',
+          'try https://example.com/a or https://example.org/b.',
+          null,
+        ),
+      ]);
+      await tester
+          .tapOnText(find.textRange.ofSubstring('https://example.org/b'));
+      await settle(tester);
+      expect(launched, ['https://example.org/b'],
+          reason: 'that link, less the full stop after it');
     });
 
     testWidgets('a preview with an image lays out inside the bubble',
