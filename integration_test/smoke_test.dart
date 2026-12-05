@@ -8,8 +8,8 @@
 /// leaving with the server's succession applied.
 ///
 /// No permissions needed: the emulator has no address book and never
-/// grants READ_CONTACTS, and the Contacts tab's "Find by @username"
-/// works without it.
+/// grants READ_CONTACTS, and the Contacts tab's search looks an
+/// @username up without it.
 ///
 ///   flutter drive --driver=test_driver/integration_test.dart \
 ///     --target=integration_test/smoke_test.dart -d emulator-5554 \
@@ -232,13 +232,11 @@ void main() {
     await _waitFor(tester, find.byType(NewChatScreen));
     await tester.enterText(
       find.byWidgetPredicate((w) =>
-          w is TextField && w.decoration?.hintText == 'Find by @username'),
+          w is TextField && w.decoration?.hintText == 'Search @username'),
       peerC.username,
     );
     await _pump(tester);
-    // onSubmitted, not the arrow button: the button can sit below the
-    // fold on a short emulator screen, and the field is the same code
-    // path.
+    // Enter, not the "Search @x on Vartalap" row: the same code path.
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await _waitFor(tester, find.byType(ContactInfoScreen));
     await _shot(tester, binding, '12-contact-found');

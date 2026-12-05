@@ -2,7 +2,9 @@
 ///
 /// Contacts tab: pick a contact to start (or resume) a DM; under them,
 /// WhatsApp's "Invite to Vartalap": the address book's people not on
-/// Vartalap, each inviting through the phone's own SMS app.
+/// Vartalap, each inviting through the phone's own SMS app. One search
+/// box filters both, and offers to look a username up online and to
+/// refresh the list (decision 287).
 /// Groups tab: pinned "New group" row at the top, then the list of
 /// groups the current user is in. Tap a group to open it (re-enter
 /// after clearing messages, or jump into a silent group).
@@ -113,8 +115,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
             ],
           ),
         ),
-        // The username finder sits at the very bottom: keep it above the
-        // system navigation bar.
+        // The list's end stays above the system navigation bar.
         body: SafeArea(
           top: false,
           child: TabBarView(
@@ -173,14 +174,25 @@ class _ContactsTabState extends State<_ContactsTab>
 
   final TextEditingController _search = TextEditingController();
 
-  /// phone_hash → the saved E.164 number, kept in memory only. Lets the
-  /// search match digits the user types without the number ever being
-  /// rendered or stored (AUTH_CONTRACT §2.5).
+  /// phone_hash → the number as saved in this phone's address book,
+  /// kept in memory only: a row shows it under the name, and the search
+  /// matches its digits. Never sent or stored (AUTH_CONTRACT §2.5).
   final Map<String, String> _phoneByHash = {};
 
   /// The address book's numbers the lookup did not find, by name. Stay
   /// on this phone like every number: only hashes ever leave it.
   List<Invitee> _invitable = const [];
+
+  /// The search as a username: without its "@", lowercased.
+  String get _handle =>
+      _search.text.trim().replaceFirst(RegExp(r'^@'), '').toLowerCase();
+
+  /// The search could be someone's username, so it can be looked up.
+  bool get _isHandle => validateUsername(_handle) == null;
+
+  /// The online lookup: running, and what it last said.
+  bool _lookingUp = false;
+  String? _lookupError;
 
   @override
   void initState() {
@@ -326,6 +338,157 @@ class _ContactsTabState extends State<_ContactsTab>
     }).toList();
   }
 
+  /// "Search @x on Vartalap": the one in-app route to someone not in
+  /// the address book (AUTH_CONTRACT §7.6). A handle behind a 4-digit
+  /// key asks for it, then tries again.
+  Future<void> _lookup() async {
+    final handle = _handle;
+    setState(() {
+      _lookingUp = true;
+      _lookupError = null;
+    });
+    String? key;
+    String? error;
+    ContactRow? found;
+    while (true) {
+      try {
+        found = await widget.chatService.findByUsername(handle, key: key);
+      } on AuthClientException catch (e) {
+        if (e.errorCode == 'USERNAME_KEY_REQUIRED' && key == null && mounted) {
+          setState(() => _lookingUp = false); // no spinner behind the ask
+          key = await _askKey(handle);
+          if (key != null && mounted) {
+            setState(() => _lookingUp = true);
+            continue;
+          }
+        } else {
+          // §7.6: a wrong key is deliberately indistinguishable from a
+          // handle that does not exist, so this copy covers both.
+          error = e.statusCode != 404
+              ? e.message ?? 'Lookup failed. Try again.'
+              : key == null
+                  ? 'No one on Vartalap uses @$handle'
+                  : 'No match — check the handle and the key';
+        }
+      } catch (_) {
+        error = 'Lookup failed. Try again.';
+      }
+      break;
+    }
+    if (!mounted) return;
+    setState(() {
+      _lookingUp = false;
+      // only while the search still says this handle
+      if (handle == _handle) _lookupError = error;
+    });
+    final contact = found;
+    if (contact == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ContactInfoScreen(
+          contact: contact,
+          chatService: widget.chatService,
+          authService: widget.authService,
+        ),
+      ),
+    );
+  }
+
+  /// The 4-digit key [handle] asks of people who look it up, or null.
+  Future<String?> _askKey(String handle) {
+    var key = '';
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        void done() => Navigator.of(ctx).pop(key.isEmpty ? null : key);
+        return AlertDialog(
+          title: Text('@$handle asks for a 4-digit key'),
+          content: TextField(
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            maxLength: 4,
+            onChanged: (v) => key = v.trim(),
+            onSubmitted: (_) => done(),
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.lock_outline),
+              hintText: 'Key',
+              counterText: '',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(onPressed: done, child: const Text('Find')),
+          ],
+        );
+      },
+    );
+  }
+
+  /// The one search box: the address book by name, @username or number;
+  /// Enter on a username looks it up online.
+  Widget _searchField({required bool granted}) => Padding(
+        padding:
+            const EdgeInsets.fromLTRB(kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
+        child: TextField(
+          controller: _search,
+          autocorrect: false,
+          onChanged: (_) => setState(() => _lookupError = null),
+          onSubmitted: (_) {
+            if (_isHandle && !_lookingUp) _lookup();
+          },
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search),
+            hintText:
+                granted ? 'Name, @username or number' : 'Search @username',
+            isDense: true,
+          ),
+        ),
+      );
+
+  /// Under the matches while searching: the online lookup when the
+  /// search can be a username, and Refresh, for someone who just joined.
+  List<Widget> _searchActions({required bool granted}) {
+    if (_search.text.trim().isEmpty) return const [];
+    final scheme = Theme.of(context).colorScheme;
+    Widget icon(IconData i) => CircleAvatar(
+          radius: kAvatarMd / 2,
+          backgroundColor: scheme.primary,
+          foregroundColor: scheme.onPrimary,
+          child: Icon(i),
+        );
+    return [
+      if (_isHandle)
+        ListTile(
+          leading: icon(Icons.alternate_email_rounded),
+          title: Text(
+            'Search @$_handle on Vartalap',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: _lookupError == null
+              ? null
+              : Text(_lookupError!, style: TextStyle(color: scheme.error)),
+          trailing: _lookingUp
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : null,
+          onTap: _lookingUp ? null : _lookup,
+        ),
+      if (granted)
+        ListTile(
+          leading: icon(Icons.refresh),
+          title: const Text('Refresh contact list'),
+          onTap: refresh,
+        ),
+    ];
+  }
+
   Future<void> _onContactTap(ContactRow contact) async {
     final localUserId = widget.authService.currentUserId;
     if (localUserId == null) return;
@@ -372,16 +535,20 @@ class _ContactsTabState extends State<_ContactsTab>
         final status = snapshot.data;
         _lastStatus = status;
         if (status != PermissionStatus.granted) {
-          // The handle lookup rides along under the disclosure. It is
-          // the only in-app route to somebody who is not in the address
-          // book (AUTH_CONTRACT §7.6), and it needs no contacts
+          // The search box stays over the disclosure: a username lookup
+          // is the only in-app route to somebody who is not in the
+          // address book (AUTH_CONTRACT §7.6), and it needs no contacts
           // permission at all — gating it behind one meant a user who
           // declined could never find anybody, with "Skip" dropping
           // them on the Groups tab instead.
+          final actions = _searchActions(granted: false);
           return Column(
             children: [
+              _searchField(granted: false),
               Expanded(
-                child: _ContactPermissionDisclosure(
+                child: actions.isNotEmpty
+                    ? compactTiles(ListView(children: actions))
+                    : _ContactPermissionDisclosure(
                   status: status,
                   onSkip: () => DefaultTabController.of(context).animateTo(1),
                   onAllow: () async {
@@ -401,10 +568,6 @@ class _ContactsTabState extends State<_ContactsTab>
                   },
                 ),
               ),
-              _FindByUsername(
-                chatService: widget.chatService,
-                authService: widget.authService,
-              ),
             ],
           );
         }
@@ -412,19 +575,7 @@ class _ContactsTabState extends State<_ContactsTab>
         _contactsFuture ??= _fetchAndDiscover();
         return Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                  kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
-              child: TextField(
-                controller: _search,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: 'Search name, @username or number',
-                  isDense: true,
-                ),
-              ),
-            ),
+            _searchField(granted: true),
             Expanded(
               child: _ContactsList(
                 contactsFuture: _contactsFuture!,
@@ -433,12 +584,11 @@ class _ContactsTabState extends State<_ContactsTab>
                 refresher: _refresher,
                 onRefresh: _refreshNow,
                 filter: _filter,
+                phones: _phoneByHash,
                 invites: _filterInvites,
                 onInvite: _invite,
-                footer: _FindByUsername(
-                  chatService: widget.chatService,
-                  authService: widget.authService,
-                ),
+                query: _search.text.trim(),
+                actions: _searchActions(granted: true),
               ),
             ),
           ],
@@ -456,13 +606,17 @@ class _ContactsList extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final List<ContactRow> Function(List<ContactRow>) filter;
 
+  /// phone_hash → the number saved in the address book.
+  final Map<String, String> phones;
+
   /// The invite section's rows, read once the lookup is done.
   final List<Invitee> Function() invites;
   final ValueChanged<Invitee> onInvite;
 
-  /// Below the rows — the "Not in your contacts" escape hatch — and
-  /// above the invite section, which can run to thousands.
-  final Widget footer;
+  /// What is being searched for, and the rows offered under its
+  /// matches, above the invite section (which can run to thousands).
+  final String query;
+  final List<Widget> actions;
 
   const _ContactsList({
     required this.contactsFuture,
@@ -471,9 +625,11 @@ class _ContactsList extends StatelessWidget {
     required this.refresher,
     required this.onRefresh,
     required this.filter,
+    required this.phones,
     required this.invites,
     required this.onInvite,
-    required this.footer,
+    required this.query,
+    required this.actions,
   });
 
   @override
@@ -535,9 +691,7 @@ class _ContactsList extends StatelessWidget {
 
         final contacts = filter(snapshot.data ?? []);
         final invites = this.invites();
-        if (contacts.isEmpty && invites.isEmpty) {
-          // Scrolls so the Find-by-username footer can come up above the
-          // keyboard instead of overflowing under it.
+        if (contacts.isEmpty && invites.isEmpty && query.isEmpty) {
           return Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(kSpaceLg),
@@ -576,13 +730,27 @@ class _ContactsList extends StatelessWidget {
                     icon: const Icon(Icons.refresh),
                     label: const Text('Refresh'),
                   ),
-                  footer,
                 ],
               ),
             ),
           );
         }
 
+        final head = [
+          if (contacts.isEmpty && invites.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  kSpaceMd, kSpaceMd, kSpaceMd, kSpaceSm),
+              child: Text(
+                'No results for “$query”',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ...actions,
+        ];
         // Lazy: an address book of thousands builds only what shows.
         return RefreshIndicator(
           key: refresher,
@@ -591,19 +759,21 @@ class _ContactsList extends StatelessWidget {
             // pull-to-refresh with only a few rows too
             physics: const AlwaysScrollableScrollPhysics(),
             itemCount: contacts.length +
-                1 +
+                head.length +
                 (invites.isEmpty ? 0 : invites.length + 1),
             itemBuilder: (ctx, i) {
               if (i < contacts.length) {
                 final contact = contacts[i];
                 return _ContactTile(
                   contact: contact,
+                  phone: phones[contact.phoneHash],
                   onTap: creating ? null : () => onTap(contact),
                 );
               }
               i -= contacts.length;
-              if (i == 0) return footer;
-              if (i == 1) {
+              if (i < head.length) return head[i];
+              i -= head.length;
+              if (i == 0) {
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(
                       kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
@@ -616,7 +786,7 @@ class _ContactsList extends StatelessWidget {
                   ),
                 );
               }
-              final who = invites[i - 2];
+              final who = invites[i - 1];
               return _InviteTile(who: who, onInvite: () => onInvite(who));
             },
           )),
@@ -628,19 +798,19 @@ class _ContactsList extends StatelessWidget {
 
 class _ContactTile extends StatelessWidget {
   final ContactRow contact;
+
+  /// The number as saved in the address book, if it is.
+  final String? phone;
   final VoidCallback? onTap;
-  const _ContactTile({required this.contact, this.onTap});
+  const _ContactTile({required this.contact, this.phone, this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final name = contact.displayLabel;
-    // Suppress the @username subtitle when the title already shows it
-    // (i.e. when the contact has no contactBookName/displayName so
-    // displayLabel itself fell back to "@username"). Otherwise we'd
-    // render the same handle twice.
-    final subtitle = (contact.username != null && !name.startsWith('@'))
-        ? '@${contact.username}'
-        : null;
+    // "Name (@username)"; just "@username" when that is all there is.
+    final title = contact.username != null && !name.startsWith('@')
+        ? '$name (@${contact.username})'
+        : name;
     return ListTile(
       leading: Avator(
         text: name,
@@ -648,17 +818,16 @@ class _ContactTile extends StatelessWidget {
         width: kAvatarMd,
         height: kAvatarMd,
       ),
-      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: subtitle != null
-          ? Text(
-              subtitle,
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: phone == null
+          ? null
+          : Text(
+              phone!,
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-            )
-          : null,
+            ),
       onTap: onTap,
     );
   }
@@ -684,179 +853,6 @@ class _InviteTile extends StatelessWidget {
         trailing: TextButton(onPressed: onInvite, child: const Text('Invite')),
         onTap: onInvite,
       );
-}
-
-// ---------------------------------------------------------------------------
-// "Not in your contacts" — reach anyone by exact @handle.
-// AUTH_CONTRACT §7.6, mockup frame c1.
-// ---------------------------------------------------------------------------
-
-class _FindByUsername extends StatefulWidget {
-  final ChatService chatService;
-  final AuthService authService;
-
-  const _FindByUsername({
-    required this.chatService,
-    required this.authService,
-  });
-
-  @override
-  State<_FindByUsername> createState() => _FindByUsernameState();
-}
-
-class _FindByUsernameState extends State<_FindByUsername> {
-  final TextEditingController _handle = TextEditingController();
-  final TextEditingController _key = TextEditingController();
-
-  /// The server told us this handle is gated by a 4-digit key. Only
-  /// then does the Key field exist — the design is explicit that it
-  /// appears "only when the server says that handle requires one".
-  bool _keyRequired = false;
-  bool _searching = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _handle.dispose();
-    _key.dispose();
-    super.dispose();
-  }
-
-  Future<void> _lookup() async {
-    final handle = _handle.text.trim().toLowerCase();
-    final invalid = validateUsername(handle);
-    if (invalid != null) {
-      setState(() => _error = invalid);
-      return;
-    }
-    setState(() {
-      _searching = true;
-      _error = null;
-    });
-    try {
-      final contact = await widget.chatService.findByUsername(
-        handle,
-        key: _keyRequired ? _key.text.trim() : null,
-      );
-      if (!mounted) return;
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => ContactInfoScreen(
-            contact: contact,
-            chatService: widget.chatService,
-            authService: widget.authService,
-          ),
-        ),
-      );
-    } on AuthClientException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        if (e.errorCode == 'USERNAME_KEY_REQUIRED') {
-          _keyRequired = true;
-          _error = '@$handle asks for a 4-digit key';
-        } else if (e.statusCode == 404) {
-          // §7.6: a wrong key is deliberately indistinguishable from a
-          // handle that does not exist, so this copy covers both.
-          _error = _keyRequired
-              ? 'No match — check the handle and the key'
-              : 'No one on Vartalap uses @$handle';
-        } else {
-          _error = e.message ?? 'Lookup failed. Try again.';
-        }
-      });
-    } catch (_) {
-      if (mounted) setState(() => _error = 'Lookup failed. Try again.');
-    } finally {
-      if (mounted) setState(() => _searching = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Divider(height: kSpaceLg),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: kSpaceMd),
-          child: Text(
-            'Not in your contacts',
-            style: text.titleSmall?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-        ),
-        Padding(
-          padding:
-              const EdgeInsets.fromLTRB(kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
-          child: TextField(
-            controller: _handle,
-            autocorrect: false,
-            textCapitalization: TextCapitalization.none,
-            onSubmitted: (_) => _lookup(),
-            onChanged: (_) {
-              // A new handle needs its own key verdict.
-              if (_keyRequired || _error != null) {
-                setState(() {
-                  _keyRequired = false;
-                  _error = null;
-                });
-              }
-            },
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.alternate_email_rounded),
-              hintText: 'Find by @username',
-              isDense: true,
-              suffixIcon: IconButton(
-                onPressed: _searching ? null : _lookup,
-                icon: _searching
-                    ? SizedBox(
-                        height: 16,
-                        width: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      )
-                    : const Icon(Icons.arrow_forward),
-                tooltip: 'Find',
-              ),
-            ),
-          ),
-        ),
-        if (_keyRequired)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(kSpaceMd, 0, kSpaceMd, kSpaceXs),
-            child: SizedBox(
-              width: 140,
-              child: TextField(
-                controller: _key,
-                keyboardType: TextInputType.number,
-                maxLength: 4,
-                onSubmitted: (_) => _lookup(),
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.lock_outline),
-                  hintText: 'Key',
-                  counterText: '',
-                  isDense: true,
-                ),
-              ),
-            ),
-          ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(kSpaceMd, 0, kSpaceMd, kSpaceSm),
-            child: Text(
-              _error!,
-              style: text.bodySmall?.copyWith(
-                color: _keyRequired ? scheme.onSurfaceVariant : scheme.error,
-              ),
-            ),
-          ),
-        const SizedBox(height: kSpaceMd),
-      ],
-    );
-  }
 }
 
 // ---------------------------------------------------------------------------

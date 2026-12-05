@@ -73,6 +73,14 @@ void main() {
     expect(find.widgetWithText(TextButton, 'Invite'), findsNWidgets(2));
   });
 
+  testWidgets(
+      'a row says "Name (@username)", with the number saved for them '
+      'under it (decision 287)', (tester) async {
+    await pump(tester, chat: _FakeChat(username: 'asha'));
+    expect(find.text('Asha (@asha)'), findsOneWidget);
+    expect(find.text(_asha), findsOneWidget, reason: 'as saved, under it');
+  });
+
   testWidgets('Invite opens the SMS app with the message filled in',
       (tester) async {
     await pump(tester);
@@ -130,6 +138,57 @@ void main() {
         reason: 'no invitee matches');
   });
 
+  testWidgets(
+      'one search box: a username can be looked up online, with its key '
+      'when it asks for one (decision 287)', (tester) async {
+    final chat = _FakeChat()
+      ..lookupErrors.addAll(const [
+        AuthClientException('GET', 404, 'USERNAME_KEY_REQUIRED', null),
+        AuthClientException('GET', 404, 'USER_NOT_FOUND', null),
+        AuthClientException('GET', 404, 'USER_NOT_FOUND', null),
+      ]);
+    await pump(tester, chat: chat);
+    expect(find.byType(TextField), findsOneWidget, reason: 'no second box');
+
+    await tester.enterText(find.byType(TextField), 'Bina Aunty');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Search @'), findsNothing,
+        reason: 'a name with a space is no username');
+    expect(find.text('Refresh contact list'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '@Zed_Q');
+    await tester.pumpAndSettle();
+    expect(find.text('No results for “@Zed_Q”'), findsOneWidget);
+    await tester.tap(find.text('Search @zed_q on Vartalap'));
+    await tester.pumpAndSettle();
+    expect(find.text('@zed_q asks for a 4-digit key'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '1234');
+    await tester.tap(find.text('Find'));
+    await tester.pumpAndSettle();
+    expect(chat.lookups, [('zed_q', null), ('zed_q', '1234')]);
+    expect(
+        find.text('No match — check the handle and the key'), findsOneWidget);
+
+    // Enter in the box looks it up too.
+    await tester.enterText(find.byType(TextField), 'zed');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(chat.lookups.last, ('zed', null));
+    expect(find.text('No one on Vartalap uses @zed'), findsOneWidget);
+  });
+
+  testWidgets('a search offers Refresh contact list, past the cooldown',
+      (tester) async {
+    final chat = _FakeChat();
+    await pump(tester, chat: chat);
+    await tester.enterText(find.byType(TextField), 'ash');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Refresh contact list'));
+    await tester.pumpAndSettle();
+    expect(chat.cooldowns, [true, false]);
+    expect(find.text('Asha'), findsOneWidget);
+  });
+
   testWidgets('2,000 contacts: only the rows on screen are built',
       (tester) async {
     final phones = [
@@ -143,6 +202,11 @@ void main() {
 }
 
 class _FakeChat implements ChatService {
+  _FakeChat({this.username});
+
+  /// Asha's username, when she has one.
+  final String? username;
+
   /// Each lookup's `cooldown`.
   final cooldowns = <bool>[];
 
@@ -157,9 +221,20 @@ class _FakeChat implements ChatService {
           userId: '00000000a',
           phoneHash: _hash(_asha),
           contactBookName: 'Asha',
+          username: username,
           lastRefreshedMs: 0,
         ),
       ];
+
+  /// What each `findByUsername` throws, in turn, and what it was asked.
+  final lookupErrors = <AuthClientException>[];
+  final lookups = <(String, String?)>[];
+
+  @override
+  Future<ContactRow> findByUsername(String username, {String? key}) async {
+    lookups.add((username, key));
+    throw lookupErrors.removeAt(0);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
