@@ -3,8 +3,9 @@
 /// Contacts tab: pick a contact to start (or resume) a DM; under them,
 /// WhatsApp's "Invite to Vartalap": the address book's people not on
 /// Vartalap, each inviting through the phone's own SMS app. One search
-/// box filters both, and offers to look a username up online and to
-/// refresh the list (decision 287).
+/// box filters both, looks a username up on Vartalap as it is typed
+/// (Telegram's global search, decision 291), and offers to refresh the
+/// list (decision 287).
 /// Groups tab: pinned "New group" row at the top, then the list of
 /// groups the current user is in. Tap a group to open it (re-enter
 /// after clearing messages, or jump into a silent group).
@@ -14,6 +15,7 @@
 /// I'm in regardless of message state."
 library vartalap.screens.new_chat;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -190,9 +192,18 @@ class _ContactsTabState extends State<_ContactsTab>
   /// The search could be someone's username, so it can be looked up.
   bool get _isHandle => validateUsername(_handle) == null;
 
-  /// The online lookup: running, and what it last said.
+  /// Global search: the username looked up, whether it is running, who
+  /// it found, and else what it said; [_keyNeeded] when the handle asks
+  /// for a 4-digit key. A pause in typing starts it ([_typing]).
+  String? _globalFor;
   bool _lookingUp = false;
-  String? _lookupError;
+  ContactRow? _globalHit;
+  String? _globalNote;
+  bool _keyNeeded = false;
+  Timer? _typing;
+
+  /// Who the address book found, so global search shows no one twice.
+  Set<String> _known = const {};
 
   @override
   void initState() {
@@ -204,6 +215,7 @@ class _ContactsTabState extends State<_ContactsTab>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _typing?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -275,6 +287,7 @@ class _ContactsTabState extends State<_ContactsTab>
       contactBookNamesByPhone: names,
       cooldown: !fresh,
     );
+    _known = {for (final c in found) c.userId};
     // Someone on Vartalap with a second number (a landline) is not
     // invited: their saved name is already among the found.
     final onVartalap = {for (final c in found) c.phoneHash};
@@ -300,7 +313,7 @@ class _ContactsTabState extends State<_ContactsTab>
   List<Invitee> _filterInvites() {
     final q = _search.text.trim().toLowerCase();
     if (q.isEmpty) return _invitable;
-    final digits = q.replaceAll(RegExp(r'[^0-9]'), '');
+    final digits = _digits(q);
     return [
       for (final i in _invitable)
         if (i.name.toLowerCase().contains(q) ||
@@ -308,6 +321,12 @@ class _ContactsTabState extends State<_ContactsTab>
           i,
     ];
   }
+
+  /// A search's digits, to match saved numbers: none when it has
+  /// letters, so "dev_test_1" is a username, not every number with a 1.
+  static String _digits(String q) => RegExp(r'[a-z]').hasMatch(q)
+      ? ''
+      : q.replaceAll(RegExp(r'[^0-9]'), '');
 
   Future<void> _invite(Invitee who) async {
     final opened =
@@ -324,7 +343,7 @@ class _ContactsTabState extends State<_ContactsTab>
   List<ContactRow> _filter(List<ContactRow> all) {
     final q = _search.text.trim().toLowerCase();
     if (q.isEmpty) return all;
-    final digits = q.replaceAll(RegExp(r'[^0-9]'), '');
+    final digits = _digits(q);
     return all.where((c) {
       if (c.displayLabel.toLowerCase().contains(q)) return true;
       if ((c.username ?? '').toLowerCase().contains(q)) return true;
@@ -338,61 +357,82 @@ class _ContactsTabState extends State<_ContactsTab>
     }).toList();
   }
 
-  /// "Search @x on Vartalap": the one in-app route to someone not in
-  /// the address book (AUTH_CONTRACT §7.6). A handle behind a 4-digit
-  /// key asks for it, then tries again.
-  Future<void> _lookup() async {
-    final handle = _handle;
+  /// The search box changed: a username is looked up once typing
+  /// pauses; anything else clears the last lookup.
+  void _onSearch(String _) {
+    _typing?.cancel();
     setState(() {
-      _lookingUp = true;
-      _lookupError = null;
-    });
-    String? key;
-    String? error;
-    ContactRow? found;
-    while (true) {
-      try {
-        found = await widget.chatService.findByUsername(handle, key: key);
-      } on AuthClientException catch (e) {
-        if (e.errorCode == 'USERNAME_KEY_REQUIRED' && key == null && mounted) {
-          setState(() => _lookingUp = false); // no spinner behind the ask
-          key = await _askKey(handle);
-          if (key != null && mounted) {
-            setState(() => _lookingUp = true);
-            continue;
-          }
-        } else {
-          // §7.6: a wrong key is deliberately indistinguishable from a
-          // handle that does not exist, so this copy covers both.
-          error = e.statusCode != 404
-              ? e.message ?? 'Lookup failed. Try again.'
-              : key == null
-                  ? 'No one on Vartalap uses @$handle'
-                  : 'No match — check the handle and the key';
-        }
-      } catch (_) {
-        error = 'Lookup failed. Try again.';
+      if (_handle != _globalFor) {
+        _globalFor = null;
+        _globalHit = null;
+        _globalNote = null;
+        _keyNeeded = false;
       }
-      break;
+    });
+    if (_isHandle) _typing = Timer(_pause, _globalSearch);
+  }
+
+  static const _pause = Duration(milliseconds: 500);
+
+  /// Global search: the one in-app route to someone not in the address
+  /// book (AUTH_CONTRACT §7.6). The server matches a whole username only,
+  /// so this finds the person whose username is typed out.
+  Future<void> _globalSearch({String? key}) async {
+    _typing?.cancel();
+    final handle = _handle;
+    if (validateUsername(handle) != null) return;
+    setState(() {
+      _globalFor = handle;
+      _lookingUp = true;
+      _globalHit = null;
+      _globalNote = null;
+    });
+    ContactRow? hit;
+    String? note;
+    var keyNeeded = false;
+    try {
+      hit = await widget.chatService.findByUsername(handle, key: key);
+    } on AuthClientException catch (e) {
+      if (e.errorCode == 'USERNAME_KEY_REQUIRED' && key == null) {
+        keyNeeded = true;
+      } else if (e.statusCode == 404) {
+        // §7.6: a wrong key is deliberately indistinguishable from a
+        // handle that does not exist, so this copy covers both.
+        note = key == null
+            ? 'No one on Vartalap uses @$handle'
+            : 'No match — check the handle and the key';
+      } else {
+        note = e.isRateLimited
+            ? 'Too many searches. Try again in a minute.'
+            : e.message ?? "Couldn't search. Try again.";
+      }
+    } catch (_) {
+      note = "Couldn't search. Try again.";
     }
-    if (!mounted) return;
+    // a newer search owns the results
+    if (!mounted || handle != _globalFor) return;
     setState(() {
       _lookingUp = false;
-      // only while the search still says this handle
-      if (handle == _handle) _lookupError = error;
+      _globalHit = hit;
+      _globalNote = note;
+      _keyNeeded = keyNeeded;
     });
-    final contact = found;
-    if (contact == null) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ContactInfoScreen(
-          contact: contact,
-          chatService: widget.chatService,
-          authService: widget.authService,
-        ),
-      ),
-    );
   }
+
+  Future<void> _enterKey() async {
+    final key = await _askKey(_globalFor!);
+    if (key != null && mounted) await _globalSearch(key: key);
+  }
+
+  void _openContact(ContactRow contact) => Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ContactInfoScreen(
+            contact: contact,
+            chatService: widget.chatService,
+            authService: widget.authService,
+          ),
+        ),
+      );
 
   /// The 4-digit key [handle] asks of people who look it up, or null.
   Future<String?> _askKey(String handle) {
@@ -427,17 +467,17 @@ class _ContactsTabState extends State<_ContactsTab>
     );
   }
 
-  /// The one search box: the address book by name, @username or number;
-  /// Enter on a username looks it up online.
+  /// The one search box: the address book by name, @username or number,
+  /// and Vartalap by username; Enter searches without waiting.
   Widget _searchField({required bool granted}) => Padding(
         padding:
             const EdgeInsets.fromLTRB(kSpaceMd, kSpaceSm, kSpaceMd, kSpaceXs),
         child: TextField(
           controller: _search,
           autocorrect: false,
-          onChanged: (_) => setState(() => _lookupError = null),
+          onChanged: _onSearch,
           onSubmitted: (_) {
-            if (_isHandle && !_lookingUp) _lookup();
+            if (_isHandle && !_lookingUp) _globalSearch();
           },
           decoration: InputDecoration(
             prefixIcon: const Icon(Icons.search),
@@ -448,41 +488,66 @@ class _ContactsTabState extends State<_ContactsTab>
         ),
       );
 
-  /// Under the matches while searching: the online lookup when the
-  /// search can be a username, and Refresh, for someone who just joined.
+  /// Under the matches while searching: Telegram's "Global search" for
+  /// a username, then Refresh, for someone who just joined.
   List<Widget> _searchActions({required bool granted}) {
     if (_search.text.trim().isEmpty) return const [];
     final scheme = Theme.of(context).colorScheme;
-    Widget icon(IconData i) => CircleAvatar(
-          radius: kAvatarMd / 2,
-          backgroundColor: scheme.primary,
-          foregroundColor: scheme.onPrimary,
-          child: Icon(i),
-        );
+    final muted = TextStyle(color: scheme.onSurfaceVariant);
+    final hit = _globalHit;
+    final global = _isHandle && _globalFor == _handle;
     return [
-      if (_isHandle)
-        ListTile(
-          leading: icon(Icons.alternate_email_rounded),
-          title: Text(
-            'Search @$_handle on Vartalap',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: _lookupError == null
-              ? null
-              : Text(_lookupError!, style: TextStyle(color: scheme.error)),
-          trailing: _lookingUp
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
+      if (global && (_lookingUp || hit == null || !_known.contains(hit.userId)))
+        Padding(
+          padding:
+              const EdgeInsets.fromLTRB(kSpaceMd, kSpaceMd, kSpaceMd, kSpaceXs),
+          child: Row(
+            children: [
+              Text('Global search',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(color: scheme.onSurfaceVariant)),
+              if (_lookingUp) ...[
+                const SizedBox(width: kSpaceSm),
+                const SizedBox(
+                  width: 14,
+                  height: 14,
                   child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : null,
-          onTap: _lookingUp ? null : _lookup,
+                ),
+              ],
+            ],
+          ),
+        ),
+      if (global && hit != null && !_known.contains(hit.userId))
+        _ContactTile(contact: hit, onTap: () => _openContact(hit)),
+      if (global && _keyNeeded)
+        ListTile(
+          leading: CircleAvatar(
+            radius: kAvatarMd / 2,
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            child: const Icon(Icons.lock_outline),
+          ),
+          title: Text('@$_globalFor'),
+          subtitle: Text('Asks for a 4-digit key. Tap to enter it.',
+              style: muted),
+          onTap: _enterKey,
+        ),
+      if (global && _globalNote != null)
+        Padding(
+          padding:
+              const EdgeInsets.fromLTRB(kSpaceMd, kSpaceXs, kSpaceMd, kSpaceSm),
+          child: Text(_globalNote!, style: muted),
         ),
       if (granted)
         ListTile(
-          leading: icon(Icons.refresh),
+          leading: CircleAvatar(
+            radius: kAvatarMd / 2,
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            child: const Icon(Icons.refresh),
+          ),
           title: const Text('Refresh contact list'),
           onTap: refresh,
         ),
@@ -742,7 +807,7 @@ class _ContactsList extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(
                   kSpaceMd, kSpaceMd, kSpaceMd, kSpaceSm),
               child: Text(
-                'No results for “$query”',
+                'No contacts match “$query”',
                 style: Theme.of(context)
                     .textTheme
                     .bodyMedium
