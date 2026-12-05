@@ -15,6 +15,9 @@ discovery, and account lifecycle.
 revision).
 
 **Changelog:**
+- **Decision 297 (2026-12-05):** the device's own attestation JWT
+  (§3.6): §3.5 registers a lasting key and answers its `kid`; the app
+  signs `X-Attestation` JWTs with it. Checked and logged, not enforced.
 - **Decision 296 (2026-12-05):** a signed-in device attests without
   signing in again: `POST /v3.0/users/me/attestation` (§3.5), recorded
   on its session. For phones that signed in before attestation.
@@ -608,15 +611,38 @@ challenge, and the server checks it the same way. It is for phones that
 signed in before attestation (builds up to 90) or whose sign-in was not
 attested: nobody is signed out or asked for a code.
 
-- `204` — verified; recorded on the device's session
-  (`attestation: {securityLevel, bootState, at}`). A new sign-in on the
-  device (§3.2) replaces the session and drops it.
+- `200 {"kid": "..."}` — verified; recorded on the device's session
+  (`attestation: {securityLevel, bootState, at, kid, publicKey}`). `kid`
+  is the base64url SHA-256 of the leaf certificate; the leaf's key is the
+  one §3.6's JWTs are signed with, so the app attests a lasting key here,
+  not a throwaway one. A new sign-in on the device (§3.2) replaces the
+  session and drops it. (Before decision 297: `204`, no body.)
 - `422 ATTESTATION_INVALID` — the chain did not verify, or the challenge
   was unknown or used.
 - Per user: 10 an hour, then `429`.
 
 The app calls it once per sign-in, in the background at start; after a
-failure it tries again a day later.
+failure it tries again at the next start.
+
+### 3.6 `X-Attestation` — the device's attestation JWT
+
+Decision 297. The device makes and signs it; the server issues nothing.
+
+```
+header  {"alg": "ES256", "typ": "JWT", "kid": "<kid from §3.5>"}
+claims  {"sub": "<user_id>", "did": "<deviceId>", "iat": 1796457600, "exp": 1797062400}
+```
+
+Signed with the §3.5 key (ES256, `r || s`), sent as `X-Attestation` on
+every authenticated REST request. Valid when: `alg` is ES256; `exp` is
+present, in the future and at most `--attestation-jwt-days` (7) ahead;
+`sub`/`did` are the session's; `kid` is the session's registered key;
+the signature verifies with it. The app makes a new one (7 days) when the
+last has under a day left.
+
+**Not enforced yet:** the server checks each token once and logs the
+result; a missing or invalid one fails nothing. A later release refuses
+requests without a valid one.
 
 ---
 
