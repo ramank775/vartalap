@@ -234,6 +234,11 @@ Future<({String path, int width, int height})?> preparePhoto(
 /// [crop], the kept part as fractions (0-1) of the turned photo.
 typedef PhotoEdit = ({int turns, Rect crop});
 
+/// The most of a video that is sent: the upload limit, less a tenth for
+/// the cut starting at the key frame before the chosen start.
+final int kVideoFitBytes =
+    ((AssetClient.maxUploadBytes - sealedAttachmentOverhead) * 0.9).floor();
+
 /// [video] from [startMs] to [endMs] (a part that fits the upload limit)
 /// as a new MP4 in [cache]'s durable folder, or null when the phone
 /// cannot cut it. It starts at the key frame before [startMs].

@@ -10,9 +10,6 @@ import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/utils/attachment_text.dart';
 import 'package:vartalap/widgets/photo_editor.dart';
-import 'package:vartalap_crypto/vartalap_crypto.dart'
-    show sealedAttachmentOverhead;
-import 'package:vartalap_transport/vartalap_transport.dart' show AssetClient;
 
 /// What the preview pops on send: the trimmed caption ('' for none),
 /// whether a photo goes in HD, each edited photo's crop and turns, and
@@ -23,11 +20,6 @@ typedef AttachmentChoice = ({
   Map<String, PhotoEdit> edits,
   Map<String, (int, int)> trims,
 });
-
-/// The most of a video that is sent: the upload limit, less a tenth for
-/// the cut starting at the key frame before the chosen start.
-final int kVideoFitBytes =
-    ((AssetClient.maxUploadBytes - sealedAttachmentOverhead) * 0.9).floor();
 
 /// The look before sending (WhatsApp's send preview): the picked photo
 /// full screen, a video on its first frame that plays in place, or a card

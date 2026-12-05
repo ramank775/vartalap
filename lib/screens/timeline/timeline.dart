@@ -13,12 +13,14 @@
 /// double tap gives a heart.
 library vartalap.screens.timeline;
 
+import 'dart:io';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:vartalap/screens/labels/labels.dart';
 import 'package:vartalap/screens/timeline/post_composer.dart';
+import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/timeline_client.dart';
@@ -26,6 +28,7 @@ import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/asset_image.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap_store/vartalap_store.dart';
+import 'package:video_player/video_player.dart';
 
 /// The reactions on offer, WhatsApp's row.
 const List<String> kPostReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
@@ -597,11 +600,20 @@ class _PostPageState extends State<PostPage> {
   }
 
   /// The whole photo, never cropped, on a blur of itself that fills the
-  /// screen, its edges fading into it; a tap opens it to zoom.
+  /// screen, its edges fading into it; a tap opens it to zoom. A video
+  /// plays the same way, on a blur of its first frame.
   Widget _photos() => PageView(
         onPageChanged: (i) => setState(() => _photo = i),
         children: [
           for (final p in _post.photos)
+            if (p.video)
+              GestureDetector(
+                onDoubleTapDown:
+                    widget.mine ? null : (d) => _burst = d.localPosition,
+                onDoubleTap: widget.mine ? null : () => _doubleTap(_burst!),
+                child: _PostVideo(video: p),
+              )
+            else
             // The double tap here too: a photo's tap (open to zoom) would
             // win it otherwise.
             GestureDetector(
@@ -764,6 +776,151 @@ class _PostPageState extends State<PostPage> {
               : const Icon(Icons.add_reaction_outlined, size: 30),
         ),
       ],
+    );
+  }
+}
+
+/// A video in a post (decision 294), as Reels plays it: at once, on a
+/// loop, without sound until a tap turns it on; its first frame (blurred
+/// behind, sharp in front) until it is ready. Only the post on screen is
+/// built, so leaving it stops it.
+class _PostVideo extends StatefulWidget {
+  final TimelinePhoto video;
+  const _PostVideo({required this.video});
+
+  @override
+  State<_PostVideo> createState() => _PostVideoState();
+}
+
+class _PostVideoState extends State<_PostVideo> {
+  VideoPlayerController? _player;
+  bool _sound = false;
+
+  /// It could not be had or would not play: say so, no spinner forever.
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _open();
+  }
+
+  Future<void> _open() async {
+    final path = await AssetCache.instance?.file(widget.video.fileId);
+    if (!mounted) return;
+    if (path == null) return setState(() => _failed = true);
+    final player = VideoPlayerController.file(File(path));
+    try {
+      await player.initialize();
+      await player.setLooping(true);
+      await player.setVolume(0);
+      if (!mounted) return await player.dispose();
+      await player.play();
+      setState(() => _player = player);
+    } catch (_) {
+      await player.dispose();
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _player?.dispose();
+    super.dispose();
+  }
+
+  void _toggleSound() {
+    final player = _player;
+    if (player == null) return;
+    setState(() => _sound = !_sound);
+    player.setVolume(_sound ? 1 : 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final thumb = widget.video.thumb;
+    final player = _player;
+    final frame = thumb == null
+        ? const SizedBox.shrink()
+        : AssetImageView(
+            uri: thumb,
+            fit: BoxFit.contain,
+            placeholder: const SizedBox.shrink());
+    return GestureDetector(
+      onTap: _toggleSound,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (thumb != null)
+            ImageFiltered(
+              imageFilter: ImageFilter.blur(
+                  sigmaX: 36, sigmaY: 36, tileMode: TileMode.mirror),
+              child: AssetImageView(
+                  uri: thumb,
+                  placeholder: const ColoredBox(color: Colors.black)),
+            )
+          else
+            const ColoredBox(color: Colors.black),
+          const ColoredBox(color: Color(0x33000000)),
+          Center(
+            child: _PostPageState._feather(
+              Axis.vertical,
+              _PostPageState._feather(
+                Axis.horizontal,
+                player == null
+                    ? frame
+                    : AspectRatio(
+                        aspectRatio: player.value.aspectRatio,
+                        child: VideoPlayer(player),
+                      ),
+              ),
+            ),
+          ),
+          if (player == null)
+            Center(
+              child: _failed
+                  ? const Icon(Icons.videocam_off_outlined,
+                      size: 48,
+                      color: Colors.white70,
+                      semanticLabel: "Couldn't play this video")
+                  : const CircularProgressIndicator(color: Colors.white70),
+            ),
+          if (player != null)
+            Positioned(
+              right: kSpaceMd,
+              top: MediaQuery.paddingOf(context).top + kToolbarHeight + 20,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(
+                    color: Colors.black38, shape: BoxShape.circle),
+                child: Padding(
+                  padding: const EdgeInsets.all(kSpaceSm),
+                  child: Icon(
+                    _sound ? Icons.volume_up : Icons.volume_off,
+                    size: 20,
+                    color: Colors.white,
+                    semanticLabel: _sound ? 'Sound on' : 'Sound off',
+                  ),
+                ),
+              ),
+            ),
+          if (player != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: VideoProgressIndicator(
+                player,
+                allowScrubbing: false,
+                padding: EdgeInsets.zero,
+                colors: const VideoProgressColors(
+                  playedColor: Colors.white,
+                  bufferedColor: Colors.white24,
+                  backgroundColor: Colors.transparent,
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

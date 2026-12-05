@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/chat/attachment_preview.dart';
+import 'package:vartalap/services/asset_cache.dart' show kVideoFitBytes;
 import 'package:vartalap/widgets/photo_editor.dart';
 
 /// The caption and HD of what the preview popped.

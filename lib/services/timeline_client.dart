@@ -15,16 +15,39 @@ class TimelinePhoto {
   final int width;
   final int height;
 
-  const TimelinePhoto(this.fileId, {this.width = 0, this.height = 0});
+  /// A video (decision 294): its length, and its first frame as an upload
+  /// of its own ([thumb]), shown until it plays.
+  final bool video;
+  final int durationMs;
+  final String? thumb;
+
+  const TimelinePhoto(this.fileId,
+      {this.width = 0,
+      this.height = 0,
+      this.video = false,
+      this.durationMs = 0,
+      this.thumb});
 
   factory TimelinePhoto.fromJson(Map<String, dynamic> j) => TimelinePhoto(
         j['fileId'] as String,
         width: j['width'] as int? ?? 0,
         height: j['height'] as int? ?? 0,
+        video: j['video'] == true,
+        durationMs: j['durationMs'] as int? ?? 0,
+        thumb: j['thumb'] as String?,
       );
 
-  Map<String, dynamic> toJson() =>
-      {'fileId': fileId, 'width': width, 'height': height};
+  Map<String, dynamic> toJson() => {
+        'fileId': fileId,
+        'width': width,
+        'height': height,
+        // a photo sends just these, as before
+        if (video) ...{
+          'video': true,
+          'durationMs': durationMs,
+          if (thumb != null) 'thumb': thumb,
+        },
+      };
 }
 
 class TimelinePost {

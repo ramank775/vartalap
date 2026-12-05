@@ -112,7 +112,10 @@ mixin TimelineService {
     final audience = await timelineAudience(labelIds);
     if (audience.isEmpty) throw StateError('Nobody to share this with');
     final photos = [
-      for (final path in photoPaths) TimelinePhoto(await _uploadPhoto(path)),
+      for (final path in photoPaths)
+        mimeForPath(path).startsWith('video/')
+            ? await _uploadVideo(path)
+            : TimelinePhoto(await _uploadPhoto(path)),
     ];
     final text = body?.trim();
     final post = await timelineClient.createPost(
@@ -151,6 +154,39 @@ mixin TimelineService {
     // if the picked file is in memory, the photo is: no download back
     assets.rekey(path, upload.fileId);
     return upload.fileId;
+  }
+
+  /// A video and its first frame (decision 294), both as uploads; its
+  /// size and length come along so the feed can lay it out at once. One
+  /// too big to upload whole goes as the first part that fits.
+  Future<TimelinePhoto> _uploadVideo(String path) async {
+    var video = path;
+    if (await File(path).length() > kVideoFitBytes) {
+      final info = await videoThumbnail(path);
+      final length = info?.durationMs ?? 0;
+      final fits = length * kVideoFitBytes ~/ await File(path).length();
+      video = (length > 0 ? await trimVideo(assets, path, 0, fits) : null) ??
+          path;
+    }
+    final info = await videoThumbnail(video);
+    String? thumb;
+    if (info != null) {
+      final frame = File('$video.frame.jpg');
+      await frame.writeAsBytes(info.jpeg);
+      try {
+        thumb = await _uploadPhoto(frame.path);
+      } finally {
+        if (await frame.exists()) await frame.delete();
+      }
+    }
+    return TimelinePhoto(
+      await _uploadPhoto(video),
+      video: true,
+      thumb: thumb,
+      width: info?.width ?? 0,
+      height: info?.height ?? 0,
+      durationMs: info?.durationMs ?? 0,
+    );
   }
 
   /// Our reaction to someone else's post ([emoji] null: take it back).

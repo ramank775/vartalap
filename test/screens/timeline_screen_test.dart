@@ -352,7 +352,7 @@ void main() {
     await tester.tap(find.text('Choose from gallery'));
     await tester.pumpAndSettle();
     expect(send(tester).onPressed, isNotNull, reason: 'a photo is enough');
-    await tester.tap(find.byTooltip('Take a photo'));
+    await tester.tap(find.byTooltip('Camera'));
     await tester.pumpAndSettle();
     expect(asked, ['gallery 10', 'camera 8']);
 
@@ -362,13 +362,69 @@ void main() {
             of: find.byType(ListView), matching: find.byType(GestureDetector))
         .at(1));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Remove photo'));
+    await tester.tap(find.byTooltip('Remove'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Diwali');
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'post(Diwali, [/photos/a.jpg, /photos/c.jpg], {1})');
     expect(svc.style, (null, null), reason: 'a photo post has no colour');
+  });
+
+  testWidgets(
+      'a video goes in a post like a photo: it shows in the composer and '
+      'is posted (decision 294)', (tester) async {
+    final svc = _FakeChat();
+    await _pump(
+        tester,
+        PostComposerScreen(
+          chatService: svc,
+          photo: true,
+          pickPhotos: (camera, max) async =>
+              ['/photos/a.jpg', '/videos/clip.mp4'],
+        ));
+    await tester.tap(find.text('Choose from gallery'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.play_circle_outline), findsOneWidget,
+        reason: 'the strip marks the video');
+    await tester.tap(find.byIcon(Icons.play_circle_outline));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Play video'), findsOneWidget,
+        reason: 'it plays in place, as in the chat');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(svc.calls.last, 'post(, [/photos/a.jpg, /videos/clip.mp4], null)');
+  });
+
+  testWidgets('a video in the feed that cannot be had says so',
+      (tester) async {
+    final svc = _FakeChat()
+      ..posts = const [
+        TimelinePost(
+          postId: 'p1',
+          author: _asha,
+          text: 'Visarjan',
+          createdAt: 1,
+          photos: [
+            TimelinePhoto('f-clip',
+                video: true, durationMs: 12000, thumb: 'f-thumb'),
+          ],
+        ),
+      ];
+    await _pump(tester, TimelineScreen(chatService: svc, authService: _Auth()));
+    expect(find.text('Visarjan'), findsOneWidget, reason: 'the caption');
+    expect(find.byIcon(Icons.videocam_off_outlined), findsOneWidget,
+        reason: 'no cache here: no spinner forever');
+  });
+
+  test('a video item says so; a photo sends just what it always did', () {
+    const photo = TimelinePhoto('f-a', width: 4, height: 3);
+    expect(photo.toJson(), {'fileId': 'f-a', 'width': 4, 'height': 3});
+    const clip =
+        TimelinePhoto('f-v', video: true, durationMs: 900, thumb: 'f-t');
+    final back = TimelinePhoto.fromJson(clip.toJson());
+    expect((back.video, back.durationMs, back.thumb), (true, 900, 'f-t'));
+    expect(TimelinePhoto.fromJson(photo.toJson()).video, isFalse);
   });
 
   testWidgets('one photo: the caption appears and the bar under it still works',

@@ -1,6 +1,7 @@
 /// A new timeline post (decision 223), composed like a WhatsApp status:
 /// a text post is large centred words on a full-screen colour; a photo
-/// post is the photos full screen with a caption. Both end in the same
+/// post is the photos and videos (decision 294) full screen with a
+/// caption. Both end in the same
 /// bar: who sees it (starts at the audience used last time) and a round
 /// send button.
 library vartalap.screens.timeline.post_composer;
@@ -10,7 +11,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:vartalap/screens/chat/camera_screen.dart';
+import 'package:vartalap/screens/chat/video_view.dart';
 import 'package:vartalap/screens/labels/labels.dart';
+import 'package:vartalap/services/asset_cache.dart'
+    show mimeForPath, videoThumbnail;
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap_store/vartalap_store.dart';
@@ -67,8 +72,9 @@ class PostComposerScreen extends StatefulWidget {
   /// A photo post (the timeline's camera button); otherwise a text post.
   final bool photo;
 
-  /// Takes a photo ([camera]) or picks up to [max] from the gallery, and
-  /// copies them somewhere durable; injected by tests.
+  /// Takes a photo or video ([camera], the in-app camera) or picks up to
+  /// [max] photos and videos from the gallery, and copies them somewhere
+  /// durable; injected by tests.
   final Future<List<String>> Function(bool camera, int max)? pickPhotos;
 
   const PostComposerScreen({
@@ -85,6 +91,12 @@ class PostComposerScreen extends StatefulWidget {
 class _PostComposerScreenState extends State<PostComposerScreen> {
   final _text = TextEditingController();
   final List<String> _photos = [];
+
+  /// A picked video's first frame, shown until it plays.
+  final _frames = <String, Future<Uint8List?>>{};
+  Future<Uint8List?> _frame(String video) =>
+      _frames[video] ??= videoThumbnail(video).then((t) => t?.jpeg);
+
   late final Stream<List<Label>> _labels = widget.chatService.watchLabels();
 
   /// Null: all contacts.
@@ -140,18 +152,15 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
   }
 
   Future<List<String>> _pick(bool camera, int max) async {
-    // the chat's photo quality
-    final picker = ImagePicker();
     final picked = camera
         ? [
-            await picker.pickImage(
-              source: ImageSource.camera,
-              maxWidth: 2048,
-              maxHeight: 2048,
-              imageQuality: 85,
-            ),
+            await Navigator.of(context).push<XFile>(MaterialPageRoute(
+              fullscreenDialog: true,
+              builder: (_) => const CameraScreen(),
+            )),
           ].nonNulls
-        : await picker.pickMultiImage(
+        // photos at the chat's quality; videos as they are
+        : await ImagePicker().pickMultipleMedia(
             maxWidth: 2048,
             maxHeight: 2048,
             imageQuality: 85,
@@ -175,7 +184,7 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
         _photos.addAll(paths.take(room));
       });
     } on PlatformException catch (e) {
-      _toast('Could not open the photos: ${e.code}');
+      _toast('Could not open the gallery: ${e.code}');
     }
   }
 
@@ -282,12 +291,12 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
             _pickerButton(Icons.text_fields, 'Font'),
             _pickerButton(Icons.palette_outlined, 'Background colour'),
           ] else if (_photos.isNotEmpty) ...[
-            _button(Icons.delete_outline, 'Remove photo', _removePhoto),
+            _button(Icons.delete_outline, 'Remove', _removePhoto),
             if (_photos.length < kMaxPostPhotos) ...[
-              _button(Icons.photo_camera_outlined, 'Take a photo',
-                  () => _addPhotos(true)),
-              _button(Icons.add_photo_alternate_outlined, 'Add photos',
-                  () => _addPhotos(false)),
+              _button(
+                  Icons.photo_camera_outlined, 'Camera', () => _addPhotos(true)),
+              _button(Icons.add_photo_alternate_outlined,
+                  'Add photos or videos', () => _addPhotos(false)),
             ],
           ],
         ],
@@ -408,9 +417,23 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
             FilledButton.tonalIcon(
               onPressed: () => _addPhotos(true),
               icon: const Icon(Icons.photo_camera_outlined),
-              label: const Text('Take a photo'),
+              label: const Text('Open camera'),
             ),
           ],
+        ),
+      );
+    }
+    final shown = _photos[_page];
+    if (mimeForPath(shown).startsWith('video/')) {
+      // plays in place, as the chat's send preview
+      return FutureBuilder<Uint8List?>(
+        future: _frame(shown),
+        builder: (context, snap) => VideoView(
+          key: ValueKey(shown),
+          path: shown,
+          poster: snap.data == null
+              ? const SizedBox.expand()
+              : Image.memory(snap.data!, fit: BoxFit.contain),
         ),
       );
     }
@@ -450,11 +473,17 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
                     ),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(kRadiusSm - 2),
-                      child: Image.file(File(p),
-                          fit: BoxFit.cover,
-                          cacheWidth: 96,
-                          errorBuilder: (_, __, ___) =>
-                              const ColoredBox(color: Colors.white24)),
+                      child: mimeForPath(p).startsWith('video/')
+                          ? const ColoredBox(
+                              color: Colors.white24,
+                              child: Icon(Icons.play_circle_outline,
+                                  color: Colors.white),
+                            )
+                          : Image.file(File(p),
+                              fit: BoxFit.cover,
+                              cacheWidth: 96,
+                              errorBuilder: (_, __, ___) =>
+                                  const ColoredBox(color: Colors.white24)),
                     ),
                   ),
                 ),
