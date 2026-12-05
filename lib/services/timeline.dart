@@ -96,7 +96,8 @@ mixin TimelineService {
   }
 
   /// Post [body] and [photoPaths] to the people [labelIds] name (null:
-  /// all contacts). Photos go up first, through the media upload path but
+  /// all contacts), a text post in the [color] (0xFFRRGGBB) and [font] it
+  /// was composed in. Photos go up first, through the media upload path but
   /// not encrypted (the timeline is not end-to-end encrypted). Throws
   /// [StateError] when nobody would see it, and the upload's or the
   /// server's error otherwise (offline included): nothing is queued, the
@@ -105,6 +106,8 @@ mixin TimelineService {
     String? body,
     List<String> photoPaths = const [],
     Set<int>? labelIds,
+    int? color,
+    String? font,
   }) async {
     final audience = await timelineAudience(labelIds);
     if (audience.isEmpty) throw StateError('Nobody to share this with');
@@ -117,6 +120,8 @@ mixin TimelineService {
       text: text == null || text.isEmpty ? null : text,
       photos: photos,
       audience: audience,
+      color: color,
+      font: font,
     );
     try {
       await (await SharedPreferences.getInstance()).setString(_audienceKey,

@@ -1,8 +1,10 @@
 /// The private timeline (decision 223), the tab next to Chats: posts
-/// shared with us and our own, newest first, no ranking. Loaded from the
-/// server when the tab opens (and on a pull down); nothing is kept on the
-/// phone. Reactions go to the poster alone; only the poster sees who
-/// reacted, and there are no counts.
+/// shared with us and our own, newest first, no ranking, one post to the
+/// screen and scrolled up to the next, like Instagram's (decision 288).
+/// Loaded from the server when the tab opens (and on a pull down at the
+/// first post); nothing is kept on the phone. Reactions go to the poster
+/// alone (decision 224): the poster sees them added up on the post, and
+/// who gave which on a tap; nobody else sees a count.
 library vartalap.screens.timeline;
 
 import 'package:flutter/material.dart';
@@ -40,11 +42,18 @@ class _TimelineScreenState extends State<TimelineScreen> {
 
   /// user_id → contact, for names and photos.
   Map<String, ContactRow> _people = const {};
+  final _pages = PageController();
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -70,7 +79,10 @@ class _TimelineScreenState extends State<TimelineScreen> {
       builder: (_) =>
           PostComposerScreen(chatService: widget.chatService, photo: photo),
     ));
-    if (posted == true) await _load();
+    if (posted != true) return;
+    await _load();
+    // Ours is the newest: show it, as Instagram does after sharing.
+    if (_pages.hasClients) _pages.jumpToPage(0);
   }
 
   void _toast(String text) =>
@@ -104,7 +116,19 @@ class _TimelineScreenState extends State<TimelineScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Timeline'),
+        // Up here, not floating over the post as WhatsApp's pair did: a
+        // post fills the screen, its reactions bottom right.
         actions: [
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'Write a post',
+            onPressed: _compose,
+          ),
+          IconButton(
+            icon: const Icon(Icons.photo_camera_outlined),
+            tooltip: 'Photo post',
+            onPressed: () => _compose(photo: true),
+          ),
           IconButton(
             icon: const Icon(Icons.label_outline),
             tooltip: 'Labels',
@@ -115,26 +139,6 @@ class _TimelineScreenState extends State<TimelineScreen> {
         ],
       ),
       body: _body(),
-      // WhatsApp's pair: a small pencil for words over the camera.
-      floatingActionButton: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          FloatingActionButton.small(
-            // Chats' button lives in the same tab stack: no shared hero.
-            heroTag: null,
-            tooltip: 'Write a post',
-            onPressed: _compose,
-            child: const Icon(Icons.edit),
-          ),
-          const SizedBox(height: kSpaceMd),
-          FloatingActionButton(
-            heroTag: null,
-            tooltip: 'Photo post',
-            onPressed: () => _compose(photo: true),
-            child: const Icon(Icons.photo_camera),
-          ),
-        ],
-      ),
     );
   }
 
@@ -163,12 +167,14 @@ class _TimelineScreenState extends State<TimelineScreen> {
                     'Only the people you choose see it.',
               ),
             ])
-          : ListView.separated(
-              // Clear of the post buttons.
-              padding: const EdgeInsets.only(bottom: 136),
+          : PageView.builder(
+              controller: _pages,
+              scrollDirection: Axis.vertical,
+              // a pull down at the first post still refreshes
+              physics: const AlwaysScrollableScrollPhysics(),
               itemCount: posts.length,
-              separatorBuilder: (_, __) => const Divider(height: 1, indent: 0),
-              itemBuilder: (_, i) => PostCard(
+              itemBuilder: (_, i) => PostPage(
+                key: ValueKey(posts[i].postId),
                 post: posts[i],
                 mine: posts[i].author == me,
                 people: _people,
@@ -220,16 +226,18 @@ class _Message extends StatelessWidget {
   }
 }
 
-/// One post: who, when, the words, the photos; then our reaction row on
-/// someone else's, or who reacted on ours.
-class PostCard extends StatelessWidget {
+/// One post filling the screen. A text post is its words on its colour in
+/// its font, as composed; a photo post its photos, swiped across, with the
+/// caption. Who and when on top; the reactions bottom right: ours added up
+/// (a tap lists who gave which), on someone else's our own.
+class PostPage extends StatefulWidget {
   final TimelinePost post;
   final bool mine;
   final Map<String, ContactRow> people;
   final void Function(String? emoji) onReact;
   final VoidCallback onDelete;
 
-  const PostCard({
+  const PostPage({
     super.key,
     required this.post,
     required this.mine,
@@ -238,9 +246,23 @@ class PostCard extends StatelessWidget {
     required this.onDelete,
   });
 
-  String _name(String userId) => people[userId]?.displayLabel ?? 'Unknown';
+  @override
+  State<PostPage> createState() => _PostPageState();
+}
 
-  Future<void> _confirmDelete(BuildContext context) async {
+class _PostPageState extends State<PostPage> {
+  int _photo = 0;
+  bool _captionOpen = false;
+
+  TimelinePost get _post => widget.post;
+  bool get _hasPhotos => _post.photos.isNotEmpty;
+
+  String _name(String userId) =>
+      widget.people[userId]?.displayLabel ?? 'Unknown';
+
+  String get _poster => widget.mine ? 'You' : _name(_post.author);
+
+  Future<void> _confirmDelete() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -258,157 +280,361 @@ class PostCard extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true) onDelete();
+    if (ok == true) widget.onDelete();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final name = mine ? 'You' : _name(post.author);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: kSpaceSm + kSpaceXs),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: kSpaceMd),
-            child: Row(
+  /// Someone else's: the six faces; ours again takes it back.
+  Future<void> _pickReaction() async {
+    final current = _post.myReaction;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(kSpaceMd),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Avator(
-                  text: name,
-                  seed: personSeed(context, post.author),
-                  avatarUrl: mine ? null : people[post.author]?.avatarUrl,
-                  width: kAvatarMd,
-                  height: kAvatarMd,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    for (final emoji in kPostReactions)
+                      Material(
+                        shape: const CircleBorder(),
+                        color: emoji == current
+                            ? scheme.primaryContainer
+                            : Colors.transparent,
+                        child: IconButton(
+                          iconSize: 28,
+                          tooltip:
+                              emoji == current ? 'Remove reaction' : 'React',
+                          icon:
+                              Text(emoji, style: const TextStyle(fontSize: 26)),
+                          onPressed: () => Navigator.of(ctx).pop(emoji),
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(width: kSpaceMd),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name,
-                          style: const TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.w600)),
-                      Text(ChannelTile.formatTime(context, post.createdAt),
-                          style: TextStyle(color: scheme.onSurfaceVariant)),
-                    ],
-                  ),
-                ),
-                if (mine)
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: 'Delete post',
-                    onPressed: () => _confirmDelete(context),
-                  ),
+                const SizedBox(height: kSpaceSm),
+                Text('Only $_poster sees your reaction',
+                    style: TextStyle(
+                        fontSize: 12, color: scheme.onSurfaceVariant)),
               ],
             ),
           ),
-          if (post.text != null) ...[
-            const SizedBox(height: kSpaceSm),
+        );
+      },
+    );
+    if (picked != null) widget.onReact(picked == current ? null : picked);
+  }
+
+  /// Ours: who reacted with what, the latest first.
+  void _showReactions() {
+    final total = _post.reactions.length;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: kSpaceMd),
-              child: Text(post.text!, style: const TextStyle(fontSize: 17)),
+              padding:
+                  const EdgeInsets.fromLTRB(kSpaceMd, 0, kSpaceMd, kSpaceSm),
+              child: Text(total == 1 ? '1 reaction' : '$total reactions',
+                  style: Theme.of(ctx).textTheme.titleLarge),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final r in _post.reactions.reversed)
+                    ListTile(
+                      leading: Avator(
+                        text: _name(r.userId),
+                        seed: personSeed(ctx, r.userId),
+                        avatarUrl: widget.people[r.userId]?.avatarUrl,
+                        width: kAvatarMd,
+                        height: kAvatarMd,
+                      ),
+                      title: Text(_name(r.userId)),
+                      trailing:
+                          Text(r.emoji, style: const TextStyle(fontSize: 24)),
+                    ),
+                ],
+              ),
             ),
           ],
-          if (post.photos.isNotEmpty) ...[
-            const SizedBox(height: kSpaceSm),
-            _Photos(photos: post.photos, title: name),
-          ],
-          const SizedBox(height: kSpaceSm),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: kSpaceMd),
-            child: mine ? _whoReacted(scheme) : _reactRow(scheme, name),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  /// Ours: who it went to and who reacted, names not numbers.
-  Widget _whoReacted(ColorScheme scheme) {
-    final n = post.audience?.length ?? 0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(n == 1 ? 'Shared with 1 person' : 'Shared with $n people',
-            style: TextStyle(color: scheme.onSurfaceVariant)),
-        if (post.reactions.isNotEmpty) ...[
-          const SizedBox(height: kSpaceXs),
-          Wrap(
-            spacing: kSpaceSm,
-            runSpacing: kSpaceXs,
+  @override
+  Widget build(BuildContext context) {
+    // A post from before colours travelled shows in the composer's first.
+    final background = _hasPhotos
+        ? Colors.black
+        : Color(_post.color ?? kPostColors.first.$2.toARGB32());
+    return ColoredBox(
+      color: background,
+      child: DefaultTextStyle.merge(
+        style: const TextStyle(color: Colors.white),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _hasPhotos ? _photos() : _words(),
+            Align(alignment: Alignment.topCenter, child: _header()),
+            Align(alignment: Alignment.bottomCenter, child: _footer()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Over a photo, a shade from the edge so white text reads.
+  Widget _shade({required bool top, required Widget child}) => !_hasPhotos
+      ? child
+      : DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: top ? Alignment.topCenter : Alignment.bottomCenter,
+              end: top ? Alignment.bottomCenter : Alignment.topCenter,
+              colors: const [Colors.black54, Colors.transparent],
+            ),
+          ),
+          child: child,
+        );
+
+  Widget _header() => _shade(
+        top: true,
+        child: Padding(
+          // the delete button's own padding makes the right edge match
+          padding:
+              const EdgeInsets.fromLTRB(kSpaceMd, kSpaceMd, kSpaceXs, kSpaceLg),
+          child: Row(
             children: [
-              for (final r in post.reactions)
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text('${r.emoji} ${_name(r.userId)}'),
+              Avator(
+                text: _poster,
+                seed: personSeed(context, _post.author),
+                avatarUrl:
+                    widget.mine ? null : widget.people[_post.author]?.avatarUrl,
+                width: kAvatarMd,
+                height: kAvatarMd,
+              ),
+              const SizedBox(width: kSpaceMd),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_poster,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w600)),
+                    Text(ChannelTile.formatTime(context, _post.createdAt),
+                        style: const TextStyle(color: Colors.white70)),
+                  ],
+                ),
+              ),
+              if (widget.mine)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  color: Colors.white,
+                  tooltip: 'Delete post',
+                  onPressed: _confirmDelete,
                 ),
             ],
           ),
-        ],
-      ],
-    );
+        ),
+      );
+
+  /// As the composer drew it: the same size steps, font and line breaks
+  /// (its field's padding is in the margin). Too long for the screen, the
+  /// letters get smaller (and past 14, the whole block) rather than scroll,
+  /// so a swipe always goes to the next post.
+  Widget _words() {
+    final font = _post.font;
+    final family = kPostFonts.any((f) => f.$2 == font) ? font : null;
+    final text = _post.text ?? '';
+    const side = kSpaceLg + kSpaceMd;
+    // clear of the name above and the reactions below
+    const clear = kSpaceXxl + kSpaceLg;
+    return LayoutBuilder(builder: (context, box) {
+      final width = box.maxWidth - 2 * side;
+      TextStyle style(double size) =>
+          TextStyle(fontSize: size, fontFamily: family, height: 1.25);
+      var size = postTextSize(text.length);
+      while (size > 14) {
+        final painter = TextPainter(
+          text: TextSpan(
+              text: text,
+              style: DefaultTextStyle.of(context).style.merge(style(size))),
+          textAlign: TextAlign.center,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: width);
+        final fits = painter.height <= box.maxHeight - 2 * clear;
+        painter.dispose();
+        if (fits) break;
+        size--;
+      }
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: clear),
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: SizedBox(
+              width: width,
+              child:
+                  Text(text, textAlign: TextAlign.center, style: style(size)),
+            ),
+          ),
+        ),
+      );
+    });
   }
 
-  /// Someone else's: tap a face to react, tap it again to take it back.
-  Widget _reactRow(ColorScheme scheme, String poster) {
-    final current = post.myReaction;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            for (final emoji in kPostReactions)
-              Material(
-                shape: const CircleBorder(),
-                color: emoji == current
-                    ? scheme.primaryContainer
-                    : Colors.transparent,
-                child: IconButton(
-                  iconSize: 28,
-                  tooltip: emoji == current ? 'Remove reaction' : 'React',
-                  icon: Text(emoji, style: const TextStyle(fontSize: 26)),
-                  onPressed: () => onReact(emoji == current ? null : emoji),
-                ),
+  /// The whole photo, never cropped, as WhatsApp's status shows it; a tap
+  /// opens it to zoom.
+  Widget _photos() => PageView(
+        onPageChanged: (i) => setState(() => _photo = i),
+        children: [
+          for (final p in _post.photos)
+            GestureDetector(
+              onTap: () =>
+                  showAssetViewer(context, uri: p.fileId, title: _poster),
+              child: AssetImageView(
+                uri: p.fileId,
+                fit: BoxFit.contain,
+                placeholder: const Center(
+                    child: CircularProgressIndicator(color: Colors.white54)),
+                fallback: const AssetImagePlaceholder(
+                    icon: Icons.broken_image_outlined, tint: Colors.white),
               ),
+            ),
+        ],
+      );
+
+  Widget _footer() {
+    final caption = _hasPhotos ? _post.text : null;
+    final n = _post.audience?.length ?? 0;
+    return _shade(
+      top: false,
+      child: Padding(
+        padding:
+            const EdgeInsets.fromLTRB(kSpaceMd, kSpaceLg, kSpaceMd, kSpaceMd),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_post.photos.length > 1) ...[
+              _dots(),
+              const SizedBox(height: kSpaceSm),
+            ],
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (caption != null) _caption(caption),
+                      if (widget.mine) ...[
+                        if (caption != null) const SizedBox(height: kSpaceXs),
+                        Text(
+                            n == 1
+                                ? 'Shared with 1 person'
+                                : 'Shared with $n people',
+                            style: const TextStyle(
+                                fontSize: 13, color: Colors.white70)),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: kSpaceSm),
+                widget.mine ? _summary() : _reactButton(),
+              ],
+            ),
           ],
         ),
-        Text('Only $poster sees your reaction',
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
-      ],
+      ),
     );
   }
-}
 
-/// One photo across the width; more in a two-up grid. A tap opens it.
-class _Photos extends StatelessWidget {
-  final List<TimelinePhoto> photos;
-  final String title;
-
-  const _Photos({required this.photos, required this.title});
-
-  @override
-  Widget build(BuildContext context) {
-    Widget tile(TimelinePhoto p) => GestureDetector(
-          onTap: () => showAssetViewer(context, uri: p.fileId, title: title),
-          child: AssetImageView(
-            uri: p.fileId,
-            placeholder: const AssetImagePlaceholder(),
-            fallback:
-                const AssetImagePlaceholder(icon: Icons.broken_image_outlined),
+  /// Two lines; a tap opens the rest.
+  Widget _caption(String text) => GestureDetector(
+        onTap: () => setState(() => _captionOpen = !_captionOpen),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.4),
+          child: SingleChildScrollView(
+            child: Text(text,
+                maxLines: _captionOpen ? null : 2,
+                overflow: _captionOpen ? null : TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 15)),
           ),
-        );
-    if (photos.length == 1) {
-      return AspectRatio(aspectRatio: 4 / 3, child: tile(photos.single));
-    }
-    return GridView.count(
-      crossAxisCount: 2,
-      mainAxisSpacing: 2,
-      crossAxisSpacing: 2,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      children: [for (final p in photos) tile(p)],
+        ),
+      );
+
+  Widget _dots() => Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          for (var i = 0; i < _post.photos.length; i++)
+            Container(
+              width: 6,
+              height: 6,
+              margin: const EdgeInsets.symmetric(horizontal: 3),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: i == _photo ? Colors.white : Colors.white38,
+              ),
+            ),
+        ],
+      );
+
+  /// Ours: every reaction as one pill, "❤️😂 12"; nothing before the first.
+  Widget _summary() {
+    final (:emojis, :total) = _post.reactionSummary;
+    if (total == 0) return const SizedBox.shrink();
+    return Tooltip(
+      message: 'Who reacted',
+      child: Material(
+        color: Colors.black26,
+        shape: const StadiumBorder(),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: _showReactions,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: kSpaceSm + kSpaceXs, vertical: kSpaceSm),
+            child: Text('${emojis.take(3).join()} $total',
+                style: const TextStyle(fontSize: 16, color: Colors.white)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Someone else's: our reaction, or the button to give one.
+  Widget _reactButton() {
+    final current = _post.myReaction;
+    return Material(
+      color: Colors.black26,
+      shape: const CircleBorder(),
+      child: IconButton(
+        iconSize: 28,
+        tooltip: current == null ? 'React' : 'Your reaction',
+        color: Colors.white,
+        icon: current == null
+            ? const Icon(Icons.add_reaction_outlined)
+            : Text(current, style: const TextStyle(fontSize: 26)),
+        onPressed: _pickReaction,
+      ),
     );
   }
 }

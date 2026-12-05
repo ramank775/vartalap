@@ -21,11 +21,8 @@ import 'package:vartalap_transport/vartalap_transport.dart'
 const int kMaxPostPhotos = 10;
 
 /// The backgrounds the palette button offers, all dark enough for white
-/// text.
-/// ponytail: the colour (and the font) stay on this screen. The timeline
-/// API takes a post's text, photos and audience and refuses any other
-/// field, so the feed shows a text post as it always has. Carry them with
-/// an optional style field on the post once the server takes one.
+/// text. A text post carries its colour and font to the timeline, which
+/// shows it as composed.
 const List<(String, Color)> kPostColors = [
   ('Teal', Color(0xFF00796B)),
   ('Purple', Color(0xFF5E35B1)),
@@ -40,12 +37,22 @@ const List<(String, Color)> kPostColors = [
 
 /// The fonts the T button offers: the app's, then Android's own serif,
 /// monospace and handwriting families.
-const List<(String, String?)> _fonts = [
+const List<(String, String?)> kPostFonts = [
   ('Default', null),
   ('Serif', 'serif'),
   ('Mono', 'monospace'),
   ('Cursive', 'cursive'),
 ];
+
+/// A text post's size: large while short, smaller as it grows, like
+/// WhatsApp's. The timeline uses it too, so a post looks as composed.
+double postTextSize(int length) => length < 30
+    ? 40
+    : length < 80
+        ? 32
+        : length < 160
+            ? 26
+            : 22;
 
 /// The emoji button's choice (the app has no emoji keyboard of its own).
 const List<String> _emoji = [
@@ -221,6 +228,8 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
         body: _text.text,
         photoPaths: _photos,
         labelIds: _audience,
+        color: widget.photo ? null : kPostColors[_color].$2.toARGB32(),
+        font: widget.photo ? null : kPostFonts[_font].$2,
       );
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
@@ -231,15 +240,6 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
       if (mounted) setState(() => _posting = false);
     }
   }
-
-  /// Large while short, smaller as it grows, like WhatsApp's.
-  static double _textSize(int length) => length < 30
-      ? 40
-      : length < 80
-          ? 32
-          : length < 160
-              ? 26
-              : 22;
 
   @override
   Widget build(BuildContext context) {
@@ -339,7 +339,7 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
                 ),
               )
           else
-            for (final (i, (name, family)) in _fonts.indexed)
+            for (final (i, (name, family)) in kPostFonts.indexed)
               choice(
                 i == _font,
                 () => setState(() => _font = i),
@@ -378,8 +378,8 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
             cursorColor: Colors.white,
             style: TextStyle(
               color: Colors.white,
-              fontSize: _textSize(_text.text.length),
-              fontFamily: _fonts[_font].$2,
+              fontSize: postTextSize(_text.text.length),
+              fontFamily: kPostFonts[_font].$2,
               height: 1.25,
             ),
             decoration: const InputDecoration(

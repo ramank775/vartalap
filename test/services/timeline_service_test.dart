@@ -29,6 +29,9 @@ class _Server {
   final requests = <http.Request>[];
   List<Map<String, dynamic>> feed = [];
   List<Map<String, dynamic>> mine = [];
+
+  /// A server from before the style field.
+  bool refuseStyle = false;
   var _files = 0;
 
   late final client = MockClient((req) async {
@@ -47,6 +50,14 @@ class _Server {
       return http.Response('', 200);
     }
     if (path == '/v3.0/timeline/posts') {
+      if (refuseStyle && req.body.contains('"style"')) {
+        return json({
+          'error': {
+            'code': 'validation_failed',
+            'message': '"style" is not allowed',
+          }
+        }, 400);
+      }
       return json({
         ...jsonDecode(req.body) as Map<String, dynamic>,
         'author': _self,
@@ -159,6 +170,43 @@ void main() {
     expect([for (final p in sent['photos']) p['fileId']], ['file-1', 'file-2']);
     expect(sent['audience'], [_asha, _ravi], reason: 'no label: everyone');
     expect(await chat.lastTimelineAudience(), isNull);
+  });
+
+  test('a text post carries its colour and font; an older server gets it '
+      'without them', () async {
+    final (chat, _, server) = await _rig();
+    final posted = await chat.postToTimeline(
+        body: 'Good morning', color: 0xFF5E35B1, font: 'serif');
+    final sent = jsonDecode(server.to('/v3.0/timeline/posts').single.body);
+    expect(sent['style'], {'color': '#5e35b1', 'font': 'serif'});
+    expect((posted.color, posted.font), (0xFF5E35B1, 'serif'),
+        reason: 'what the server hands back reads as composed');
+
+    server
+      ..requests.clear()
+      ..refuseStyle = true;
+    final plain = await chat.postToTimeline(body: 'Hello', color: 0xFF00796B);
+    final tries = server.to('/v3.0/timeline/posts').toList();
+    expect(tries, hasLength(2), reason: 'refused once, then sent without');
+    expect((jsonDecode(tries.last.body) as Map).containsKey('style'), isFalse);
+    expect((plain.text, plain.color), ('Hello', null));
+  });
+
+  test('reactions add up: the most given first, then the first given', () {
+    TimelinePost withReactions(List<String> emojis) => TimelinePost(
+          postId: 'p',
+          author: _self,
+          createdAt: 1,
+          audience: const [],
+          reactions: [
+            for (final (i, e) in emojis.indexed) (userId: 'u$i', emoji: e)
+          ],
+        );
+    final mixed = withReactions(['❤️', '😂', '👍', '😂']).reactionSummary;
+    expect(mixed.emojis, ['😂', '❤️', '👍']);
+    expect(mixed.total, 4);
+    expect(withReactions(['👍', '❤️']).reactionSummary.emojis, ['👍', '❤️']);
+    expect(withReactions([]).reactionSummary.total, 0);
   });
 
   test('nobody to share with: nothing is sent', () async {

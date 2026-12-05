@@ -18,6 +18,7 @@ import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/timeline_client.dart';
 import 'package:vartalap/theme/theme.dart';
+import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 
 const _me = '00000000a';
@@ -71,8 +72,9 @@ void main() {
         isTrue);
   });
 
-  testWidgets('a post: ours lists who reacted; theirs offers the reactions',
-      (tester) async {
+  testWidgets(
+      'one post to the screen: ours adds its reactions up, a tap lists who; '
+      'theirs shows as composed and takes ours', (tester) async {
     final svc = _FakeChat()
       ..posts = const [
         TimelinePost(
@@ -81,32 +83,95 @@ void main() {
           text: 'Diwali at home',
           createdAt: 2,
           audience: [_asha, _ravi],
-          reactions: [(userId: _asha, emoji: '❤️')],
+          reactions: [
+            (userId: _asha, emoji: '❤️'),
+            (userId: _ravi, emoji: '😂'),
+            (userId: '00000000d', emoji: '❤️'),
+          ],
         ),
         TimelinePost(
-            postId: 'p1', author: _asha, text: 'New puppy', createdAt: 1),
+            postId: 'p1',
+            author: _asha,
+            text: 'New puppy',
+            createdAt: 1,
+            color: 0xFF5E35B1,
+            font: 'serif'),
       ];
     await _pump(tester, TimelineScreen(chatService: svc, authService: _Auth()));
+    Finder background(int argb) => find.byWidgetPredicate(
+        (w) => w is ColoredBox && w.color == Color(argb));
 
     expect(find.text('You'), findsOneWidget);
+    expect(find.text('New puppy'), findsNothing, reason: 'one post at a time');
+    expect(
+        tester.getTopLeft(find.byType(Avator)).dy -
+            tester.getTopLeft(find.byType(PageView)).dy,
+        lessThan(kSpaceLg),
+        reason: 'who posted sits at the top, not halfway down');
     expect(find.text('Shared with 2 people'), findsOneWidget);
-    expect(find.text('❤️ Asha'), findsOneWidget,
-        reason: 'only the poster sees who reacted, by name, no count');
-    expect(find.text('Asha'), findsOneWidget);
-    expect(find.text('Only Asha sees your reaction'), findsOneWidget);
+    expect(background(kPostColors.first.$2.toARGB32()), findsOneWidget,
+        reason: 'a post with no style shows in the default colour');
+    expect(find.text('❤️😂 3'), findsOneWidget,
+        reason: 'one pill: the emojis, most given first, and the total');
 
+    await tester.tap(find.byTooltip('Who reacted'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 reactions'), findsOneWidget);
+    for (final name in ['Asha', 'Ravi', 'Unknown']) {
+      expect(find.widgetWithText(ListTile, name), findsOneWidget);
+    }
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    await tester.fling(find.byType(PageView), const Offset(0, -400), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('Diwali at home'), findsNothing);
+    final words = tester.widget<Text>(find.text('New puppy'));
+    expect(words.style!.fontFamily, 'serif', reason: 'the font as composed');
+    expect(words.style!.fontSize, postTextSize('New puppy'.length));
+    expect(background(0xFF5E35B1), findsOneWidget,
+        reason: 'the colour as composed');
+    expect(find.text('Asha'), findsOneWidget);
+    expect(find.textContaining('reactions'), findsNothing,
+        reason: 'no count on someone else\'s post');
+
+    await tester.tap(find.byTooltip('React'));
+    await tester.pumpAndSettle();
+    expect(find.text('Only Asha sees your reaction'), findsOneWidget);
     await tester.tap(find.text('🙏'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'react(p1, 🙏)');
-    expect(find.byTooltip('Remove reaction'), findsOneWidget,
+    expect(find.widgetWithText(IconButton, '🙏'), findsOneWidget,
         reason: 'the server said yes: it shows as ours');
+    await tester.tap(find.byTooltip('Your reaction'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove reaction'));
+    await tester.pumpAndSettle();
+    expect(svc.calls.last, 'react(p1, null)');
 
+    await tester.fling(find.byType(PageView), const Offset(0, 400), 1000);
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Delete post'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'delete(p2)');
     expect(find.text('Diwali at home'), findsNothing);
+    expect(find.text('New puppy'), findsOneWidget);
+  });
+
+  testWidgets('a long text post gets smaller letters, not a scroll',
+      (tester) async {
+    final long = 'Reached Pune. ' * 43; // 602 characters
+    final svc = _FakeChat()
+      ..posts = [
+        TimelinePost(postId: 'p', author: _asha, text: long, createdAt: 1),
+      ];
+    await _pump(tester, TimelineScreen(chatService: svc, authService: _Auth()));
+    final size = tester.widget<Text>(find.text(long)).style!.fontSize!;
+    expect(size, lessThan(postTextSize(long.length)));
+    expect(size, greaterThan(14), reason: 'small enough to fit, no smaller');
+    expect(find.byType(SingleChildScrollView), findsNothing);
   });
 
   testWidgets('offline: the timeline says so and tries again', (tester) async {
@@ -179,6 +244,8 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'post(Reached Pune🙏, [], {1})');
+    expect(svc.style, (kPostColors.last.$2.toARGB32(), 'monospace'),
+        reason: 'the colour and font go with the post');
   });
 
   testWidgets('the audience pill picks all contacts or labels, with a count',
@@ -262,6 +329,7 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'post(Diwali, [/photos/a.jpg, /photos/c.jpg], {1})');
+    expect(svc.style, (null, null), reason: 'a photo post has no colour');
   });
 
   testWidgets('one photo: the caption appears and the bar under it still works',
@@ -498,13 +566,18 @@ class _FakeChat implements ChatService {
           if (labelIds == null || labelIds.contains(l.labelId)) ...l.userIds
       ].toSet().toList();
 
+  (int?, String?)? style;
+
   @override
   Future<TimelinePost> postToTimeline({
     String? body,
     List<String> photoPaths = const [],
     Set<int>? labelIds,
+    int? color,
+    String? font,
   }) async {
     calls.add('post($body, $photoPaths, $labelIds)');
+    style = (color, font);
     return const TimelinePost(postId: 'p', author: _me, createdAt: 3);
   }
 
