@@ -634,7 +634,7 @@ claims  {"sub": "<user_id>", "did": "<deviceId>", "iat": 1796457600, "exp": 1797
 ```
 
 Signed with the §3.5 key (ES256, `r || s`), sent as `X-Attestation` on
-every authenticated REST request. Valid when: `alg` is ES256; `exp` is
+every authenticated REST request and on the websocket handshake (§6). Valid when: `alg` is ES256; `exp` is
 present, in the future and at most `--attestation-jwt-days` (7) ahead;
 `sub`/`did` are the session's; `kid` is the session's registered key;
 the signature verifies with it. The app makes a new one (7 days) when the

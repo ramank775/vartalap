@@ -611,6 +611,7 @@ class _WsEchoServer {
   /// Upgrade attempts, refused ones included.
   int attempts = 0;
   String? lastAppBuild;
+  String? lastAttestation;
 
   /// Answer every upgrade with this status instead of accepting it.
   int? refuseWith;
@@ -650,6 +651,7 @@ class _WsEchoServer {
     lastSubprotocol = req.headers.value('sec-websocket-protocol');
     attempts++;
     lastAppBuild = req.headers.value('x-app-build');
+    lastAttestation = req.headers.value('x-attestation');
     final refuse = refuseWith;
     if (refuse != null) {
       req.response.statusCode = refuse;
@@ -839,6 +841,21 @@ void _appBuildTests() {
     expect(transport.failure, isNull);
   });
 
+  test('the handshake carries the device attestation JWT (decision 297)',
+      () async {
+    final server = _WsEchoServer();
+    await server.start();
+    addTearDown(server.stop);
+    final transport = WsTransport(
+        endpoint: server.uri,
+        auth: _FakeAuth('acc-1')..attestationJwt = 'h.p.s',
+        appBuild: AppBuild(80));
+    addTearDown(transport.dispose);
+    await transport.start();
+    expect(server.lastAttestation, 'h.p.s');
+    expect(server.lastAppBuild, '80', reason: 'alongside the build');
+  });
+
   group('AppBuild (decision 192)', () {
     test('the socket sends the build and stops retrying once refused',
         () async {
@@ -939,7 +956,7 @@ class _HttpServer {
 
 class _FakeAuth implements AuthTokenProvider {
   @override
-  String? get attestationJwt => null;
+  String? attestationJwt;
 
   _FakeAuth(this.currentAccesskey);
 

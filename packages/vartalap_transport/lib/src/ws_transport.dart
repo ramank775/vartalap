@@ -195,7 +195,8 @@ class WsTransport implements Transport {
       final socket = await IOWebSocketChannel.connect(
         endpoint,
         protocols: ['accesskey.$token'],
-        headers: appBuild?.headers,
+        // the device's attestation JWT on the handshake too (decision 297)
+        headers: {...?appBuild?.headers, ...attestationHeader(auth)},
         pingInterval: const Duration(seconds: 30),
         // A network that drops packets would otherwise hold "Connecting…"
         // for the OS's TCP timeout, about two minutes per attempt.
