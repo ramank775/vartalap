@@ -26,6 +26,7 @@ import 'package:vartalap_crypto/vartalap_crypto.dart' show SecureUnlock;
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap/screens/albums/albums.dart';
 import 'package:vartalap/screens/chat/attachment_preview.dart';
+import 'package:vartalap/screens/chat/camera_screen.dart';
 import 'package:vartalap/screens/chat/forward.dart';
 import 'package:vartalap/screens/chat/message_info.dart';
 import 'package:vartalap/screens/chat/link_preview.dart';
@@ -1441,7 +1442,10 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
         // The original: the preview's HD choice sizes it (decision 130).
         final picker = ImagePicker();
         final picked = choice == 'camera'
-            ? await _camera(picker)
+            ? await Navigator.of(context).push<XFile>(MaterialPageRoute(
+                fullscreenDialog: true,
+                builder: (_) => const CameraScreen(),
+              ))
             : await picker.pickMedia();
         if (picked == null) return;
         sourcePath = picked.path;
@@ -1516,38 +1520,6 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                 peerName: widget.channelName,
                 send: (live) => _sendRich(locationRequestBody(live: live),
                     live ? kLiveLocationRequestType : kLocationRequestType)));
-  }
-
-  /// The camera button: WhatsApp's camera takes a photo or a video and
-  /// keeps the gallery a tap away; the phone's camera app does one thing
-  /// at a time, so a short menu picks (decision 290).
-  Future<XFile?> _camera(ImagePicker picker) async {
-    final how = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (icon, label, value) in const [
-              (Icons.photo_camera_outlined, 'Take photo', 'photo'),
-              (Icons.videocam_outlined, 'Record video', 'video'),
-              (Icons.photo_library_outlined, 'Choose from gallery', 'gallery'),
-            ])
-              ListTile(
-                leading: Icon(icon),
-                title: Text(label),
-                onTap: () => Navigator.of(ctx).pop(value),
-              ),
-          ],
-        ),
-      ),
-    );
-    return switch (how) {
-      'photo' => picker.pickImage(source: ImageSource.camera),
-      'video' => picker.pickVideo(source: ImageSource.camera),
-      'gallery' => picker.pickMedia(),
-      _ => null,
-    };
   }
 
   /// Send a contact, location or event: standard text in the body,
