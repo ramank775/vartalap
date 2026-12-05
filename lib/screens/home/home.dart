@@ -5,6 +5,7 @@
 library vartalap.screens.home;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:vartalap/config/config_store.dart';
 import 'package:vartalap/screens/chats/chats.dart';
 import 'package:vartalap/screens/timeline/timeline.dart';
@@ -93,7 +94,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : const SizedBox.shrink(),
             ],
           ),
-          bottomNavigationBar: NavigationBar(
+          // Dark under the full-screen timeline (decision 293), down to
+          // the phone's own bar.
+          bottomNavigationBar: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: _tab == 1
+                ? const SystemUiOverlayStyle(
+                    systemNavigationBarColor: Colors.black,
+                    systemNavigationBarIconBrightness: Brightness.light,
+                    systemNavigationBarContrastEnforced: false,
+                  )
+                : SystemUiOverlayStyle(
+                    systemNavigationBarColor:
+                        Theme.of(context).colorScheme.surface,
+                  ),
+            child: NavigationBarTheme(
+            data: _tab == 1
+                ? NavigationBarThemeData(
+                    backgroundColor: Colors.black,
+                    indicatorColor: Colors.white24,
+                    iconTheme: const WidgetStatePropertyAll(
+                        IconThemeData(color: Colors.white)),
+                    labelTextStyle: const WidgetStatePropertyAll(
+                        TextStyle(color: Colors.white, fontSize: 12)),
+                  )
+                : NavigationBarTheme.of(context),
+            child: NavigationBar(
             selectedIndex: _tab,
             onDestinationSelected: _select,
             destinations: [
@@ -113,6 +138,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 tooltip: _new ? 'Timeline, new posts' : 'Timeline',
               ),
             ],
+          ),
+          ),
           ),
         ),
       );

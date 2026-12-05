@@ -98,21 +98,28 @@ void main() {
             font: 'serif'),
       ];
     await _pump(tester, TimelineScreen(chatService: svc, authService: _Auth()));
-    Finder background(int argb) => find.byWidgetPredicate(
-        (w) => w is ColoredBox && w.color == Color(argb));
+    // a text post is a gradient made from its colour
+    Finder background(int argb) => find.byWidgetPredicate((w) =>
+        w is DecoratedBox &&
+        w.decoration is BoxDecoration &&
+        switch ((w.decoration as BoxDecoration).gradient) {
+          LinearGradient g => g.colors.contains(Color(argb)),
+          _ => false,
+        });
 
     expect(find.text('You'), findsOneWidget);
     expect(find.text('New puppy'), findsNothing, reason: 'one post at a time');
-    expect(
-        tester.getTopLeft(find.byType(Avator)).dy -
-            tester.getTopLeft(find.byType(PageView)).dy,
-        lessThan(kSpaceLg),
-        reason: 'who posted sits at the top, not halfway down');
+    expect(tester.getTopLeft(find.byType(Avator)).dy,
+        greaterThan(tester.getSize(find.byType(PageView)).height / 2),
+        reason: 'who posted sits bottom left, as on Reels (decision 293)');
     expect(find.text('Shared with 2 people'), findsOneWidget);
     expect(background(kPostColors.first.$2.toARGB32()), findsOneWidget,
         reason: 'a post with no style shows in the default colour');
-    expect(find.text('❤️😂 3'), findsOneWidget,
-        reason: 'one pill: the emojis, most given first, and the total');
+    expect(
+        tester.getTopLeft(find.text('❤️')).dx,
+        lessThan(tester.getTopLeft(find.text('😂')).dx),
+        reason: 'one button: the emojis, most given first, the total under');
+    expect(find.text('3'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Who reacted'));
     await tester.pumpAndSettle();
@@ -141,7 +148,7 @@ void main() {
     await tester.tap(find.text('🙏'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'react(p1, 🙏)');
-    expect(find.widgetWithText(IconButton, '🙏'), findsOneWidget,
+    expect(find.text('🙏'), findsOneWidget,
         reason: 'the server said yes: it shows as ours');
     await tester.tap(find.byTooltip('Your reaction'));
     await tester.pumpAndSettle();
@@ -153,11 +160,43 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Delete post'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
     await tester.pumpAndSettle();
     expect(svc.calls.last, 'delete(p2)');
     expect(find.text('Diwali at home'), findsNothing);
     expect(find.text('New puppy'), findsOneWidget);
+  });
+
+  testWidgets(
+      'a double tap on someone else\'s post gives a heart, which bursts; '
+      'the heart on the rail takes it back (decision 293)', (tester) async {
+    final svc = _FakeChat()
+      ..posts = const [
+        TimelinePost(
+            postId: 'p1', author: _asha, text: 'Chai time', createdAt: 1),
+      ];
+    await _pump(tester, TimelineScreen(chatService: svc, authService: _Auth()));
+    final at = tester.getCenter(find.text('Chai time'));
+    await tester.tapAt(at);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(at);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(svc.calls.last, 'react(p1, ❤️)');
+    expect(find.byIcon(Icons.favorite), findsWidgets,
+        reason: 'the burst, and the rail\'s heart filled');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove like'));
+    await tester.pumpAndSettle();
+    expect(svc.calls.last, 'react(p1, null)');
+  });
+
+  test('how long ago, as Instagram says it', () {
+    final now = DateTime(2026, 12, 5, 12);
+    int ago(Duration d) => now.subtract(d).millisecondsSinceEpoch;
+    expect(postAge(ago(const Duration(seconds: 20)), now: now), 'now');
+    expect(postAge(ago(const Duration(minutes: 5)), now: now), '5m');
+    expect(postAge(ago(const Duration(hours: 3)), now: now), '3h');
+    expect(postAge(ago(const Duration(hours: 30)), now: now), '1d');
   });
 
   testWidgets('a long text post gets smaller letters, not a scroll',

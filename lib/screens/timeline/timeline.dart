@@ -5,10 +5,18 @@
 /// first post); nothing is kept on the phone. Reactions go to the poster
 /// alone (decision 224): the poster sees them added up on the post, and
 /// who gave which on a tap; nobody else sees a count.
+///
+/// Full screen and dark, as Instagram's Reels (decision 293): the post runs
+/// under the status bar, the bar floats over it; a photo sits on a blur of
+/// itself and melts into it, a text post on a gradient of its colour; who
+/// posted is bottom left, the reactions on a rail at the right, and a
+/// double tap gives a heart.
 library vartalap.screens.timeline;
 
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
-import 'package:vartalap/screens/chats/chats.dart' show ChannelTile;
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:vartalap/screens/labels/labels.dart';
 import 'package:vartalap/screens/timeline/post_composer.dart';
 import 'package:vartalap/services/auth_service.dart';
@@ -113,11 +121,30 @@ class _TimelineScreenState extends State<TimelineScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Dark, so the sheets and the empty screen match the posts.
+    return Theme(
+      data: darkThemeData,
+      child: Scaffold(
+      backgroundColor: Colors.black,
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
-        title: const Text('Timeline'),
-        // Up here, not floating over the post as WhatsApp's pair did: a
-        // post fills the screen, its reactions bottom right.
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        systemOverlayStyle: SystemUiOverlayStyle.light,
+        // A fade, not a bar: the post shows through.
+        flexibleSpace: const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x99000000), Color(0x00000000)],
+            ),
+          ),
+        ),
+        title: const Text('Timeline',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_outlined),
@@ -139,6 +166,7 @@ class _TimelineScreenState extends State<TimelineScreen> {
         ],
       ),
       body: _body(),
+    ),
     );
   }
 
@@ -156,10 +184,11 @@ class _TimelineScreenState extends State<TimelineScreen> {
     final me = widget.authService.currentUserId;
     return RefreshIndicator(
       onRefresh: _load,
+      edgeOffset: MediaQuery.paddingOf(context).top + kToolbarHeight,
       child: posts.isEmpty
           // scrollable, so a pull down still refreshes
           ? ListView(children: const [
-              SizedBox(height: 96),
+              SizedBox(height: 160),
               _Message(
                 icon: Icons.dynamic_feed_outlined,
                 title: 'No posts yet',
@@ -254,6 +283,13 @@ class _PostPageState extends State<PostPage> {
   int _photo = 0;
   bool _captionOpen = false;
 
+  /// Where a double tap landed, for the heart that bursts there.
+  Offset? _burst;
+  int _bursts = 0;
+
+  /// Bumped when a reaction changes, so its button pops.
+  int _pops = 0;
+
   TimelinePost get _post => widget.post;
   bool get _hasPhotos => _post.photos.isNotEmpty;
 
@@ -326,7 +362,22 @@ class _PostPageState extends State<PostPage> {
         );
       },
     );
-    if (picked != null) widget.onReact(picked == current ? null : picked);
+    if (picked != null) _give(picked == current ? null : picked);
+  }
+
+  void _give(String? emoji) {
+    setState(() => _pops++);
+    widget.onReact(emoji);
+  }
+
+  /// Instagram's double tap: a heart bursts where the finger was, and the
+  /// post gets one (never taken back by a double tap).
+  void _doubleTap(Offset at) {
+    setState(() {
+      _burst = at;
+      _bursts++;
+    });
+    if (_post.myReaction != '❤️') _give('❤️');
   }
 
   /// Ours: who reacted with what, the latest first.
@@ -375,196 +426,248 @@ class _PostPageState extends State<PostPage> {
 
   @override
   Widget build(BuildContext context) {
-    // A post from before colours travelled shows in the composer's first.
-    final background = _hasPhotos
-        ? Colors.black
-        : Color(_post.color ?? kPostColors.first.$2.toARGB32());
-    return ColoredBox(
-      color: background,
-      child: DefaultTextStyle.merge(
-        style: const TextStyle(color: Colors.white),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _hasPhotos ? _photos() : _words(),
-            Align(alignment: Alignment.topCenter, child: _header()),
-            Align(alignment: Alignment.bottomCenter, child: _footer()),
-          ],
-        ),
+    final pad = MediaQuery.paddingOf(context);
+    final top = pad.top + kToolbarHeight;
+    return DefaultTextStyle.merge(
+      style: const TextStyle(color: Colors.white, shadows: _soft),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _hasPhotos
+              ? _photos()
+              : GestureDetector(
+                  onDoubleTapDown:
+                      widget.mine ? null : (d) => _burst = d.localPosition,
+                  onDoubleTap: widget.mine ? null : () => _doubleTap(_burst!),
+                  child: _words(top),
+                ),
+          // Fades top and bottom, so the bar, the name and the rail read
+          // on any photo and the edges never stop flat.
+          const IgnorePointer(child: _Scrims()),
+          if (_post.photos.length > 1)
+            Positioned(
+                top: top + kSpaceXs,
+                left: kSpaceMd,
+                right: kSpaceMd,
+                child: _progress()),
+          Positioned(
+            left: kSpaceMd,
+            right: 84,
+            bottom: kSpaceMd,
+            child: _info(),
+          ),
+          Positioned(right: kSpaceSm, bottom: kSpaceMd, child: _rail()),
+          if (_burst != null && _bursts > 0)
+            Positioned(
+              left: _burst!.dx - 60,
+              top: _burst!.dy - 60,
+              child: IgnorePointer(child: _Heart(key: ValueKey(_bursts))),
+            ),
+        ],
       ),
     );
   }
 
-  /// Over a photo, a shade from the edge so white text reads.
-  Widget _shade({required bool top, required Widget child}) => !_hasPhotos
-      ? child
-      : DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: top ? Alignment.topCenter : Alignment.bottomCenter,
-              end: top ? Alignment.bottomCenter : Alignment.topCenter,
-              colors: const [Colors.black54, Colors.transparent],
-            ),
-          ),
-          child: child,
-        );
-
-  Widget _header() => _shade(
-        top: true,
-        child: Padding(
-          // the delete button's own padding makes the right edge match
-          padding:
-              const EdgeInsets.fromLTRB(kSpaceMd, kSpaceMd, kSpaceXs, kSpaceLg),
-          child: Row(
-            children: [
-              Avator(
+  /// Bottom left, as Reels: the poster in a ring, how long ago, the
+  /// caption (two lines; a tap opens the rest), and on ours who saw it.
+  Widget _info() {
+    final caption = _hasPhotos ? _post.text : null;
+    final n = _post.audience?.length ?? 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            _Ring(
+              child: Avator(
                 text: _poster,
                 seed: personSeed(context, _post.author),
                 avatarUrl:
                     widget.mine ? null : widget.people[_post.author]?.avatarUrl,
-                width: kAvatarMd,
-                height: kAvatarMd,
+                width: 38,
+                height: 38,
               ),
-              const SizedBox(width: kSpaceMd),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(_poster,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w600)),
-                    Text(ChannelTile.formatTime(context, _post.createdAt),
-                        style: const TextStyle(color: Colors.white70)),
-                  ],
-                ),
-              ),
-              if (widget.mine)
-                IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  color: Colors.white,
-                  tooltip: 'Delete post',
-                  onPressed: _confirmDelete,
-                ),
-            ],
-          ),
+            ),
+            const SizedBox(width: kSpaceSm + kSpaceXs),
+            Flexible(
+              child: Text(_poster,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w700)),
+            ),
+            Text('  ·  ${postAge(_post.createdAt)}',
+                style: const TextStyle(fontSize: 14, color: Colors.white70)),
+          ],
         ),
-      );
+        if (caption != null) ...[
+          const SizedBox(height: kSpaceSm),
+          _caption(caption),
+        ],
+        if (widget.mine) ...[
+          const SizedBox(height: kSpaceXs),
+          Text(n == 1 ? 'Shared with 1 person' : 'Shared with $n people',
+              style: const TextStyle(fontSize: 13, color: Colors.white70)),
+        ],
+      ],
+    );
+  }
 
-  /// As the composer drew it: the same size steps, font and line breaks
-  /// (its field's padding is in the margin). Too long for the screen, the
-  /// letters get smaller (and past 14, the whole block) rather than scroll,
-  /// so a swipe always goes to the next post.
-  Widget _words() {
+  /// As the composer drew it, on a gradient of its colour with a soft
+  /// glow, its edges darker: the same size steps, font and line breaks.
+  /// Too long for the screen, the letters get smaller (and past 14, the
+  /// whole block) rather than scroll, so a swipe always goes on.
+  Widget _words(double top) {
+    // A post from before colours travelled shows in the composer's first.
+    final base = Color(_post.color ?? kPostColors.first.$2.toARGB32());
+    final hsl = HSLColor.fromColor(base);
+    Color shade(double by) =>
+        hsl.withLightness((hsl.lightness + by).clamp(0.0, 1.0)).toColor();
     final font = _post.font;
     final family = kPostFonts.any((f) => f.$2 == font) ? font : null;
     final text = _post.text ?? '';
     const side = kSpaceLg + kSpaceMd;
-    // clear of the name above and the reactions below
-    const clear = kSpaceXxl + kSpaceLg;
-    return LayoutBuilder(builder: (context, box) {
-      final width = box.maxWidth - 2 * side;
-      TextStyle style(double size) =>
-          TextStyle(fontSize: size, fontFamily: family, height: 1.25);
-      var size = postTextSize(text.length);
-      while (size > 14) {
-        final painter = TextPainter(
-          text: TextSpan(
-              text: text,
-              style: DefaultTextStyle.of(context).style.merge(style(size))),
-          textAlign: TextAlign.center,
-          textDirection: Directionality.of(context),
-          textScaler: MediaQuery.textScalerOf(context),
-        )..layout(maxWidth: width);
-        final fits = painter.height <= box.maxHeight - 2 * clear;
-        painter.dispose();
-        if (fits) break;
-        size--;
-      }
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: clear),
-        child: Center(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: SizedBox(
-              width: width,
-              child:
-                  Text(text, textAlign: TextAlign.center, style: style(size)),
-            ),
+    // clear of the bar above and the name and rail below
+    final clearTop = top + kSpaceLg;
+    const clearBottom = 150.0;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [shade(0.12), base, shade(-0.14)],
+          stops: const [0, 0.5, 1],
+        ),
+      ),
+      child: DecoratedBox(
+        // light from the upper middle, falling off to the edges
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0, -0.35),
+            radius: 1.1,
+            colors: [
+              Colors.white.withValues(alpha: 0.14),
+              Colors.transparent,
+              Colors.black.withValues(alpha: 0.28),
+            ],
+            stops: const [0, 0.55, 1],
           ),
         ),
-      );
-    });
+        child: LayoutBuilder(builder: (context, box) {
+          final width = box.maxWidth - 2 * side;
+          final room = box.maxHeight - clearTop - clearBottom;
+          TextStyle style(double size) => TextStyle(
+              fontSize: size,
+              fontFamily: family,
+              height: 1.25,
+              fontWeight: FontWeight.w500);
+          var size = postTextSize(text.length);
+          while (size > 14) {
+            final painter = TextPainter(
+              text: TextSpan(
+                  text: text,
+                  style:
+                      DefaultTextStyle.of(context).style.merge(style(size))),
+              textAlign: TextAlign.center,
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout(maxWidth: width);
+            final fits = painter.height <= room;
+            painter.dispose();
+            if (fits) break;
+            size--;
+          }
+          return Padding(
+            padding: EdgeInsets.only(top: clearTop, bottom: clearBottom),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: SizedBox(
+                  width: width,
+                  child: Text(text,
+                      textAlign: TextAlign.center, style: style(size)),
+                ),
+              ),
+            ),
+          );
+        }),
+      ),
+    );
   }
 
-  /// The whole photo, never cropped, as WhatsApp's status shows it; a tap
-  /// opens it to zoom.
+  /// The whole photo, never cropped, on a blur of itself that fills the
+  /// screen, its edges fading into it; a tap opens it to zoom.
   Widget _photos() => PageView(
         onPageChanged: (i) => setState(() => _photo = i),
         children: [
           for (final p in _post.photos)
+            // The double tap here too: a photo's tap (open to zoom) would
+            // win it otherwise.
             GestureDetector(
               onTap: () =>
                   showAssetViewer(context, uri: p.fileId, title: _poster),
-              child: AssetImageView(
-                uri: p.fileId,
-                fit: BoxFit.contain,
-                placeholder: const Center(
-                    child: CircularProgressIndicator(color: Colors.white54)),
-                fallback: const AssetImagePlaceholder(
-                    icon: Icons.broken_image_outlined, tint: Colors.white),
+              onDoubleTapDown:
+                  widget.mine ? null : (d) => _burst = d.localPosition,
+              onDoubleTap: widget.mine ? null : () => _doubleTap(_burst!),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ImageFiltered(
+                    imageFilter: ImageFilter.blur(
+                        sigmaX: 36, sigmaY: 36, tileMode: TileMode.mirror),
+                    child: AssetImageView(
+                      uri: p.fileId,
+                      placeholder: const ColoredBox(color: Colors.black),
+                    ),
+                  ),
+                  const ColoredBox(color: Color(0x33000000)),
+                  // Centred, so it is as big as the photo shows; its
+                  // edges then melt into the blur instead of stopping in
+                  // a hard line.
+                  Center(
+                    child: _feather(
+                      Axis.vertical,
+                      _feather(
+                        Axis.horizontal,
+                        AssetImageView(
+                          uri: p.fileId,
+                          fit: BoxFit.contain,
+                          placeholder: const CircularProgressIndicator(
+                              color: Colors.white54),
+                          fallback: const AssetImagePlaceholder(
+                              icon: Icons.broken_image_outlined,
+                              tint: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],
       );
 
-  Widget _footer() {
-    final caption = _hasPhotos ? _post.text : null;
-    final n = _post.audience?.length ?? 0;
-    return _shade(
-      top: false,
-      child: Padding(
-        padding:
-            const EdgeInsets.fromLTRB(kSpaceMd, kSpaceLg, kSpaceMd, kSpaceMd),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_post.photos.length > 1) ...[
-              _dots(),
-              const SizedBox(height: kSpaceSm),
-            ],
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (caption != null) _caption(caption),
-                      if (widget.mine) ...[
-                        if (caption != null) const SizedBox(height: kSpaceXs),
-                        Text(
-                            n == 1
-                                ? 'Shared with 1 person'
-                                : 'Shared with $n people',
-                            style: const TextStyle(
-                                fontSize: 13, color: Colors.white70)),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: kSpaceSm),
-                widget.mine ? _summary() : _reactButton(),
-              ],
-            ),
+  /// [child] fading out at both ends along [axis].
+  static Widget _feather(Axis axis, Widget child) => ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (r) => LinearGradient(
+          begin: axis == Axis.vertical
+              ? Alignment.topCenter
+              : Alignment.centerLeft,
+          end: axis == Axis.vertical
+              ? Alignment.bottomCenter
+              : Alignment.centerRight,
+          colors: const [
+            Color(0x00000000),
+            Color(0xFF000000),
+            Color(0xFF000000),
+            Color(0x00000000),
           ],
-        ),
-      ),
-    );
-  }
+          stops: const [0, 0.08, 0.92, 1],
+        ).createShader(r),
+        child: child,
+      );
 
   /// Two lines; a tap opens the rest.
   Widget _caption(String text) => GestureDetector(
@@ -576,65 +679,253 @@ class _PostPageState extends State<PostPage> {
             child: Text(text,
                 maxLines: _captionOpen ? null : 2,
                 overflow: _captionOpen ? null : TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 15)),
+                style: const TextStyle(fontSize: 15, height: 1.3)),
           ),
         ),
       );
 
-  Widget _dots() => Row(
-        mainAxisAlignment: MainAxisAlignment.center,
+  /// Instagram's story bars: one per photo, lit up to the one shown.
+  Widget _progress() => Row(
         children: [
           for (var i = 0; i < _post.photos.length; i++)
-            Container(
-              width: 6,
-              height: 6,
-              margin: const EdgeInsets.symmetric(horizontal: 3),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: i == _photo ? Colors.white : Colors.white38,
+            Expanded(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                height: 2.5,
+                margin: const EdgeInsets.symmetric(horizontal: 2),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(2),
+                  color: i <= _photo ? Colors.white : Colors.white38,
+                ),
               ),
             ),
         ],
       );
 
-  /// Ours: every reaction as one pill, "❤️😂 12"; nothing before the first.
-  Widget _summary() {
-    final (:emojis, :total) = _post.reactionSummary;
-    if (total == 0) return const SizedBox.shrink();
-    return Tooltip(
-      message: 'Who reacted',
-      child: Material(
-        color: Colors.black26,
-        shape: const StadiumBorder(),
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          onTap: _showReactions,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-                horizontal: kSpaceSm + kSpaceXs, vertical: kSpaceSm),
-            child: Text('${emojis.take(3).join()} $total',
-                style: const TextStyle(fontSize: 16, color: Colors.white)),
+  /// The right rail. Someone else's post: a heart (a tap gives or takes
+  /// back ❤️) and the six faces. Ours: every reaction added up, "❤️😂 12"
+  /// stacked (a tap lists who gave which), and delete.
+  Widget _rail() {
+    final current = _post.myReaction;
+    if (widget.mine) {
+      final (:emojis, :total) = _post.reactionSummary;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (total > 0) ...[
+            _RailButton(
+              tooltip: 'Who reacted',
+              label: '$total',
+              onTap: _showReactions,
+              // overlapping a little, as Instagram's stacked faces
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final e in emojis.take(3))
+                    Align(
+                      widthFactor: 0.7,
+                      child: Text(e, style: const TextStyle(fontSize: 22)),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: kSpaceMd),
+          ],
+          _RailButton(
+            tooltip: 'Delete post',
+            label: 'Delete',
+            onTap: _confirmDelete,
+            child: const Icon(Icons.delete_outline, size: 30),
+          ),
+        ],
+      );
+    }
+    final hearted = current == '❤️';
+    final other = current != null && !hearted;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _RailButton(
+          tooltip: hearted ? 'Remove like' : 'Like',
+          label: 'Like',
+          pop: hearted ? _pops : 0,
+          onTap: () => _give(hearted ? null : '❤️'),
+          child: Icon(hearted ? Icons.favorite : Icons.favorite_border,
+              size: 32, color: hearted ? const Color(0xFFFF3B5C) : null),
+        ),
+        const SizedBox(height: kSpaceMd),
+        _RailButton(
+          tooltip: other ? 'Your reaction' : 'React',
+          label: other ? 'Yours' : 'React',
+          pop: other ? _pops : 0,
+          onTap: _pickReaction,
+          child: other
+              ? Text(current, style: const TextStyle(fontSize: 28))
+              : const Icon(Icons.add_reaction_outlined, size: 30),
+        ),
+      ],
+    );
+  }
+}
+
+/// White text keeps a soft shadow, so it reads on any photo or colour.
+const List<Shadow> _soft = [
+  Shadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 1)),
+];
+
+/// How long ago, as Instagram says it: "now", "5m", "3h", "2d".
+String postAge(int createdAtMs, {DateTime? now}) {
+  final ago = (now ?? DateTime.now())
+      .difference(DateTime.fromMillisecondsSinceEpoch(createdAtMs));
+  if (ago.inMinutes < 1) return 'now';
+  if (ago.inHours < 1) return '${ago.inMinutes}m';
+  if (ago.inDays < 1) return '${ago.inHours}h';
+  return '${ago.inDays}d';
+}
+
+/// Fades from the top and the bottom edge.
+class _Scrims extends StatelessWidget {
+  const _Scrims();
+
+  @override
+  Widget build(BuildContext context) => const Column(
+        children: [
+          SizedBox(
+            height: 160,
+            width: double.infinity,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x59000000), Color(0x00000000)],
+                ),
+              ),
+            ),
+          ),
+          Spacer(),
+          SizedBox(
+            height: 280,
+            width: double.infinity,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Color(0x99000000), Color(0x00000000)],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+}
+
+/// Instagram's story ring round the poster.
+class _Ring extends StatelessWidget {
+  final Widget child;
+  const _Ring({required this.child});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(2.5),
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: SweepGradient(colors: [
+            Color(0xFFFEDA75),
+            Color(0xFFFA7E1E),
+            Color(0xFFD62976),
+            Color(0xFF962FBF),
+            Color(0xFF4F5BD5),
+            Color(0xFFFEDA75),
+          ]),
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(2),
+          decoration:
+              const BoxDecoration(shape: BoxShape.circle, color: Colors.black),
+          child: child,
+        ),
+      );
+}
+
+/// A rail button: its glyph with a label under it. [pop] changing makes
+/// it bounce once.
+class _RailButton extends StatelessWidget {
+  final String tooltip;
+  final String label;
+  final VoidCallback onTap;
+  final Widget child;
+  final int pop;
+
+  const _RailButton({
+    required this.tooltip,
+    required this.label,
+    required this.onTap,
+    required this.child,
+    this.pop = 0,
+  });
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: tooltip,
+        child: InkResponse(
+          onTap: onTap,
+          radius: 32,
+          child: SizedBox(
+            width: 64,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TweenAnimationBuilder<double>(
+                  key: ValueKey(pop),
+                  tween: Tween(begin: pop == 0 ? 1 : 1.4, end: 1),
+                  duration: const Duration(milliseconds: 350),
+                  curve: Curves.elasticOut,
+                  builder: (_, scale, glyph) =>
+                      Transform.scale(scale: scale, child: glyph),
+                  child: IconTheme.merge(
+                    data: const IconThemeData(
+                        color: Colors.white, shadows: _soft),
+                    child: child,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(label,
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w600)),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
+}
 
-  /// Someone else's: our reaction, or the button to give one.
-  Widget _reactButton() {
-    final current = _post.myReaction;
-    return Material(
-      color: Colors.black26,
-      shape: const CircleBorder(),
-      child: IconButton(
-        iconSize: 28,
-        tooltip: current == null ? 'React' : 'Your reaction',
-        color: Colors.white,
-        icon: current == null
-            ? const Icon(Icons.add_reaction_outlined)
-            : Text(current, style: const TextStyle(fontSize: 26)),
-        onPressed: _pickReaction,
-      ),
-    );
-  }
+/// The heart a double tap leaves: it swells, holds and fades.
+class _Heart extends StatelessWidget {
+  const _Heart({super.key});
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 900),
+        builder: (_, t, __) {
+          final scale = t < 0.25
+              ? Curves.easeOutBack.transform(t / 0.25) * 1.15
+              : t < 0.4
+                  ? 1.15 - 0.15 * ((t - 0.25) / 0.15)
+                  : 1.0;
+          final opacity = t < 0.7 ? 1.0 : 1 - (t - 0.7) / 0.3;
+          return Opacity(
+            opacity: opacity.clamp(0.0, 1.0),
+            child: Transform.scale(
+              scale: scale,
+              child: const Icon(Icons.favorite,
+                  size: 120,
+                  color: Color(0xFFFF3B5C),
+                  shadows: [Shadow(color: Color(0x66000000), blurRadius: 24)]),
+            ),
+          );
+        },
+      );
 }
