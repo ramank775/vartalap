@@ -5,7 +5,7 @@ library vartalap.screens.group_create;
 
 import 'package:flutter/material.dart';
 import 'package:vartalap/screens/chat/chat.dart';
-import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap/widgets/photo_editor.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
@@ -257,7 +257,7 @@ class _GroupNameScreenState extends State<_GroupNameScreen> {
   }
 
   Future<void> _pickPhoto() async {
-    final path = await pickPhoto(widget.chatService.assets);
+    final path = await pickAvatar(context, widget.chatService.assets);
     if (path != null && mounted) setState(() => _photo = path);
   }
 

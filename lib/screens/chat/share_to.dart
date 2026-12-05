@@ -207,7 +207,10 @@ Future<void> _send(
   for (final (i, source) in share.paths.indexed) {
     try {
       final file = await prepareAttachment(chat.assets, source,
-          media: isSharedMedia(source), hd: choice?.hd ?? false);
+          media: isSharedMedia(source),
+          hd: choice?.hd ?? false,
+          edit: choice?.edits[source],
+          trim: choice?.trims[source]);
       final caption = i == 0 ? choice?.caption ?? '' : '';
       for (final t in targets) {
         await chat.sendAttachment(

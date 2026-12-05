@@ -6,7 +6,7 @@ library vartalap.screens.profile;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap/widgets/photo_editor.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
@@ -54,7 +54,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _pickPhoto() async {
     final chat = widget.chatService;
     if (chat == null) return;
-    final path = await pickPhoto(chat.assets);
+    final path = await pickAvatar(context, chat.assets);
     if (path == null || !mounted) return;
     setState(() {
       _settingPhoto = true;

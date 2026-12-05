@@ -24,7 +24,7 @@ import 'package:vartalap/screens/chat_info/media.dart';
 import 'package:vartalap/screens/group_create/group_create.dart';
 import 'package:vartalap/screens/labels/labels.dart';
 import 'package:vartalap/screens/invites/invites.dart';
-import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap/widgets/photo_editor.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
@@ -98,7 +98,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
   /// the new image shows straight away and the upload + `PATCH
   /// /v3.0/channels/{id}` ride the outbound queue.
   Future<void> _pickGroupPhoto() async {
-    final path = await pickPhoto(widget.chatService.assets);
+    final path = await pickAvatar(context, widget.chatService.assets);
     if (path == null || !mounted) return;
     setState(() => _settingPhoto = true);
     try {

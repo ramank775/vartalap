@@ -20,7 +20,6 @@ import 'dart:isolate';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
@@ -190,25 +189,6 @@ class AssetCache {
   }
 }
 
-/// Pick one photo and copy it somewhere durable. Returns the new local
-/// path, or null if the user backed out (or there is no picker — a
-/// widget test, a platform without one).
-Future<String?> pickPhoto(AssetCache cache) async {
-  try {
-    // Avatars render at most a screen wide; every contact downloads one.
-    final picked = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 640,
-      maxHeight: 640,
-      imageQuality: 85,
-    );
-    if (picked == null) return null;
-    return await cache.importPicked(picked.path);
-  } catch (_) {
-    return null;
-  }
-}
-
 const _media = MethodChannel('vartalap/media');
 
 /// A picked photo made ready to send (decision 130, SYNC_PROTOCOL §25.4):
@@ -216,9 +196,11 @@ const _media = MethodChannel('vartalap/media');
 /// 4096 at 92; turned upright and with its EXIF (location too) left out.
 /// Kept in [cache]'s durable folder. Null when the phone cannot make one
 /// (it will not decode, no platform side): send the picked file.
+/// [edit]: the user's crop and turns. [maxSide] overrides the size (an
+/// avatar's).
 Future<({String path, int width, int height})?> preparePhoto(
     AssetCache cache, String picked,
-    {bool hd = false}) async {
+    {bool hd = false, PhotoEdit? edit, int? maxSide}) async {
   final name = picked.split('/').last;
   final dot = name.lastIndexOf('.');
   final base = dot > 0 ? name.substring(0, dot) : name;
@@ -227,8 +209,17 @@ Future<({String path, int width, int height})?> preparePhoto(
     final size = await _media.invokeListMethod<int>('photo', {
       'path': picked,
       'out': out,
-      'maxSide': hd ? 4096 : 2048,
+      'maxSide': maxSide ?? (hd ? 4096 : 2048),
       'quality': hd ? 92 : 85,
+      if (edit != null) ...{
+        'turns': edit.turns,
+        'crop': [
+          edit.crop.left,
+          edit.crop.top,
+          edit.crop.right,
+          edit.crop.bottom,
+        ],
+      },
     });
     if (size != null && size.length == 2) {
       return (path: out, width: size[0], height: size[1]);
@@ -236,6 +227,31 @@ Future<({String path, int width, int height})?> preparePhoto(
   } on Exception {
     // Sent as picked.
   }
+  return null;
+}
+
+/// A photo's edit before sending: [turns] quarter turns clockwise, then
+/// [crop], the kept part as fractions (0-1) of the turned photo.
+typedef PhotoEdit = ({int turns, Rect crop});
+
+/// [video] from [startMs] to [endMs] (a part that fits the upload limit)
+/// as a new MP4 in [cache]'s durable folder, or null when the phone
+/// cannot cut it. It starts at the key frame before [startMs].
+Future<String?> trimVideo(
+    AssetCache cache, String video, int startMs, int endMs) async {
+  final name = video.split('/').last;
+  final dot = name.lastIndexOf('.');
+  final out = await cache
+      .durablePath('${dot > 0 ? name.substring(0, dot) : name}-cut.mp4');
+  try {
+    final size = await _media.invokeMethod<int>('trimVideo',
+        {'path': video, 'out': out, 'startMs': startMs, 'endMs': endMs});
+    if (size != null && size > 0) return out;
+  } on Exception {
+    // left as picked
+  }
+  final file = File(out);
+  if (await file.exists()) await file.delete();
   return null;
 }
 

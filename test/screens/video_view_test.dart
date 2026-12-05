@@ -163,7 +163,8 @@ void main() {
     await tester.pumpAndSettle();
     // The player's dispose awaits a root-zone future: let real time run.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    expect(popped, [(caption: '', hd: false)]);
+    expect(popped.single?.caption, '');
+    expect(popped.single?.hd, false);
     expect(videos.calls.last, 'dispose', reason: 'the player let go');
   });
 }
