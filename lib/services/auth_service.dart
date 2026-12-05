@@ -34,7 +34,12 @@ const String _keyStatusText = 'v3.statusText';
 const String _keyUsernameKey = 'v3.usernameKey';
 const String _keyDiscoverability = 'v3.discoverability';
 const String _keyChosenPhones = 'v3.chosenPhones';
+
+/// Decision 296: "done" once this sign-in's device attested; else when it
+/// last tried (ms since epoch).
+const String _keyAttested = 'v3.attested';
 const _sessionKeys = [
+  _keyAttested,
   _keyDiscoverability,
   _keyChosenPhones,
   _keyAccesskey,
@@ -423,6 +428,33 @@ class AuthService {
     }
   }
 
+  /// Decision 296: a phone signed in before attestation (builds up to 90),
+  /// or whose sign-in was not attested, attests now, in the background:
+  /// never a sign-out, never a wait. Once per sign-in; after a failure
+  /// (an older server, no hardware attestation, offline) it tries again a
+  /// day later.
+  Future<void> attestDevice({DateTime? now}) async {
+    if (_client.currentAccesskey == null) return;
+    final state = await _storage.read(key: _keyAttested);
+    if (state == 'done') return;
+    final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final last = int.tryParse(state ?? '');
+    if (last != null && at - last < const Duration(days: 1).inMilliseconds) {
+      return;
+    }
+    var done = false;
+    final attestation = await _attestation();
+    if (attestation != null) {
+      try {
+        await _client.attestDevice(attestation);
+        done = true;
+      } catch (_) {
+        // tried; again tomorrow
+      }
+    }
+    await _storage.write(key: _keyAttested, value: done ? 'done' : '$at');
+  }
+
   /// Resend on the OTP screen: the same session (§3.3), so the wrong-code
   /// count carries forward instead of resetting with a new session. One
   /// that is gone, expired or locked starts over with [sendOtp].
@@ -472,6 +504,8 @@ class AuthService {
     lastDefaultChannelId = result.defaultChannelId;
     await _storage.delete(key: _keyOtpSessionId);
     await _storage.delete(key: _keyOtpPhone);
+    // a new session: the server attests it afresh (decision 296)
+    await _storage.delete(key: _keyAttested);
     try {
       await onLogin?.call(result.userId);
       await _storage.write(key: _keyUserId, value: result.userId);

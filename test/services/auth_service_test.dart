@@ -218,6 +218,41 @@ void main() {
       await unattested.dispose();
     });
 
+    test(
+        'a phone signed in before attestation attests in the background, '
+        'once per sign-in; a failure tries again a day later (decision 296)',
+        () async {
+      final storage = _InMemoryStorage(initial: {
+        'v3.accesskey': 'sk_live',
+        'v3.user_id': 'c9d8e7f65',
+      });
+      final client = _FakeAuthClient()
+        ..challenge = 'AAECAw'
+        ..attestDeviceThrows = true;
+      final auth = AuthService(
+        client: client,
+        storage: storage,
+        attest: (_) async => [Uint8List.fromList([1])],
+      );
+      await auth.init();
+      final day0 = DateTime(2026, 12, 5, 9);
+      await auth.attestDevice(now: day0);
+      expect(client.devicesAttested, 1, reason: 'an older server says no');
+      await auth.attestDevice(now: day0.add(const Duration(hours: 2)));
+      expect(client.devicesAttested, 1, reason: 'not again the same day');
+
+      client.attestDeviceThrows = false;
+      await auth.attestDevice(
+          now: day0.add(const Duration(days: 1, minutes: 1)));
+      expect(client.devicesAttested, 2);
+      await auth.attestDevice(now: day0.add(const Duration(days: 9)));
+      expect(client.devicesAttested, 2, reason: 'done for this sign-in');
+      expect(auth.currentUserId, 'c9d8e7f65', reason: 'never signed out');
+      expect(client.calls.where((c) => c == 'send'), isEmpty,
+          reason: 'no new code asked for');
+      await auth.dispose();
+    });
+
     test('discoverability: chosen numbers go hashed, stay on this phone, '
         'and go at logout (decision 223)', () async {
       final storage = _InMemoryStorage(initial: {
@@ -443,6 +478,18 @@ class _FakeAuthClient extends AuthClient {
 
   /// The attestation of each sendOtp, in order.
   final List<Map<String, Object?>?> attestations = [];
+
+  /// attestDevice calls; [attestDeviceThrows] answers like an older server.
+  int devicesAttested = 0;
+  bool attestDeviceThrows = false;
+
+  @override
+  Future<void> attestDevice(Map<String, Object?> attestation) async {
+    devicesAttested++;
+    if (attestDeviceThrows) {
+      throw AuthClientException('attestDevice', 404, 'NOT_FOUND', null);
+    }
+  }
 
   @override
   Future<String> otpChallenge() async =>

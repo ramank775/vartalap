@@ -768,6 +768,11 @@ Future<AppServices> initializeApp({
         unawaited(syncDeviceContacts(services.chatService)
             .catchError((Object _) {}));
       }
+      // Decision 296: a phone signed in before attestation attests now,
+      // without signing in again.
+      if (!background && authService.username != null) {
+        unawaited(authService.attestDevice().catchError((Object _) {}));
+      }
     }
   } finally {
     accountOpened.complete();
@@ -925,6 +930,9 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         unawaited(widget.services.pushService.refresh());
         unawaited(widget.services.publishKeys());
         unawaited(syncDeviceContacts(widget.services.chatService)
+            .catchError((Object _) {}));
+        unawaited(widget.services.authService
+            .attestDevice()
             .catchError((Object _) {}));
       }
     });

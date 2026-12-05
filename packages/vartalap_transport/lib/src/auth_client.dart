@@ -115,6 +115,18 @@ class AuthClient implements AuthTokenProvider {
 
   // ---- AUTH_CONTRACT endpoints -----------------------------------------
 
+  /// `POST /v3.0/users/me/attestation` (decision 296): this signed-in
+  /// device's key attestation over an [otpChallenge] nonce, for a phone
+  /// that signed in before attestation. 422 when it does not verify.
+  Future<void> attestDevice(Map<String, Object?> attestation) async {
+    final resp = await _client.post(
+      baseUrl.resolve('/v3.0/users/me/attestation'),
+      headers: _authHeaders(),
+      body: jsonEncode(attestation),
+    );
+    _assertOk(resp, 'attestDevice');
+  }
+
   /// `POST /v3.0/auth/otp/challenge` (decision 278): a single-use nonce,
   /// base64url, for the Key Attestation that goes with [sendOtp].
   Future<String> otpChallenge() async {

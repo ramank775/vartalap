@@ -15,6 +15,9 @@ discovery, and account lifecycle.
 revision).
 
 **Changelog:**
+- **Decision 296 (2026-12-05):** a signed-in device attests without
+  signing in again: `POST /v3.0/users/me/attestation` (§3.5), recorded
+  on its session. For phones that signed in before attestation.
 - **Decision 279 (2026-11-30):** tighter per-person OTP budgets, a
   per-install budget, IPv6 counted per /64, and 429 messages the app
   shows as is (§10.1). No cap on everyone together.
@@ -596,6 +599,24 @@ passes the decoded bytes to `KeyGenParameterSpec.Builder.setAttestationChallenge
 and sends the string back unchanged. It is good for one `/send` within
 `expiresInSec`. Per IP: 3 x `--otp-rate-ip-hour` an hour, then
 `429 OTP_RATE_LIMITED`.
+
+### 3.5 `POST /v3.0/users/me/attestation`
+
+Decision 296. A signed-in device (Bearer accesskey) sends the same
+`{challenge, chain}` as §3.1's `attestation`, over a fresh §3.4
+challenge, and the server checks it the same way. It is for phones that
+signed in before attestation (builds up to 90) or whose sign-in was not
+attested: nobody is signed out or asked for a code.
+
+- `204` — verified; recorded on the device's session
+  (`attestation: {securityLevel, bootState, at}`). A new sign-in on the
+  device (§3.2) replaces the session and drops it.
+- `422 ATTESTATION_INVALID` — the chain did not verify, or the challenge
+  was unknown or used.
+- Per user: 10 an hour, then `429`.
+
+The app calls it once per sign-in, in the background at start; after a
+failure it tries again a day later.
 
 ---
 
