@@ -1,6 +1,5 @@
 name: "ci"
 
-# Decision 213: nothing runs on pushes to the working branch (v3.0).
 # A pull request or a push to master is checked; a v* tag is checked and
 # released in one job (decisions 211, 216).
 on:
@@ -11,7 +10,6 @@ on:
       - "v*"
   pull_request:
     branches:
-      - "v3.0"
       - "master"
 
 # A newer push to the same branch or pull request makes an older run moot.
