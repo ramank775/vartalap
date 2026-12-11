@@ -33,6 +33,7 @@ import 'package:vartalap/screens/chats/chats.dart';
 import 'package:vartalap/screens/contact_info/contact_info.dart';
 import 'package:vartalap/screens/home/home.dart';
 import 'package:vartalap/screens/invites/invites.dart';
+import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/utils/username_link.dart';
 import 'package:vartalap/screens/login/choose_username.dart';
 import 'package:vartalap/screens/login/discoverability.dart';
@@ -495,6 +496,20 @@ class AppServices {
       applied: crypto!.applied,
       undecryptable: crypto!.requestResend,
       liveLocation: LiveLocation.instance?.apply,
+      // Media visibility (Settings › Chats, or the chat's own): photos
+      // and videos people send go to the gallery as they come (WhatsApp's).
+      peerMessage: (channelId, chat) {
+        final cache = AssetCache.instance;
+        if (cache != null) unawaited(showInGallery(cache, channelId, chat));
+      },
+      // §28: lost messages of our own come back from the other phone.
+      askOwnMessages: (channelId, peer, since, upTo) => unawaited(chatService
+          .askOwnMessages(channelId, peer, since, upTo)
+          .catchError((Object _) {})),
+      resendOwnMessages: (requester, channelId, since, upTo) => unawaited(
+          chatService
+              .resendOwnMessages(requester, channelId, since, upTo)
+              .catchError((Object _) {})),
       dmReadReceipts: () => chatService.readReceipts.value,
       // Decision 285: someone in the address book just joined. A push
       // wake only forgets the misses; the app's next start looks up.

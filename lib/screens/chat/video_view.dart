@@ -1,9 +1,9 @@
 /// Videos in the app, as WhatsApp: [VideoView] plays a local file in
 /// place, over its first frame until Play; [VideoPlayerScreen] is the
-/// full-screen player a video bubble opens, with "Open with…" for another
-/// app. video_player is the Flutter team's (ExoPlayer on Android, no Play
-/// services). A received video plays from the opened copy
-/// [AssetCache.file] keeps on disk, never from the encrypted download.
+/// full-screen player a video bubble opens, with Save to phone and "Open
+/// with…" for another app. video_player is the Flutter team's (ExoPlayer
+/// on Android, no Play services). A received video plays from the opened
+/// copy [AssetCache.file] keeps on disk, never from the encrypted download.
 library;
 
 import 'dart:io';
@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:vartalap/screens/chat/voice_note.dart' show mmss;
 import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap/widgets/asset_image.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:video_player/video_player.dart';
 
@@ -68,6 +69,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
         foregroundColor: Colors.white,
         title: widget.video.filename.isEmpty ? null : Text(_name),
         actions: [
+          SaveMediaButton(
+            uri: widget.video.url,
+            name: _name,
+            mime: widget.video.mimeType,
+            cache: _cache,
+          ),
           PopupMenuButton<void>(
             tooltip: 'More options',
             itemBuilder: (_) => [

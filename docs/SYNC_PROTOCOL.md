@@ -2516,3 +2516,36 @@ builds ignore the field and show the text.
   (store v14, `messages.link_preview`) and shown above the text only
   while `url` is the first URL in the body, so an edit that removes the
   link removes the card, and a tap opens what the text says.
+
+## 28. Getting back your own lost messages (decision 305)
+
+A phone can lose its newest writes (a power cut before they reached the
+disk), its own sent messages among them. Those exist only on the other
+phones now: the server never returns a sender's own ops. Two
+ChatPayload types, inside the end-to-end encrypted payload like any
+other, bring them back; the server sees ordinary 1:1 ops and changes
+nothing. Older builds ignore both.
+
+- **Noticing:** a delivery or read receipt from a peer covers
+  `marker_server_timestamp_ms`, but this phone holds no message stamped
+  then, though it holds older ones of its own in that chat. It asks that
+  peer, over their 1:1 (with `group_id` for a group), with
+  TYPE_MESSAGE_RESEND_REQUEST: its own messages stamped after
+  `since_server_timestamp_ms` (field 61; the newest of its own it still
+  holds, or the newest it deleted here, whichever is later) up to and
+  including the marker. Once per range. No messages of its own in the
+  chat (a new phone, a cleared chat): it asks nothing.
+- **Deleted stays deleted:** Delete for me records the newest server
+  time of the asker's own messages it removed (store v15,
+  `channels.local_cut_ms`); a request never reaches back past it.
+- **Answering:** the peer sends one TYPE_MESSAGE_RESENT per message it
+  holds that the asker wrote in that range (at most 50, oldest first):
+  `message_id`, the content fields of a CREATE (`body`, `content_type`,
+  `attachments`, `reply_to_message_id`, `forward_source`, `secure_*`,
+  `link_preview`) and `marker_server_timestamp_ms` its server time. Not
+  a deleted, timed or undecrypted message, nor a group event.
+- **Taking it back:** the asker keeps a copy only if it asked that peer
+  for that chat and range (in memory, so not after a restart) and
+  `message_id` carries its own user id. It is stored as the asker's own
+  message at its original server time, delivered (the peer held it);
+  an attachment downloads as usual, its key travelling in the copy.

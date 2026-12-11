@@ -293,7 +293,7 @@ class _MediaTile extends StatelessWidget {
     return GestureDetector(
       onTap: a == null
           ? null
-          : () => showAssetViewer(context, uri: a.url, cache: cache),
+          : () => showAssetViewer(context, uri: a.url, cache: cache, save: a),
       child: a == null
           ? placeholder
           : AssetImageView(

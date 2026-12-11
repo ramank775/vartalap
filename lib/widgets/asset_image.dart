@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 
 /// An image identified by an `Attachment.url` / `avatarUrl` — a local
 /// path, an http url, or a media-ms fileId (see [AssetCache]).
@@ -95,21 +96,59 @@ class AssetImagePlaceholder extends StatelessWidget {
   }
 }
 
-/// Full-screen viewer — pinch to zoom, tap or back to dismiss. Share
-/// and Save are out of scope for 3.0. [onEdit] adds WhatsApp's pencil
-/// (a photo of your own): it closes the viewer and runs.
+/// A viewer's Save: [uri], a photo or video, into the phone's gallery.
+class SaveMediaButton extends StatelessWidget {
+  final String uri;
+  final String name;
+  final String mime;
+
+  /// Injected by tests; defaults to the app-wide cache.
+  final AssetCache? cache;
+
+  const SaveMediaButton({
+    super.key,
+    required this.uri,
+    required this.name,
+    required this.mime,
+    this.cache,
+  });
+
+  Future<void> _save(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final c = cache ?? AssetCache.instance;
+    if (c == null) return;
+    final saved = await saveToGallery(c, uri: uri, name: name, mime: mime);
+    if (saved == null) return;
+    messenger.showSnackBar(SnackBar(
+        content: Text(saved
+            ? 'Saved to your gallery'
+            : "Couldn't save the ${mime.startsWith('video/') ? 'video' : 'photo'}.")));
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        icon: const Icon(Icons.download_outlined),
+        tooltip: 'Save to phone',
+        onPressed: () => _save(context),
+      );
+}
+
+/// Full-screen viewer — pinch to zoom, tap or back to dismiss. [save], a
+/// photo sent in a chat, adds Save to phone. [onEdit] adds WhatsApp's
+/// pencil (a photo of your own): it closes the viewer and runs.
 void showAssetViewer(
   BuildContext context, {
   required String uri,
   String? title,
   AssetCache? cache,
+  pb.Attachment? save,
   VoidCallback? onEdit,
 }) {
   Navigator.of(context).push(
     MaterialPageRoute<void>(
       fullscreenDialog: true,
-      builder: (_) =>
-          _AssetViewer(uri: uri, title: title, cache: cache, onEdit: onEdit),
+      builder: (_) => _AssetViewer(
+          uri: uri, title: title, cache: cache, save: save, onEdit: onEdit),
     ),
   );
 }
@@ -118,12 +157,14 @@ class _AssetViewer extends StatelessWidget {
   final String uri;
   final String? title;
   final AssetCache? cache;
+  final pb.Attachment? save;
   final VoidCallback? onEdit;
 
   const _AssetViewer({
     required this.uri,
     this.title,
     this.cache,
+    this.save,
     this.onEdit,
   });
 
@@ -136,6 +177,13 @@ class _AssetViewer extends StatelessWidget {
         foregroundColor: Colors.white,
         title: title == null ? null : Text(title!),
         actions: [
+          if (save case final photo?)
+            SaveMediaButton(
+              uri: photo.url,
+              name: photo.filename,
+              mime: photo.mimeType,
+              cache: cache,
+            ),
           if (onEdit != null)
             IconButton(
               icon: const Icon(Icons.edit),

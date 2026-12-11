@@ -45,6 +45,7 @@ class ChatPayload extends $pb.GeneratedMessage {
     ForwardSource? forwardSource,
     $core.bool? isTyping,
     $fixnum.Int64? markerServerTimestampMs,
+    $fixnum.Int64? sinceServerTimestampMs,
     $core.int? timerSec,
     $core.List<$core.int>? secureBox,
     $core.List<$core.int>? secureKey,
@@ -70,6 +71,8 @@ class ChatPayload extends $pb.GeneratedMessage {
     if (isTyping != null) result.isTyping = isTyping;
     if (markerServerTimestampMs != null)
       result.markerServerTimestampMs = markerServerTimestampMs;
+    if (sinceServerTimestampMs != null)
+      result.sinceServerTimestampMs = sinceServerTimestampMs;
     if (timerSec != null) result.timerSec = timerSec;
     if (secureBox != null) result.secureBox = secureBox;
     if (secureKey != null) result.secureKey = secureKey;
@@ -117,6 +120,9 @@ class ChatPayload extends $pb.GeneratedMessage {
         subBuilder: ForwardSource.create)
     ..aOB(50, _omitFieldNames ? '' : 'isTyping')
     ..a<$fixnum.Int64>(60, _omitFieldNames ? '' : 'markerServerTimestampMs',
+        $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..a<$fixnum.Int64>(61, _omitFieldNames ? '' : 'sinceServerTimestampMs',
         $pb.PbFieldType.OU6,
         defaultOrMaker: $fixnum.Int64.ZERO)
     ..aI(70, _omitFieldNames ? '' : 'timerSec', fieldType: $pb.PbFieldType.OU3)
@@ -294,6 +300,18 @@ class ChatPayload extends $pb.GeneratedMessage {
   @$pb.TagNumber(60)
   void clearMarkerServerTimestampMs() => $_clearField(60);
 
+  /// For TYPE_MESSAGE_RESEND_REQUEST: the asked-for range starts after
+  /// this server time (exclusive); marker_server_timestamp_ms ends it
+  /// (inclusive). SYNC_PROTOCOL §28.
+  @$pb.TagNumber(61)
+  $fixnum.Int64 get sinceServerTimestampMs => $_getI64(12);
+  @$pb.TagNumber(61)
+  set sinceServerTimestampMs($fixnum.Int64 value) => $_setInt64(12, value);
+  @$pb.TagNumber(61)
+  $core.bool hasSinceServerTimestampMs() => $_has(12);
+  @$pb.TagNumber(61)
+  void clearSinceServerTimestampMs() => $_clearField(61);
+
   /// Decision 222 (fields 70-79 are the chat track's).
   ///
   /// For TYPE_MESSAGE_CREATE: a timed message. Both phones delete it this
@@ -302,11 +320,11 @@ class ChatPayload extends $pb.GeneratedMessage {
   /// carries the same value, so the server drops a copy still undelivered
   /// then. 0: not timed. SYNC_PROTOCOL §20.3.
   @$pb.TagNumber(70)
-  $core.int get timerSec => $_getIZ(12);
+  $core.int get timerSec => $_getIZ(13);
   @$pb.TagNumber(70)
-  set timerSec($core.int value) => $_setUnsignedInt32(12, value);
+  set timerSec($core.int value) => $_setUnsignedInt32(13, value);
   @$pb.TagNumber(70)
-  $core.bool hasTimerSec() => $_has(12);
+  $core.bool hasTimerSec() => $_has(13);
   @$pb.TagNumber(70)
   void clearTimerSec() => $_clearField(70);
 
@@ -318,11 +336,11 @@ class ChatPayload extends $pb.GeneratedMessage {
   /// salt, a 12-byte nonce, then the ChaCha20-Poly1305 ciphertext and tag.
   /// SYNC_PROTOCOL §20.4.
   @$pb.TagNumber(71)
-  $core.List<$core.int> get secureBox => $_getN(13);
+  $core.List<$core.int> get secureBox => $_getN(14);
   @$pb.TagNumber(71)
-  set secureBox($core.List<$core.int> value) => $_setBytes(13, value);
+  set secureBox($core.List<$core.int> value) => $_setBytes(14, value);
   @$pb.TagNumber(71)
-  $core.bool hasSecureBox() => $_has(13);
+  $core.bool hasSecureBox() => $_has(14);
   @$pb.TagNumber(71)
   void clearSecureBox() => $_clearField(71);
 
@@ -330,21 +348,21 @@ class ChatPayload extends $pb.GeneratedMessage {
   /// receiving phone's screen lock; unset for a password (Argon2id of it,
   /// never sent).
   @$pb.TagNumber(72)
-  $core.List<$core.int> get secureKey => $_getN(14);
+  $core.List<$core.int> get secureKey => $_getN(15);
   @$pb.TagNumber(72)
-  set secureKey($core.List<$core.int> value) => $_setBytes(14, value);
+  set secureKey($core.List<$core.int> value) => $_setBytes(15, value);
   @$pb.TagNumber(72)
-  $core.bool hasSecureKey() => $_has(14);
+  $core.bool hasSecureKey() => $_has(15);
   @$pb.TagNumber(72)
   void clearSecureKey() => $_clearField(72);
 
   /// For TYPE_EVENT_RSVP: the answer.
   @$pb.TagNumber(73)
-  EventRsvp get eventRsvp => $_getN(15);
+  EventRsvp get eventRsvp => $_getN(16);
   @$pb.TagNumber(73)
   set eventRsvp(EventRsvp value) => $_setField(73, value);
   @$pb.TagNumber(73)
-  $core.bool hasEventRsvp() => $_has(15);
+  $core.bool hasEventRsvp() => $_has(16);
   @$pb.TagNumber(73)
   void clearEventRsvp() => $_clearField(73);
 
@@ -355,11 +373,11 @@ class ChatPayload extends $pb.GeneratedMessage {
   /// payload). A forward keeps it. Older builds ignore it and show an
   /// untitled card. SYNC_PROTOCOL §20.4.
   @$pb.TagNumber(74)
-  $core.String get secureTitle => $_getSZ(16);
+  $core.String get secureTitle => $_getSZ(17);
   @$pb.TagNumber(74)
-  set secureTitle($core.String value) => $_setString(16, value);
+  set secureTitle($core.String value) => $_setString(17, value);
   @$pb.TagNumber(74)
-  $core.bool hasSecureTitle() => $_has(16);
+  $core.bool hasSecureTitle() => $_has(17);
   @$pb.TagNumber(74)
   void clearSecureTitle() => $_clearField(74);
 
@@ -368,55 +386,55 @@ class ChatPayload extends $pb.GeneratedMessage {
   /// only; receivers never contact the site. Older builds ignore it.
   /// SYNC_PROTOCOL §27.
   @$pb.TagNumber(75)
-  ChatLinkPreview get linkPreview => $_getN(17);
+  ChatLinkPreview get linkPreview => $_getN(18);
   @$pb.TagNumber(75)
   set linkPreview(ChatLinkPreview value) => $_setField(75, value);
   @$pb.TagNumber(75)
-  $core.bool hasLinkPreview() => $_has(17);
+  $core.bool hasLinkPreview() => $_has(18);
   @$pb.TagNumber(75)
   void clearLinkPreview() => $_clearField(75);
   @$pb.TagNumber(75)
-  ChatLinkPreview ensureLinkPreview() => $_ensure(17);
+  ChatLinkPreview ensureLinkPreview() => $_ensure(18);
 
   /// Free-form client metadata. Other clients MAY ignore unknown keys.
   /// Reserved keys:
   ///   "client_version"  — UI hint about sender's client (advisory)
   ///   "edit_reason"     — optional reason for an UPDATE
   @$pb.TagNumber(100)
-  $pb.PbMap<$core.String, $core.String> get meta => $_getMap(18);
+  $pb.PbMap<$core.String, $core.String> get meta => $_getMap(19);
 
   /// Live location (SYNC_PROTOCOL.md §21, decision 223; fields 130-139).
   /// For TYPE_LIVE_LOCATION_UPDATE: the sharer's newest position.
   @$pb.TagNumber(130)
-  LiveLocationPoint get liveLocationPoint => $_getN(19);
+  LiveLocationPoint get liveLocationPoint => $_getN(20);
   @$pb.TagNumber(130)
   set liveLocationPoint(LiveLocationPoint value) => $_setField(130, value);
   @$pb.TagNumber(130)
-  $core.bool hasLiveLocationPoint() => $_has(19);
+  $core.bool hasLiveLocationPoint() => $_has(20);
   @$pb.TagNumber(130)
   void clearLiveLocationPoint() => $_clearField(130);
   @$pb.TagNumber(130)
-  LiveLocationPoint ensureLiveLocationPoint() => $_ensure(19);
+  LiveLocationPoint ensureLiveLocationPoint() => $_ensure(20);
 
   /// For TYPE_LIVE_LOCATION_CONTROL: turn the receiver's live location in
   /// this 1:1 chat on (for `duration_sec`) or off (0).
   @$pb.TagNumber(131)
-  $core.int get liveLocationDurationSec => $_getIZ(20);
+  $core.int get liveLocationDurationSec => $_getIZ(21);
   @$pb.TagNumber(131)
-  set liveLocationDurationSec($core.int value) => $_setUnsignedInt32(20, value);
+  set liveLocationDurationSec($core.int value) => $_setUnsignedInt32(21, value);
   @$pb.TagNumber(131)
-  $core.bool hasLiveLocationDurationSec() => $_has(20);
+  $core.bool hasLiveLocationDurationSec() => $_has(21);
   @$pb.TagNumber(131)
   void clearLiveLocationDurationSec() => $_clearField(131);
 
   /// For TYPE_LIVE_LOCATION_PERMISSION: may the receiver turn the
   /// sender's live location on and off from now on.
   @$pb.TagNumber(132)
-  $core.bool get liveLocationAllowed => $_getBF(21);
+  $core.bool get liveLocationAllowed => $_getBF(22);
   @$pb.TagNumber(132)
-  set liveLocationAllowed($core.bool value) => $_setBool(21, value);
+  set liveLocationAllowed($core.bool value) => $_setBool(22, value);
   @$pb.TagNumber(132)
-  $core.bool hasLiveLocationAllowed() => $_has(21);
+  $core.bool hasLiveLocationAllowed() => $_has(22);
   @$pb.TagNumber(132)
   void clearLiveLocationAllowed() => $_clearField(132);
 }

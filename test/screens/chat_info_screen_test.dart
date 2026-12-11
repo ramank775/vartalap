@@ -8,6 +8,7 @@ library vartalap.screens.chat_info_screen_test;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/screens/chat_info/chat_info.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/album_client.dart';
@@ -89,6 +90,31 @@ void main() {
       find.byIcon(Icons.notifications_off_outlined),
       findsNWidgets(2),
     );
+  });
+
+  testWidgets(
+      "Media visibility: Default follows Settings; a chat's own choice is "
+      'kept for it', (tester) async {
+    SharedPreferences.setMockInitialValues({kMediaVisibilityPrefKey: false});
+    await _pumpInfo(tester, _FakeChatService(members: _self), kind: 'group');
+    await tester.scrollUntilVisible(find.text('Media visibility'), 200);
+    expect(find.text('Default (No)'), findsOneWidget);
+
+    await tester.tap(find.text('Media visibility'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Yes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Yes'), findsOneWidget, reason: 'the tile, dialog gone');
+    final prefs = await SharedPreferences.getInstance();
+    final key =
+        prefs.getKeys().singleWhere((k) => k.startsWith('media_visibility.'));
+    expect(prefs.getBool(key), isTrue);
+
+    await tester.tap(find.text('Media visibility'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Default (No)'));
+    await tester.pumpAndSettle();
+    expect(prefs.getKeys(), isNot(contains(key)), reason: 'back to Settings');
   });
 
   testWidgets('an unmuted group reads "On" and shows no bar', (tester) async {

@@ -615,6 +615,85 @@ void main() {
       await chat.markRead(dm);
       expect(await queued(), ['read@100 to $dm'], reason: 'on again: read');
     });
+
+    test(
+        "§28: answering sends bob back each of his own messages in the range, "
+        "as it was; asking names the range, over 1:1 for a group", () async {
+      final bobsIds = Uuid7Gen(userIdBits: Uuid7Gen.parseUserIdHex(bob));
+      Future<String> bobs(int ts, Map<String, Object?> extra) async {
+        final id = bobsIds.next(nowMs: ts);
+        await store.db.insert('messages', {
+          'message_id': id,
+          'channel_id': group,
+          'author_user_id': bob,
+          'client_timestamp_ms': ts,
+          'server_timestamp_ms': ts,
+          'message_state': MessageState.sent.wire,
+          'state_updated_at': 1,
+          ...extra,
+        });
+        return id;
+      }
+
+      await bobs(100, {'body': 'before the range'});
+      final photo = await bobs(200, {
+        'content_type': 'image/jpeg',
+        'attachments': pb.ChatPayload(attachments: [
+          pb.Attachment(url: 'f1#key', mimeType: 'image/jpeg')
+        ]).writeToBuffer(),
+      });
+      final secret = await bobs(300, {
+        'body': 'Wifi',
+        'content_type': 'application/x-vartalap-secure',
+        'secure':
+            pb.ChatPayload(secureBox: [1, 2], secureKey: [3]).writeToBuffer(),
+      });
+      await bobs(350, {'body': 'timed', 'timer_sec': 60});
+      await peerMessage(group, carol, 360);
+
+      await chat.resendOwnMessages(bob, group, 100, 400);
+      final rows = await store.db.query('outbound_ops', orderBy: 'rowid');
+      final sent = [
+        for (final r in rows)
+          (
+            r['peer'],
+            r['resource_id'],
+            pb.ChatPayload.fromBuffer(r['payload'] as List<int>)
+          )
+      ];
+      expect([for (final (peer, channel, _) in sent) '$peer $channel'],
+          ['$bob $dm', '$bob $dm'],
+          reason: "not the one before, the timed one or carol's");
+      final [(_, _, a), (_, _, b)] = sent;
+      expect(
+          (
+            a.type,
+            uuidText(a.messageId),
+            a.markerServerTimestampMs.toInt(),
+            uuidText(a.groupId),
+            a.attachments.single.url
+          ),
+          (pb.ChatPayloadType.TYPE_MESSAGE_RESENT, photo, 200, group, 'f1#key'));
+      expect((uuidText(b.messageId), b.secureTitle, b.hasBody()),
+          (secret, 'Wifi', false));
+      expect([b.secureBox, b.secureKey], [
+        [1, 2],
+        [3]
+      ]);
+
+      await chat.askOwnMessages(group, bob, 100, 400);
+      final ask = pb.ChatPayload.fromBuffer((await store.db
+              .query('outbound_ops', orderBy: 'rowid DESC', limit: 1))
+          .single['payload'] as List<int>);
+      expect(
+          (
+            ask.type,
+            ask.sinceServerTimestampMs.toInt(),
+            ask.markerServerTimestampMs.toInt(),
+            uuidText(ask.groupId)
+          ),
+          (pb.ChatPayloadType.TYPE_MESSAGE_RESEND_REQUEST, 100, 400, group));
+    });
   });
 }
 

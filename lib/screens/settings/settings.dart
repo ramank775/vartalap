@@ -20,6 +20,7 @@ import 'package:vartalap/screens/login/push_onboarding.dart';
 import 'package:vartalap/screens/profile/profile.dart';
 import 'package:vartalap/screens/settings/privacy.dart';
 import 'package:vartalap/screens/qr/qr.dart';
+import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/push_service.dart';
@@ -493,6 +494,24 @@ class _ChatsPage extends StatefulWidget {
 
 class _ChatsPageState extends State<_ChatsPage> {
   ThemeMode _themeMode = VartalapTheme.themeMode;
+  bool _mediaVisible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) {
+        setState(() => _mediaVisible =
+            prefs.getBool(kMediaVisibilityPrefKey) ?? true);
+      }
+    }, onError: (Object _) {});
+  }
+
+  Future<void> _setMediaVisible(bool on) async {
+    setState(() => _mediaVisible = on);
+    await (await SharedPreferences.getInstance())
+        .setBool(kMediaVisibilityPrefKey, on);
+  }
 
   Future<void> _setTheme(ThemeMode mode) async {
     final prefs = await SharedPreferences.getInstance();
@@ -555,6 +574,15 @@ class _ChatsPageState extends State<_ChatsPage> {
             title: const Text('Theme'),
             subtitle: Text(_themeLabel(_themeMode)),
             onTap: _openThemePicker,
+          ),
+          SwitchListTile(
+            secondary: Icon(Icons.download_outlined,
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
+            title: const Text('Media visibility'),
+            subtitle: const Text(
+                "Show photos and videos you receive in your phone's gallery"),
+            value: _mediaVisible,
+            onChanged: _setMediaVisible,
           ),
         ],
       );

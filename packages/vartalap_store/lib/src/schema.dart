@@ -4,14 +4,17 @@
 /// actions only. `op_id_seen` is recipient-side inbound dedup.
 library vartalap_store.schema;
 
-const int schemaVersion = 14;
+const int schemaVersion = 15;
 
 const List<String> pragmas = [
   // A background engine (push wake, send job) holds its own connection to
   // the same file: wait for its lock instead of failing "database is locked".
   'PRAGMA busy_timeout = 5000',
   'PRAGMA journal_mode = WAL',
-  'PRAGMA synchronous = NORMAL',
+  // Decision 306: every commit reaches the disk. NORMAL could lose the
+  // newest commits to a power cut (a sent message, the crypto state with
+  // it); FULL costs one fsync per transaction.
+  'PRAGMA synchronous = FULL',
   'PRAGMA wal_autocheckpoint = 1000',
   'PRAGMA foreign_keys = ON',
 ];
@@ -43,7 +46,12 @@ const List<String> ddl = [
     -- "Delete chat" tombstone. Local-only and distinct from
     -- `tombstoned` (a server-side ChannelDeleted): membership and the
     -- Groups listing are untouched, and the next message clears it.
-    deleted_locally         INTEGER NOT NULL DEFAULT 0
+    deleted_locally         INTEGER NOT NULL DEFAULT 0,
+
+    -- Decision 305: the newest server time of our own messages deleted
+    -- here (Delete for me). Recovering lost own messages never asks for
+    -- one at or before it, so a deleted message never comes back.
+    local_cut_ms            INTEGER
   )
   ''',
   '''
@@ -439,4 +447,9 @@ const List<String> migrateV10ToV11 = [
 /// v13 → v14 (SYNC_PROTOCOL §27): `messages.link_preview`.
 const List<String> migrateV13ToV14 = [
   'ALTER TABLE messages ADD COLUMN link_preview BLOB',
+];
+
+/// v14 → v15 (SYNC_PROTOCOL §28): `channels.local_cut_ms`.
+const List<String> migrateV14ToV15 = [
+  'ALTER TABLE channels ADD COLUMN local_cut_ms INTEGER',
 ];

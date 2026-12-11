@@ -84,6 +84,25 @@ class ChatPayloadType extends $pb.ProtobufEnum {
   static const ChatPayloadType TYPE_DELIVERY_RECEIPT =
       ChatPayloadType._(9, _omitEnumNames ? '' : 'TYPE_DELIVERY_RECEIPT');
 
+  /// Recovery of the sender's own lost messages (SYNC_PROTOCOL.md §28,
+  /// decision 305). The sender's phone lost some of its own messages (a
+  /// power cut took its newest writes) and learned so from a receipt: it
+  /// asks the receipt's sender for its copies of the messages the asker
+  /// wrote in this chat with server time after `since_server_timestamp_ms`
+  /// up to and including `marker_server_timestamp_ms`. Rides the pair's
+  /// 1:1, with `group_id` for a group. Older builds ignore it.
+  static const ChatPayloadType TYPE_MESSAGE_RESEND_REQUEST = ChatPayloadType._(
+      10, _omitEnumNames ? '' : 'TYPE_MESSAGE_RESEND_REQUEST');
+
+  /// The answer: one of the receiver's own messages, as the sender's phone
+  /// holds it: `message_id`, the content fields of a CREATE (body,
+  /// content_type, attachments, reply_to_message_id, forward_source,
+  /// secure_*, link_preview) and `marker_server_timestamp_ms` its server
+  /// time; `group_id` for a group. The receiver keeps it only if it asked
+  /// that sender for that range and `message_id` carries its own user id.
+  static const ChatPayloadType TYPE_MESSAGE_RESENT =
+      ChatPayloadType._(11, _omitEnumNames ? '' : 'TYPE_MESSAGE_RESENT');
+
   /// The sender's answer to an event message (decision 134, SYNC_PROTOCOL.md
   /// §25.3): `message_id` the event, `event_rsvp` the answer. Anyone in
   /// the chat may answer; their newest answer (by server time) counts.
@@ -130,6 +149,8 @@ class ChatPayloadType extends $pb.ProtobufEnum {
     TYPE_READ_RECEIPT,
     TYPE_TYPING,
     TYPE_DELIVERY_RECEIPT,
+    TYPE_MESSAGE_RESEND_REQUEST,
+    TYPE_MESSAGE_RESENT,
     TYPE_EVENT_RSVP,
     TYPE_LIVE_LOCATION_UPDATE,
     TYPE_LIVE_LOCATION_STOP,

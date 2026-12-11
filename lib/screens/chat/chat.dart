@@ -3695,6 +3695,7 @@ class _AttachmentView extends StatelessWidget {
                 uri: attachment.url,
                 title:
                     attachment.filename.isEmpty ? null : attachment.filename,
+                save: attachment,
               ),
       child: ClipRRect(
         // The bubble's 18 px corner less its 4 px frame.

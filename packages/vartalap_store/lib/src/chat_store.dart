@@ -210,6 +210,11 @@ class ChatStore {
               await db.execute(stmt);
             }
           }
+          if (from < 15 && await has('channels')) {
+            for (final stmt in migrateV14ToV15) {
+              await db.execute(stmt);
+            }
+          }
           for (final stmt in ddl) {
             await db.execute(stmt);
           }
@@ -955,6 +960,49 @@ class ChatStore {
   /// server_timestamp_ms among the pushes this account has handled, i.e.
   /// the next pull's `since`. 0 until [initSyncPointer] or
   /// [setSyncPointer].
+  /// Decision 305: [channelId]'s [localCut] (0 for none), and whether a
+  /// message is stored at [atMs], and the newest message of [author]'s
+  /// at or before it (null for none).
+  Future<({int cut, bool held, int? newestOwn})> lossCheck(
+      String channelId, String author, int atMs) async {
+    final r = (await db.rawQuery('''
+      SELECT (SELECT COALESCE(local_cut_ms, 0) FROM channels
+               WHERE channel_id = ?1) AS cut,
+             EXISTS (SELECT 1 FROM messages WHERE channel_id = ?1
+                       AND server_timestamp_ms = ?3) AS held,
+             (SELECT MAX(server_timestamp_ms) FROM messages
+               WHERE channel_id = ?1 AND author_user_id = ?2
+                 AND server_timestamp_ms <= ?3) AS newest_own
+    ''', [channelId, author, atMs])).single;
+    return (
+      cut: (r['cut'] as int?) ?? 0,
+      held: r['held'] == 1,
+      newestOwn: r['newest_own'] as int?,
+    );
+  }
+
+  /// Decision 305: [author]'s messages in [channelId] stamped after
+  /// [afterMs] up to [upToMs], oldest first, at most [limit]: the copies
+  /// this phone sends back to an author who lost them. Not a deleted,
+  /// timed or undecrypted one, nor a group event.
+  Future<List<MessageRow>> fetchAuthoredBetween(
+      String channelId, String author, int afterMs, int upToMs,
+      {int limit = 50}) async {
+    final rows = await db.query(
+      'messages',
+      where: 'channel_id = ? AND author_user_id = ? '
+          'AND server_timestamp_ms > ? AND server_timestamp_ms <= ? '
+          'AND tombstoned = 0 AND timer_sec IS NULL '
+          'AND content_type IS NOT ? AND content_type IS NOT ?',
+      whereArgs: [
+        channelId, author, afterMs, upToMs, kUndecryptedType, kGroupEventType
+      ],
+      orderBy: 'server_timestamp_ms',
+      limit: limit,
+    );
+    return rows.map(_rowToMessage).toList();
+  }
+
   Future<int> syncPointer() async {
     final rows =
         await db.query('sync_state', columns: const ['newest_handled_ms']);
@@ -2668,6 +2716,16 @@ class ChatStore {
           columns: const ['channel_id'],
           where: 'message_id IN ($marks)',
           whereArgs: messageIds);
+      // Decision 305: a deleted message of ours is never recovered.
+      await txn.rawUpdate('''
+        UPDATE channels
+           SET local_cut_ms = MAX(COALESCE(local_cut_ms, 0), COALESCE(
+                 (SELECT MAX(server_timestamp_ms) FROM messages
+                   WHERE channel_id = channels.channel_id
+                     AND message_id IN ($marks)), 0))
+         WHERE channel_id IN
+               (SELECT channel_id FROM messages WHERE message_id IN ($marks))
+      ''', [...messageIds, ...messageIds]);
       await txn.delete('messages',
           where: 'message_id IN ($marks)', whereArgs: messageIds);
       for (final c in channels) {
