@@ -3,6 +3,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/chat/attachment_preview.dart';
 import 'package:vartalap/screens/chat/video_view.dart';
@@ -123,6 +124,36 @@ void main() {
     await tester.tap(find.byTooltip('More options'));
     await tester.pumpAndSettle();
     expect(find.text('Open with…'), findsOneWidget);
+  });
+
+  testWidgets('Save to phone puts the opened file in the gallery',
+      (tester) async {
+    const media = MethodChannel('vartalap/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    MethodCall? call;
+    bool? answer = true;
+    messenger.setMockMethodCallHandler(media, (c) async {
+      call = c;
+      return answer;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(media, null));
+    await tester.pumpWidget(MaterialApp(
+        home: VideoPlayerScreen(video: video('file-1'), cache: _Cache())));
+    await frames(tester);
+
+    await tester.tap(find.byTooltip('Save to phone'));
+    await frames(tester);
+    expect(call!.method, 'saveToGallery');
+    expect(call!.arguments,
+        {'path': '/videos/file-1', 'name': 'VID-VA-file-1.mp4'});
+    expect(find.text('Saved to your gallery'), findsOneWidget);
+
+    ScaffoldMessenger.of(tester.element(find.byType(Slider)))
+        .removeCurrentSnackBar();
+    answer = null; // the phone could not write it
+    await tester.tap(find.byTooltip('Save to phone'));
+    await frames(tester);
+    expect(find.text("Couldn't save the video."), findsOneWidget);
   });
 
   testWidgets('nothing to play says so; Open with… stays', (tester) async {

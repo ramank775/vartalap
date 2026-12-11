@@ -20,8 +20,10 @@ void main() {
   late StreamController<InboundEnvelope> pushes;
   late InboundReceiver receiver;
   late FakeClock clock;
+  late List<pb.ChatPayload> peerChats;
 
   setUp(() async {
+    peerChats = [];
     store = await ChatStore.open(path: inMemoryDatabasePath);
     await store.insertChannel(
       channelId: _channelId,
@@ -36,6 +38,10 @@ void main() {
       pushes: pushes.stream,
       localUserId: _selfUserId,
       clock: clock,
+      peerMessage: (channelId, chat) {
+        expect(channelId, _channelId);
+        peerChats.add(chat);
+      },
     );
     await receiver.start();
   });
@@ -80,6 +86,8 @@ void main() {
     expect(row!.body, 'hi there');
     expect(row.state, MessageState.sent);
     expect(row.serverTimestampMs, 5000);
+    expect(peerChats.single.body, 'hi there',
+        reason: 'the app hears of it, for the gallery');
   });
 
   test('duplicate op_id is deduped (§7.2)', () async {
@@ -118,6 +126,7 @@ void main() {
       whereArgs: [_channelId],
     );
     expect(chan.single['unread_count'], 1);
+    expect(peerChats, hasLength(1), reason: 'a repeat is not news');
   });
 
   test(

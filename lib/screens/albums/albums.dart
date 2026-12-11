@@ -5,7 +5,6 @@
 /// what; the screens only hide the buttons that would be refused.
 library vartalap.screens.albums;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -849,29 +848,6 @@ class _AlbumPhotoViewerState extends State<AlbumPhotoViewer> {
 
   AlbumPhoto get _photo => _photos[_index];
 
-  /// The system "Save to…" picker, so it lands where the user wants it.
-  Future<void> _save() async {
-    final bytes =
-        await (widget.cache ?? AssetCache.instance)?.bytes(_photo.fileId);
-    var saved = false;
-    if (bytes != null) {
-      try {
-        saved = await FilePicker.saveFile(
-              fileName: 'Vartalap-${_photo.fileId}.jpg',
-              bytes: bytes,
-              mimeType: 'image/jpeg',
-            ) !=
-            null;
-      } catch (_) {
-        saved = false;
-      }
-    }
-    if (mounted) {
-      _toast(
-          context, saved ? 'Saved to your phone' : "Couldn't save the photo.");
-    }
-  }
-
   Future<void> _remove() async {
     final photo = _photo;
     final ok = await showDialog<bool>(
@@ -920,10 +896,11 @@ class _AlbumPhotoViewerState extends State<AlbumPhotoViewer> {
           ],
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.download_outlined),
-            tooltip: 'Save to phone',
-            onPressed: _save,
+          SaveMediaButton(
+            uri: photo.fileId,
+            name: '',
+            mime: 'image/jpeg',
+            cache: widget.cache,
           ),
           if (widget.canRemove(photo))
             IconButton(

@@ -137,6 +137,18 @@ Uint8List _encodeTyping({required bool isTyping}) => pb.ChatPayload(
 /// non-ephemeral op: it is ACKed like any other. Every recipient flips
 /// its OWN messages stamped at or before the marker. [groupId]: a
 /// group's receipt, sent over 1:1 to one author.
+/// Decision 306: [file]'s bytes forced to disk before a queued upload
+/// names it. The op survives a power cut (the store commits with
+/// synchronous = FULL), so the file must too, or it uploads empty.
+Future<void> _syncToDisk(File file) async {
+  final raf = await file.open(mode: FileMode.append);
+  try {
+    await raf.flush(); // fsync
+  } finally {
+    await raf.close();
+  }
+}
+
 Uint8List _encodeReceipt(pb.ChatPayloadType type, int marker,
         {String? groupId}) =>
     pb.ChatPayload(
@@ -1047,6 +1059,102 @@ class ChatService with TimelineService, AlbumService {
       ],
     );
     _scheduler.tickSoon();
+  }
+
+  /// §28, decision 305 ([InboundReceiver.askOwnMessages]): ask [peer],
+  /// over our 1:1, for its copies of our messages in [channelId] stamped
+  /// after [sinceMs] up to [upToMs], which this phone lost.
+  Future<void> askOwnMessages(
+      String channelId, String peer, int sinceMs, int upToMs) async {
+    final me = _authClient.currentUserId;
+    if (me == null) return;
+    await _toPeer(
+        me,
+        peer,
+        pb.ChatPayload(
+          version: 1,
+          type: pb.ChatPayloadType.TYPE_MESSAGE_RESEND_REQUEST,
+          sinceServerTimestampMs: fixnum.Int64(sinceMs),
+          markerServerTimestampMs: fixnum.Int64(upToMs),
+          groupId: isDmChannelId(channelId) ? null : uuidBytes(channelId),
+        ));
+    _scheduler.tickSoon();
+  }
+
+  /// §28 ([InboundReceiver.resendOwnMessages]): [requester] lost some of
+  /// its own messages in [channelId]: send back our copies of the ones it
+  /// wrote stamped after [sinceMs] up to [upToMs], each as it was sent,
+  /// with its server time.
+  ///
+  /// ponytail: at most 50 per ask; the receiver asks again on the next
+  /// receipt that shows a gap. Page it if more ever go missing at once.
+  Future<void> resendOwnMessages(
+      String requester, String channelId, int sinceMs, int upToMs) async {
+    final me = _authClient.currentUserId;
+    if (me == null || requester == me) return;
+    final group = isDmChannelId(channelId) ? null : uuidBytes(channelId);
+    for (final m in await _store.fetchAuthoredBetween(
+        channelId, requester, sinceMs, upToMs)) {
+      final secure =
+          m.secure == null ? null : pb.ChatPayload.fromBuffer(m.secure!);
+      await _toPeer(
+          me,
+          requester,
+          pb.ChatPayload(
+            version: 1,
+            type: pb.ChatPayloadType.TYPE_MESSAGE_RESENT,
+            messageId: uuidBytes(m.messageId),
+            markerServerTimestampMs: fixnum.Int64(m.serverTimestampMs!),
+            groupId: group,
+            // A secure message's body is its title (§20.4).
+            body: secure == null ? m.body : null,
+            secureTitle: secure == null ? null : m.body,
+            secureBox: secure?.secureBox,
+            secureKey: secure != null && secure.hasSecureKey()
+                ? secure.secureKey
+                : null,
+            contentType: m.contentType,
+            attachments: m.attachments == null
+                ? null
+                : pb.ChatPayload.fromBuffer(m.attachments!).attachments,
+            replyToMessageId: m.replyToMessageId == null
+                ? null
+                : uuidBytes(m.replyToMessageId!),
+            forwardSource: m.forwardSource == null
+                ? null
+                : pb.ForwardSource.fromBuffer(m.forwardSource!),
+            linkPreview: m.linkPreview == null
+                ? null
+                : pb.ChatLinkPreview.fromBuffer(m.linkPreview!),
+          ));
+    }
+    _scheduler.tickSoon();
+  }
+
+  /// One payload for [peer] alone, over our 1:1, through the queue.
+  Future<void> _toPeer(String me, String peer, pb.ChatPayload payload) {
+    final now = _clock.nowMs();
+    final channel = dmChannelId(me, peer);
+    return _store.enqueueOutboundOp(OutboundOpRow(
+      opId: _uuidGen.next(nowMs: now),
+      transport: OpTransport.ws,
+      kind: OpKind.chatPayload,
+      restMethod: null,
+      restPath: null,
+      resourceId: channel,
+      payload: payload.writeToBuffer(),
+      status: OpStatus.pending,
+      attempts: 0,
+      nextRetryAt: now,
+      dispatchedAt: null,
+      lastError: null,
+      acknowledgedAt: null,
+      createdAt: now,
+      // Targets no local row: the ACK just deletes the op.
+      targetMessageId: null,
+      targetChannelId: channel,
+      peer: peer,
+    ));
   }
 
   /// Fire-and-forget typing indicator. Constructs an ephemeral envelope
@@ -2270,7 +2378,8 @@ class ChatService with TimelineService, AlbumService {
     final now = _clock.nowMs();
     final messageId = _uuidGen.next(nowMs: now);
     final file = File(path);
-    final size = await file.length();
+    final size = await file.length(); // throws for a missing file
+    await _syncToDisk(file);
     if (size + sealedAttachmentOverhead > AssetClient.maxUploadBytes) {
       throw ArgumentError(
         'Attachment is ${size ~/ (1024 * 1024)} MB; the limit is '
@@ -2371,7 +2480,8 @@ class ChatService with TimelineService, AlbumService {
     required String? channelId,
   }) async {
     final now = _clock.nowMs();
-    final size = await File(path).length();
+    final size = await File(path).length(); // throws for a missing file
+    await _syncToDisk(File(path));
     if (then == 'profile') await _writeOwnAvatar(path);
     await _store.enqueueOutboundOp(_uploadOp(
       spec: {

@@ -39,6 +39,22 @@ class Uuid7Gen {
     return int.parse(hex, radix: 16);
   }
 
+  /// The 36-bit user id inside [uuid] (one [next] made), or null when it
+  /// is not a UUID.
+  static int? userOf(String uuid) {
+    final hex = uuid.replaceAll('-', '');
+    if (hex.length != 32) return null;
+    final b = [
+      for (var i = 16; i < 26; i += 2) int.tryParse(hex.substring(i, i + 2), radix: 16)
+    ];
+    if (b.contains(null)) return null;
+    return ((b[0]! & 0x3F) << 30) |
+        (b[1]! << 22) |
+        (b[2]! << 14) |
+        (b[3]! << 6) |
+        (b[4]! >> 2);
+  }
+
   String next({required int nowMs}) {
     if (nowMs == _lastMs) {
       _counter = (_counter + 1) & 0xFFF;

@@ -21,7 +21,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
+import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 /// Extension → MIME for the handful of things a picker hands us.
@@ -288,6 +290,100 @@ Future<({Uint8List jpeg, int width, int height, int durationMs})?>
 String safeFileName(String name) {
   final base = name.split(RegExp(r'[/\\]')).last;
   return (base.isEmpty || base == '.' || base == '..') ? 'attachment' : base;
+}
+
+/// The name a photo or video gets in the gallery's Vartalap folder:
+/// WhatsApp's IMG-/VID-, then the upload's id, so one saved twice (as it
+/// came, then Save to phone) stays one file. [filename] (the sender's)
+/// gives only the extension, and only a plain one.
+String galleryName(String uri, String filename, String mime) {
+  final video = mime.startsWith('video/');
+  final ext = filename.contains('.') ? extForPath(filename) : '';
+  final id = uri.startsWith('/') || uri.startsWith('http')
+      ? '${DateTime.now().microsecondsSinceEpoch}'
+      : parseAttachmentUrl(uri).object;
+  final plain = RegExp(r'^[a-z0-9]{1,5}$').hasMatch(ext);
+  return '${video ? 'VID' : 'IMG'}-VA-$id.'
+      '${plain ? ext : video ? 'mp4' : 'jpg'}';
+}
+
+/// [uri], a photo or video, into the gallery's Vartalap folder
+/// (MediaPrep.kt). Null where there is none (not Android).
+Future<bool?> _intoGallery(
+    AssetCache cache, String uri, String filename, String mime) async {
+  final path = await cache.file(uri);
+  if (path == null) return false;
+  try {
+    return await _media.invokeMethod<bool>('saveToGallery',
+            {'path': path, 'name': galleryName(uri, filename, mime)}) ??
+        false;
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+/// Save to phone: a photo or video into the gallery's Vartalap folder;
+/// off Android, the system "Save to…" picker. False when it could not be
+/// saved, null when the user backed out of the picker.
+Future<bool?> saveToGallery(
+  AssetCache cache, {
+  required String uri,
+  required String name,
+  required String mime,
+}) async {
+  try {
+    final saved = await _intoGallery(cache, uri, name, mime);
+    if (saved != null) return saved;
+    final path = (await cache.file(uri))!;
+    final picked = await FilePicker.saveFile(
+        fileName: safeFileName(name),
+        bytes: await File(path).readAsBytes(),
+        mimeType: mime);
+    return picked == null ? null : true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Settings › Chats › Media visibility, WhatsApp's: photos and videos
+/// people send go to the gallery as they come. On unless turned off.
+const kMediaVisibilityPrefKey = 'media_visibility';
+
+/// A chat's own Media visibility (chat info), over the app's: true or
+/// false; unset follows Settings.
+String chatMediaVisibilityKey(String channelId) =>
+    '$kMediaVisibilityPrefKey.$channelId';
+
+Future<void> _galleryQueue = Future.value();
+
+/// A message someone sent in [channelId] ([InboundReceiver.peerMessage]):
+/// unless that chat's Media visibility, or else the app's, says no, its
+/// photos and videos are downloaded and put in the gallery's Vartalap
+/// folder, one at a time (a video sits whole in memory on its way). Not a
+/// timed or secure message's: its sender meant it not to stay.
+///
+/// ponytail: one try, as it comes; one that fails (the download, a push
+/// wake cut short) waits for Save to phone. Retry when that shows up.
+Future<void> showInGallery(
+    AssetCache cache, String channelId, pb.ChatPayload chat) {
+  if (chat.timerSec != 0 || chat.secureBox.isNotEmpty) return _galleryQueue;
+  final media = chat.attachments.where((a) =>
+      a.mimeType.startsWith('image/') || a.mimeType.startsWith('video/'));
+  if (media.isEmpty) return _galleryQueue;
+  return _galleryQueue = _galleryQueue.then((_) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final on = prefs.getBool(chatMediaVisibilityKey(channelId)) ??
+          prefs.getBool(kMediaVisibilityPrefKey) ??
+          true;
+      if (!on) return;
+      for (final a in media) {
+        await _intoGallery(cache, a.url, a.filename, a.mimeType);
+      }
+    } catch (_) {
+      // no network, no room: it stays in the chat
+    }
+  });
 }
 
 /// Fetch an attachment and hand it to whatever installed app opens

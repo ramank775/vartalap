@@ -245,11 +245,15 @@ void main() {
           reason: 'a photo is among them: HD is on offer');
       await tester.enterText(find.byType(TextField), 'Goa trip');
       await tester.tap(find.bySemanticsLabel('Send'));
-      await settle(tester);
-      await settle(tester);
+      // Each file is synced to disk before it is queued (decision 306):
+      // real I/O, so wait for both rather than a fixed time.
+      var sent = <MessageRow>[];
+      for (var i = 0; i < 10 && sent.length < 2; i++) {
+        await settle(tester);
+        sent = await sentTo(tester, family);
+      }
 
       expect(find.byType(ChatScreen), findsOneWidget);
-      final sent = await sentTo(tester, family);
       expect([for (final m in sent) m.contentType],
           ['image/jpeg', 'application/pdf']);
       expect([for (final m in sent) m.body], ['Goa trip', null]);

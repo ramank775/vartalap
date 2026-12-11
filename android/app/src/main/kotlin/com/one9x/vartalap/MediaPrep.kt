@@ -1,5 +1,6 @@
 package com.one9x.vartalap
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -9,6 +10,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import android.media.MediaScannerConnection
 import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.MethodCall
@@ -21,16 +23,17 @@ import kotlin.math.roundToInt
 /**
  * The `vartalap/media` channel: a photo made ready to send (cropped and
  * turned as the user edited it), a sent video's thumbnail (SYNC_PROTOCOL
- * §24.4), and a video cut to a part that fits the upload limit. Framework
- * APIs only, off the main thread; null when the file will not decode (the
- * app then sends the photo as picked, the video without a thumbnail).
+ * §24.4), a video cut to a part that fits the upload limit, and a photo or
+ * video saved to the gallery. Framework APIs only, off the main thread;
+ * null when it fails (a photo that will not decode is sent as picked, a
+ * video without a thumbnail).
  */
 object MediaPrep {
     private val main = Handler(Looper.getMainLooper())
 
-    fun handle(call: MethodCall, result: MethodChannel.Result) {
+    fun handle(context: Context, call: MethodCall, result: MethodChannel.Result) {
         val path = call.argument<String>("path")!!
-        val out = call.argument<String>("out")!!
+        val out = call.argument<String>("out").orEmpty()
         val work: () -> Any? = when (call.method) {
             "photo" -> { ->
                 photo(
@@ -45,6 +48,9 @@ object MediaPrep {
                     call.argument<Number>("endMs")!!.toLong(),
                 )
             }
+            "saveToGallery" -> { ->
+                saveToGallery(context.applicationContext, path, call.argument<String>("name")!!)
+            }
             else -> {
                 result.notImplemented()
                 return
@@ -58,6 +64,31 @@ object MediaPrep {
             }
             main.post { result.success(answer) }
         }.start()
+    }
+
+    /**
+     * [path], a photo or video, copied into the gallery's Vartalap folder as
+     * [name]. WhatsApp's way: the app's own media folder (Android/media),
+     * which the media scanner shows in the gallery and which takes no
+     * permission on any Android; it goes when the app is uninstalled. A
+     * file already there is left as it is.
+     */
+    private fun saveToGallery(context: Context, path: String, name: String): Boolean {
+        require(name.isNotEmpty() && !name.contains('/') && !name.startsWith("."))
+        val media = context.externalMediaDirs.firstOrNull() ?: return false
+        val dir = File(media, "Vartalap").apply { mkdirs() }
+        val to = File(dir, name)
+        if (to.exists()) return true
+        // Copied under a hidden name and synced to disk, so no gallery
+        // shows half a file, even after a power cut.
+        val part = File(dir, ".$name.part")
+        FileOutputStream(part).use { out ->
+            File(path).inputStream().use { it.copyTo(out) }
+            out.fd.sync()
+        }
+        if (!part.renameTo(to)) return false
+        MediaScannerConnection.scanFile(context, arrayOf(to.path), null, null)
+        return true
     }
 
     /**

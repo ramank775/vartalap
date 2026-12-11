@@ -108,6 +108,11 @@ message ChatPayload {
   // receipt needs no message id and works for one still in transit.
   uint64 marker_server_timestamp_ms = 60;
 
+  // For TYPE_MESSAGE_RESEND_REQUEST: the asked-for range starts after
+  // this server time (exclusive); marker_server_timestamp_ms ends it
+  // (inclusive). SYNC_PROTOCOL §28.
+  uint64 since_server_timestamp_ms = 61;
+
   // Decision 222 (fields 70-79 are the chat track's).
   //
   // For TYPE_MESSAGE_CREATE: a timed message. Both phones delete it this
@@ -224,6 +229,23 @@ enum ChatPayloadType {
   // it goes to each author over 1:1 and a message flips once every
   // member is past it (decision 202).
   TYPE_DELIVERY_RECEIPT = 9;
+
+  // Recovery of the sender's own lost messages (SYNC_PROTOCOL.md §28,
+  // decision 305). The sender's phone lost some of its own messages (a
+  // power cut took its newest writes) and learned so from a receipt: it
+  // asks the receipt's sender for its copies of the messages the asker
+  // wrote in this chat with server time after `since_server_timestamp_ms`
+  // up to and including `marker_server_timestamp_ms`. Rides the pair's
+  // 1:1, with `group_id` for a group. Older builds ignore it.
+  TYPE_MESSAGE_RESEND_REQUEST = 10;
+
+  // The answer: one of the receiver's own messages, as the sender's phone
+  // holds it: `message_id`, the content fields of a CREATE (body,
+  // content_type, attachments, reply_to_message_id, forward_source,
+  // secure_*, link_preview) and `marker_server_timestamp_ms` its server
+  // time; `group_id` for a group. The receiver keeps it only if it asked
+  // that sender for that range and `message_id` carries its own user id.
+  TYPE_MESSAGE_RESENT = 11;
 
   // The sender's answer to an event message (decision 134, SYNC_PROTOCOL.md
   // §25.3): `message_id` the event, `event_rsvp` the answer. Anyone in

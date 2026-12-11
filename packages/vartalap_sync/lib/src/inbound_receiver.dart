@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
@@ -13,6 +14,7 @@ import 'package:vartalap_transport/vartalap_transport.dart'
         uuidText;
 
 import 'clock.dart';
+import 'uuid7.dart';
 
 /// Public-profile fields needed to backfill a `contacts` row for a peer
 /// we've never discovered (decision 79) — a subset of `GET
@@ -135,6 +137,24 @@ class InboundReceiver {
   final Future<void> Function(InboundEnvelope env, pb.ChatPayload chat)?
       liveLocation;
 
+  /// After a message from someone else is stored in [channelId]: the app
+  /// puts its photos and videos in the gallery (Media visibility). Not
+  /// awaited: a download must not hold up the frames behind it.
+  final void Function(String channelId, pb.ChatPayload chat)? peerMessage;
+
+  /// §28, decision 305: this phone lost some of its own messages in
+  /// [channelId] (a receipt from [peer] covers one it does not hold): ask
+  /// [peer] for its copies of ours stamped after [sinceMs] up to [upToMs].
+  final void Function(String channelId, String peer, int sinceMs, int upToMs)?
+      askOwnMessages;
+
+  /// §28: [requester] lost some of its own messages in [channelId]: send
+  /// back our copies of the ones it wrote stamped after [sinceMs] up to
+  /// [upToMs].
+  final void Function(
+          String requester, String channelId, int sinceMs, int upToMs)?
+      resendOwnMessages;
+
   /// Settings › Privacy › Read receipts (decision 223): while it says no,
   /// a DM peer's read receipt counts as delivered only (WhatsApp: who
   /// sends none sees none). A group's are applied as ever. Unset: on.
@@ -147,6 +167,13 @@ class InboundReceiver {
 
   StreamSubscription<InboundEnvelope>? _sub;
   bool _running = false;
+
+  /// §28: what we asked whom for, by `channel|peer`: a returned copy is
+  /// kept only inside that range.
+  ///
+  /// ponytail: in memory, so an answer landing after a restart is
+  /// dropped. Persist it if answers turn out to come that late.
+  final Map<String, ({int since, int upTo})> _asked = {};
 
   final Set<Future<void>> _inFlight = <Future<void>>{};
 
@@ -220,6 +247,9 @@ class InboundReceiver {
     this.applied,
     this.undecryptable,
     this.liveLocation,
+    this.peerMessage,
+    this.askOwnMessages,
+    this.resendOwnMessages,
     this.dmReadReceipts,
     this.contactJoined,
   });
@@ -438,14 +468,12 @@ class InboundReceiver {
     }
     pb.ChatPayload chat;
     String messageId;
-    String? replyTo;
     try {
       chat = pb.ChatPayload.fromBuffer(plain);
       // Decision 218: ids travel as 16 bytes; text from here on.
       messageId = chat.messageId.isEmpty ? '' : uuidText(chat.messageId);
-      replyTo = chat.hasReplyToMessageId()
-          ? uuidText(chat.replyToMessageId)
-          : null;
+      // A reply id that is not one makes the payload malformed.
+      if (chat.hasReplyToMessageId()) uuidText(chat.replyToMessageId);
     } catch (e) {
       // ignore: avoid_print
       print(
@@ -478,53 +506,13 @@ class InboundReceiver {
     switch (chat.type) {
       case pb.ChatPayloadType.TYPE_MESSAGE_CREATE:
       case pb.ChatPayloadType.TYPE_MESSAGE_FORWARD:
-        await store.applyInboundMessage(
-          localUserId: localUserId,
-          channelId: channelId,
-          opId: opId,
-          messageId: messageId,
-          senderUserId: env.senderUserId,
-          // A secure message's body is its title, nothing else
-          // (SYNC_PROTOCOL §20.4).
-          body: chat.secureBox.isNotEmpty
-              ? (secureTitle(chat.secureTitle).isEmpty
-                  ? null
-                  : secureTitle(chat.secureTitle))
-              : chat.hasBody()
-                  ? chat.body
-                  : null,
-          contentType: chat.hasContentType() ? chat.contentType : null,
-          attachments: chat.attachments.isEmpty
-              ? null
-              : Uint8List.fromList(
-                  // Re-encode the repeated Attachments as a sub-message
-                  // so the stored BLOB round-trips via ChatPayload
-                  // parsing. Using the ChatPayload itself as the
-                  // envelope keeps decoding simple at read time.
-                  pb.ChatPayload(attachments: chat.attachments)
-                      .writeToBuffer(),
-                ),
-          // A forward is shown as one even without its source
-          // (SYNC_PROTOCOL §25); a create never is.
-          forwardSource:
-              chat.type == pb.ChatPayloadType.TYPE_MESSAGE_FORWARD
-                  ? Uint8List.fromList(chat.forwardSource.writeToBuffer())
-                  : null,
-          replyToMessageId: replyTo,
-          clientTimestampMs: env.clientTimestampMs,
-          serverTimestampMs: env.serverTimestampMs,
-          nowMs: clock.nowMs(),
-          timerSec: chat.timerSec == 0 ? null : chat.timerSec,
-          secure: chat.secureBox.isEmpty
-              ? null
-              : Uint8List.fromList(pb.ChatPayload(
-                      secureBox: chat.secureBox,
-                      secureKey: chat.hasSecureKey() ? chat.secureKey : null)
-                  .writeToBuffer()),
-          linkPreview: _linkPreview(chat),
-        );
-        if (env.senderUserId != localUserId && !_peerMessageCtrl.isClosed) {
-          _peerMessageCtrl.add(channelId);
+        await _storeChat(env, chat, channelId, messageId,
+            author: env.senderUserId,
+            clientTimestampMs: env.clientTimestampMs,
+            serverTimestampMs: env.serverTimestampMs);
+        if (env.senderUserId != localUserId) {
+          peerMessage?.call(channelId, chat);
+          if (!_peerMessageCtrl.isClosed) _peerMessageCtrl.add(channelId);
         }
       case pb.ChatPayloadType.TYPE_MESSAGE_UPDATE:
         await store.applyInboundMessageUpdate(
@@ -595,6 +583,9 @@ class InboundReceiver {
             shown ? MessageState.read : MessageState.delivered, channelId);
       case pb.ChatPayloadType.TYPE_DELIVERY_RECEIPT:
         await _handleReceipt(env, chat, MessageState.delivered, channelId);
+      case pb.ChatPayloadType.TYPE_MESSAGE_RESEND_REQUEST:
+      case pb.ChatPayloadType.TYPE_MESSAGE_RESENT:
+        await _ownMessages(env, chat, channelId);
       case pb.ChatPayloadType.TYPE_LIVE_LOCATION_UPDATE:
       case pb.ChatPayloadType.TYPE_LIVE_LOCATION_STOP:
       case pb.ChatPayloadType.TYPE_LIVE_LOCATION_CONTROL:
@@ -632,6 +623,68 @@ class InboundReceiver {
       (env.flags >> 1) & 15 == FrameClass.location.index &&
       env.flags & kEnvelopeFlagSilent != 0 &&
       env.ttlSec > 0;
+
+  /// A CREATE or FORWARD's message stored as [author]'s, or a returned
+  /// copy of our own (§28).
+  Future<void> _storeChat(
+    InboundEnvelope env,
+    pb.ChatPayload chat,
+    String channelId,
+    String messageId, {
+    required String author,
+    required int clientTimestampMs,
+    required int serverTimestampMs,
+  }) =>
+      store.applyInboundMessage(
+        localUserId: localUserId,
+        channelId: channelId,
+        opId: env.opId,
+        messageId: messageId,
+        senderUserId: author,
+        // A secure message's body is its title, nothing else
+        // (SYNC_PROTOCOL §20.4).
+        body: chat.secureBox.isNotEmpty
+            ? (secureTitle(chat.secureTitle).isEmpty
+                ? null
+                : secureTitle(chat.secureTitle))
+            : chat.hasBody()
+                ? chat.body
+                : null,
+        contentType: chat.hasContentType() ? chat.contentType : null,
+        attachments: chat.attachments.isEmpty
+            ? null
+            : Uint8List.fromList(
+                // Re-encode the repeated Attachments as a sub-message
+                // so the stored BLOB round-trips via ChatPayload
+                // parsing. Using the ChatPayload itself as the
+                // envelope keeps decoding simple at read time.
+                pb.ChatPayload(attachments: chat.attachments)
+                    .writeToBuffer(),
+              ),
+        // A forward is shown as one even without its source
+        // (SYNC_PROTOCOL §25); a create never is; a returned copy (§28)
+        // as it was.
+        forwardSource: chat.type ==
+                    pb.ChatPayloadType.TYPE_MESSAGE_FORWARD ||
+                (chat.type == pb.ChatPayloadType.TYPE_MESSAGE_RESENT &&
+                    chat.hasForwardSource())
+            ? Uint8List.fromList(chat.forwardSource.writeToBuffer())
+            : null,
+        replyToMessageId: chat.hasReplyToMessageId()
+            ? uuidText(chat.replyToMessageId)
+            : null,
+        clientTimestampMs: clientTimestampMs,
+        serverTimestampMs: serverTimestampMs,
+        nowMs: clock.nowMs(),
+        timerSec: chat.timerSec == 0 ? null : chat.timerSec,
+        secure: chat.secureBox.isEmpty
+            ? null
+            : Uint8List.fromList(pb.ChatPayload(
+                    secureBox: chat.secureBox,
+                    secureKey: chat.hasSecureKey() ? chat.secureKey : null)
+                .writeToBuffer()),
+        linkPreview: _linkPreview(chat),
+      );
 
   /// Decision 188: an op that will never open here shows as "Waiting for
   /// this message" in its place, recorded as handled so the pointer moves
@@ -816,6 +869,7 @@ class InboundReceiver {
           changedAtMs: env.serverTimestampMs,
         );
       }
+      await _checkOwnLoss(channelId, env.senderUserId, marker);
     }
     await store.markOpIdSeen(env.channelId, env.opId, clock.nowMs());
   }
@@ -827,20 +881,82 @@ class InboundReceiver {
   /// sender's membership needs no check: the marker update only matches
   /// its own row, and the flip only our own messages.
   Future<void> _groupReceipt(InboundEnvelope env, pb.ChatPayload chat) async {
+    final own = chat.type == pb.ChatPayloadType.TYPE_MESSAGE_RESEND_REQUEST ||
+        chat.type == pb.ChatPayloadType.TYPE_MESSAGE_RESENT;
     final state = switch (chat.type) {
       pb.ChatPayloadType.TYPE_READ_RECEIPT => MessageState.read,
       pb.ChatPayloadType.TYPE_DELIVERY_RECEIPT => MessageState.delivered,
       _ => null,
     };
-    if (state == null) return;
+    if (state == null && !own) return;
     final String group;
     try {
       group = uuidText(chat.groupId);
     } on FormatException {
       return;
     }
-    await _handleReceipt(env, chat, state, group);
+    if (own) {
+      if (await store.channelExists(group)) {
+        await _ownMessages(env, chat, group);
+      }
+    } else {
+      await _handleReceipt(env, chat, state!, group);
+    }
     await applied?.call(env);
+  }
+
+  /// §28, decision 305: a receipt from [peer] covers [marker], and this
+  /// phone holds no message stamped then, though it holds older ones of
+  /// its own: a power cut took its newest writes. Ask [peer] for its
+  /// copies of ours after the newest we still have (or after one we
+  /// deleted here, which must stay gone). No messages of ours at all (a
+  /// new phone, a cleared chat): nothing to recover.
+  Future<void> _checkOwnLoss(String channelId, String peer, int marker) async {
+    final ask = askOwnMessages;
+    if (ask == null) return;
+    final c = await store.lossCheck(channelId, localUserId, marker);
+    final newest = c.newestOwn;
+    if (c.held || newest == null) return;
+    final since = max(newest, c.cut);
+    if (since >= marker) return;
+    final key = '$channelId|$peer';
+    if (_asked[key]?.upTo == marker) return;
+    _asked[key] = (since: since, upTo: marker);
+    ask(channelId, peer, since, marker);
+  }
+
+  /// §28: [env]'s sender asks for its own messages back (we answer
+  /// through [resendOwnMessages]), or answers our ask with one of ours,
+  /// kept only if we asked it for that range and its id carries our user
+  /// id.
+  Future<void> _ownMessages(
+      InboundEnvelope env, pb.ChatPayload chat, String channelId) async {
+    final at = chat.markerServerTimestampMs.toInt();
+    if (env.senderUserId == localUserId || at <= 0) {
+      // nothing to do
+    } else if (chat.type == pb.ChatPayloadType.TYPE_MESSAGE_RESEND_REQUEST) {
+      resendOwnMessages?.call(env.senderUserId, channelId,
+          chat.sinceServerTimestampMs.toInt(), at);
+    } else {
+      final asked = _asked['$channelId|${env.senderUserId}'];
+      final id = chat.messageId.length == 16 ? uuidText(chat.messageId) : '';
+      if (asked != null &&
+          at > asked.since &&
+          at <= asked.upTo &&
+          Uuid7Gen.userOf(id) == Uuid7Gen.parseUserIdHex(localUserId)) {
+        await _storeChat(env, chat, channelId, id,
+            author: localUserId,
+            clientTimestampMs: uuid7Ms(id) ?? at,
+            serverTimestampMs: at);
+        // The sender held it: it got there.
+        await store.applyMessageStateChange(
+            messageId: id,
+            newState: MessageState.delivered,
+            changedAtMs: env.serverTimestampMs);
+      }
+    }
+    // Under the op's own channel, the 1:1 a group's rides too.
+    await store.markOpIdSeen(env.channelId, env.opId, clock.nowMs());
   }
 
   /// §10.2 MessageStateChanged. Flip the local row's `message_state`

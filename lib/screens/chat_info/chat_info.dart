@@ -17,6 +17,7 @@ library vartalap.screens.chat_info;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/screens/albums/albums.dart';
 import 'package:vartalap/screens/chat_info/live_location_controls.dart';
 import 'package:vartalap/screens/chat_info/security_code.dart';
@@ -25,6 +26,7 @@ import 'package:vartalap/screens/group_create/group_create.dart';
 import 'package:vartalap/screens/labels/labels.dart';
 import 'package:vartalap/screens/invites/invites.dart';
 import 'package:vartalap/widgets/photo_editor.dart';
+import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
@@ -81,6 +83,7 @@ class ChatInfoScreen extends StatefulWidget {
 
 class _ChatInfoScreenState extends State<ChatInfoScreen> {
   late Future<List<ChannelMemberRow>> _membersFuture;
+
   /// Photos plus files — everything the Media screen lists.
   late Future<int> _mediaCount;
 
@@ -126,9 +129,22 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
   final List<StreamSubscription<Object>> _subs = [];
   Map<String, String> _names = const {};
 
+  /// This chat's Media visibility: true, false, or null for Default,
+  /// which follows Settings › Chats ([_mediaDefault]).
+  bool? _mediaVisible;
+  bool _mediaDefault = true;
+
   @override
   void initState() {
     super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (!mounted) return;
+      setState(() {
+        _mediaDefault = prefs.getBool(kMediaVisibilityPrefKey) ?? true;
+        _mediaVisible =
+            prefs.getBool(chatMediaVisibilityKey(widget.channelId));
+      });
+    }, onError: (Object _) {});
     _membersFuture = widget.chatService.fetchChannelMembers(widget.channelId);
     // What the three tabs list, as WhatsApp counts it.
     _mediaCount = Future.wait([
@@ -360,6 +376,12 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                 subtitle: muted ?? 'On',
                 onTap: _mute,
               ),
+              _InfoTile(
+                icon: Icons.download_outlined,
+                title: 'Media visibility',
+                subtitle: _mediaLabel(_mediaVisible),
+                onTap: _pickMediaVisibility,
+              ),
               if (!_isGroup && peer!.userId.isNotEmpty)
                 ContactLabelsTile(
                     chatService: widget.chatService, userId: peer.userId),
@@ -505,6 +527,43 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       mutedUntilMs: _channel?.mutedUntilMs,
     );
     await _reloadChannel();
+  }
+
+  String _mediaLabel(bool? on) => switch (on) {
+        null => 'Default (${_mediaDefault ? 'Yes' : 'No'})',
+        true => 'Yes',
+        false => 'No',
+      };
+
+  /// WhatsApp's choice for one chat: Default (Settings' answer), Yes, No.
+  Future<void> _pickMediaVisibility() async {
+    const choices = <bool?>[null, true, false];
+    final i = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text(
+            "Show photos and videos from this chat in your phone's gallery?"),
+        children: [
+          RadioGroup<int>(
+            groupValue: choices.indexOf(_mediaVisible),
+            onChanged: (i) => Navigator.of(ctx).pop(i),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (i, on) in choices.indexed)
+                  RadioListTile<int>(title: Text(_mediaLabel(on)), value: i),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (i == null || !mounted) return;
+    final on = choices[i];
+    setState(() => _mediaVisible = on);
+    final prefs = await SharedPreferences.getInstance();
+    final key = chatMediaVisibilityKey(widget.channelId);
+    await (on == null ? prefs.remove(key) : prefs.setBool(key, on));
   }
 
   static String _memberCount(int n) => '$n ${n == 1 ? "member" : "members"}';
