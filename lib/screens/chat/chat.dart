@@ -250,14 +250,19 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// channel-members + contacts join so group bubbles can render the
   /// author's name without a per-message fetch. DM chats don't render
   /// sender names so the cache is unused there but cheap to load.
-  Map<String, String> _memberNames = const {};
+  late Map<String, String> _memberNames =
+      widget.chatService.shownPeople(widget.channelId)?.names ?? const {};
 
   /// Group only: who is in it now (the header's names, and whether we
   /// may still send), and its live row (a rename or a new photo from
   /// someone else lands while the chat is open). Re-read on every
   /// [GroupEvent] line.
-  List<ChannelMemberRow>? _members;
-  ChannelListEntry? _channel;
+  late List<ChannelMemberRow>? _members =
+      widget.chatService.shownPeople(widget.channelId)?.members;
+  // The chat list's row until [_loadMemberNames] reads it: the header's
+  // photo from the first frame, not initials until the query is back.
+  late ChannelListEntry? _channel =
+      widget.chatService.shownChannel(widget.channelId);
 
   /// A 1:1 chat's other person, and where we stand with them (decision
   /// 219): until they are connected, [InviteBar] takes the composer's
@@ -494,6 +499,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       _members = members;
       _channel = channel;
     });
+    widget.chatService.rememberPeople(widget.channelId, members, _memberNames);
     final me = widget.authService.currentUserId;
     final peer = members.where((m) => m.userId != me).firstOrNull?.userId;
     if (widget.channelKind != 'group' && peer != null && _linkSub == null) {
@@ -1902,10 +1908,15 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
           Expanded(
             child: StreamBuilder<List<MessageRow>>(
               stream: _messagesStream,
+              // The page this chat showed last time: it opens painted, and
+              // the live query takes over a frame or two later.
+              initialData: widget.chatService.shownPage(widget.channelId),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting &&
                     !snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
+                  // First open: the query is a few milliseconds, so a
+                  // spinner only flashed. Nothing until it is back.
+                  return const SizedBox.shrink();
                 }
                 final messages = snapshot.data ?? const [];
                 _lastMessages = messages;
@@ -2647,6 +2658,13 @@ class _SwipeToReplyState extends State<_SwipeToReply>
   bool _armed = false;
 
   @override
+  void didUpdateWidget(_SwipeToReply old) {
+    super.didUpdateWidget(old);
+    // No longer swipeable mid-swipe (a selection started): back in place.
+    if (widget.onReply == null && _offset.value != 0) _offset.value = 0;
+  }
+
+  @override
   void dispose() {
     _offset.dispose();
     super.dispose();
@@ -2669,12 +2687,15 @@ class _SwipeToReplyState extends State<_SwipeToReply>
 
   @override
   Widget build(BuildContext context) {
-    if (widget.onReply == null) return widget.child;
     final scheme = Theme.of(context).colorScheme;
+    // One shape whether or not it can be swiped: returning the bare child
+    // when it can't moved every bubble to a new parent the moment a
+    // selection started or ended.
+    final swipeable = widget.onReply != null;
     return GestureDetector(
-      onHorizontalDragUpdate: _drag,
-      onHorizontalDragEnd: _release,
-      onHorizontalDragCancel: _release,
+      onHorizontalDragUpdate: swipeable ? _drag : null,
+      onHorizontalDragEnd: swipeable ? _release : null,
+      onHorizontalDragCancel: swipeable ? _release : null,
       child: AnimatedBuilder(
         animation: _offset,
         child: widget.child,
@@ -3622,7 +3643,7 @@ class _AttachmentView extends StatelessWidget {
   });
 
   /// Media width; the bubble is this plus its 4 px frame.
-  static const double width = 240;
+  static const double width = kBubbleMediaWidth;
 
   bool get _isImage => attachment.mimeType.startsWith('image/');
 
@@ -3670,15 +3691,19 @@ class _AttachmentView extends StatelessWidget {
     final w = attachment.width;
     final h = attachment.height;
     final image = video
-        ? Image.memory(
-            Uint8List.fromList(attachment.thumbnail),
+        ? Image(
+            image: IdMemoryImage(attachment.url,
+                Uint8List.fromList(attachment.thumbnail)),
             fit: BoxFit.cover,
             gaplessPlayback: true,
+            frameBuilder: (_, child, frame, __) =>
+                frame == null ? AssetImagePlaceholder(tint: tint) : child,
             errorBuilder: (_, __, ___) => AssetImagePlaceholder(tint: tint),
           )
         : AssetImageView(
             uri: attachment.url,
             fit: BoxFit.cover,
+            decodeWidth: width,
             placeholder: AssetImagePlaceholder(tint: tint),
             fallback: AssetImagePlaceholder(
               tint: tint,

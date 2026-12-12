@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:vartalap/services/link_preview.dart';
 import 'package:vartalap/theme/theme.dart';
+import 'package:vartalap/widgets/asset_image.dart' show IdMemoryImage;
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_store/vartalap_store.dart' show MessageRow;
 
@@ -102,8 +103,9 @@ class ComposerLinkPreviewCard extends StatelessWidget {
           child: Row(
             children: [
               if (preview.imageJpeg.isNotEmpty)
-                Image.memory(
-                  Uint8List.fromList(preview.imageJpeg),
+                Image(
+                  image: IdMemoryImage('link:${preview.url}',
+                      Uint8List.fromList(preview.imageJpeg)),
                   width: 64,
                   height: 64,
                   fit: BoxFit.cover,
@@ -196,8 +198,9 @@ class LinkPreviewCard extends StatelessWidget {
                   // here left the whole bubble unpainted on Android.
                   SizedBox(
                     height: imageHeight,
-                    child: Image.memory(
-                      Uint8List.fromList(preview.imageJpeg),
+                    child: Image(
+                      image: IdMemoryImage('link:${preview.url}',
+                          Uint8List.fromList(preview.imageJpeg)),
                       width: width,
                       height: imageHeight,
                       fit: BoxFit.cover,

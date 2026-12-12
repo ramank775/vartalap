@@ -490,7 +490,10 @@ void main() {
     await _pumpInfo(tester, svc, kind: 'group');
 
     await tester.tap(find.byType(Avator).first);
-    await tester.pumpAndSettle();
+    // Not pumpAndSettle: the viewer's spinner turns until the photo is
+    // decoded, which never happens under fake async.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(find.byType(InteractiveViewer), findsOneWidget);
     expect(find.byTooltip('Change photo'), findsOneWidget);
   });

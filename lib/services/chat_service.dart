@@ -532,10 +532,44 @@ class ChatService with TimelineService, AlbumService {
     _scheduler.selfUserId = userIdHex;
   }
 
+  /// What the chat list and each chat last showed, so a chat opens
+  /// painted: its header photo and its messages in the first frame,
+  /// rather than initials and a spinner for the frames its queries take
+  /// ([shownChannel], [shownPage]). The live query replaces them a moment
+  /// later.
+  ///
+  /// ponytail: one page per chat opened this session, never dropped; an
+  /// LRU if a session ever opens hundreds of chats.
+  final Map<String, ChannelListEntry> _shownChannels = {};
+  final Map<String, List<MessageRow>> _shownPages = {};
+
+  final Map<String,
+          ({List<ChannelMemberRow> members, Map<String, String> names})>
+      _shownPeople = {};
+
+  ChannelListEntry? shownChannel(String channelId) =>
+      _shownChannels[channelId];
+  List<MessageRow>? shownPage(String channelId) => _shownPages[channelId];
+
+  /// A chat's members and everyone's names as its screen last read them
+  /// ([rememberPeople]): sender names, group events and the header's
+  /// member line read right from the first frame, not "Unknown" first.
+  ({List<ChannelMemberRow> members, Map<String, String> names})? shownPeople(
+          String channelId) =>
+      _shownPeople[channelId];
+  void rememberPeople(String channelId, List<ChannelMemberRow> members,
+          Map<String, String> names) =>
+      _shownPeople[channelId] = (members: members, names: names);
+
   /// Chat list hot path — SPIKE_A_SCHEMA.md §13.1 via
   /// [ChatStore.watchChannelList].
   Stream<List<ChannelListEntry>> watchChannels({int limit = 100}) =>
-      _store.watchChannelList(limit: limit);
+      _store.watchChannelList(limit: limit).map((rows) {
+        for (final r in rows) {
+          _shownChannels[r.channelId] = r;
+        }
+        return rows;
+      });
 
   /// Messages in one channel, newest-first, pending rows on top —
   /// SPIKE_A_SCHEMA.md §13.2 via [ChatStore.watchChannelMessages].
@@ -546,7 +580,9 @@ class ChatService with TimelineService, AlbumService {
     int limit = 200,
     MessageWindow? window,
   }) =>
-      _store.watchChannelMessages(channelId, limit: limit, window: window);
+      _store
+          .watchChannelMessages(channelId, limit: limit, window: window)
+          .map((rows) => _shownPages[channelId] = rows);
 
   /// §5.3 optimistic send.
   ///

@@ -2087,6 +2087,10 @@ class ChatStore {
     return controller.stream;
   }
 
+  /// Watchers whose re-query is in flight, each with whether another
+  /// change came in meanwhile ([_safeEmit]).
+  final Map<StreamController<Object?>, bool> _requerying = {};
+
   /// Re-query and emit, unless the stream or the database went away
   /// while the query was in flight.
   ///
@@ -2096,16 +2100,32 @@ class ChatStore {
   /// "This database has already been closed". Surfacing that as a
   /// stream error would make every watcher's last act an error the
   /// caller has no way to act on.
+  ///
+  /// Changes that come while a query runs make one more query after it,
+  /// not one each: a sync catching up writes message after message, and
+  /// a list on screen re-rendered for every one of them, rows hopping
+  /// through each state in between.
   Future<void> _safeEmit<T>(
     StreamController<T> controller,
     Future<T> Function() query,
   ) async {
-    if (controller.isClosed || !db.isOpen) return;
+    if (_requerying.containsKey(controller)) {
+      _requerying[controller] = true;
+      return;
+    }
     try {
-      final result = await query();
-      if (!controller.isClosed) controller.add(result);
-    } on DatabaseException {
-      if (db.isOpen) rethrow;
+      do {
+        _requerying[controller] = false;
+        if (controller.isClosed || !db.isOpen) return;
+        try {
+          final result = await query();
+          if (!controller.isClosed) controller.add(result);
+        } on DatabaseException {
+          if (db.isOpen) rethrow;
+        }
+      } while (_requerying[controller] ?? false);
+    } finally {
+      _requerying.remove(controller);
     }
   }
 

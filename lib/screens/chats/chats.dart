@@ -166,12 +166,18 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   rest: AppServicesProvider.maybeOf(context)?.restTransport),
               BackgroundAccessBanner(
                   push: AppServicesProvider.maybeOf(context)?.pushService),
-              // decision 219: whoever wants to chat, above the chats
-              if (!_searchOpen && selected.isEmpty)
-                InvitesRow(
+              // decision 219: whoever wants to chat, above the chats.
+              // Hidden, not removed, while selecting or searching: built
+              // again it started its query over and popped back in a
+              // frame late, pushing the list down.
+              Visibility(
+                visible: !_searchOpen && selected.isEmpty,
+                maintainState: true,
+                child: InvitesRow(
                   chatService: widget.chatService,
                   authService: widget.authService,
                 ),
+              ),
               Expanded(child: Builder(builder: (context) {
                 if (snapshot.connectionState == ConnectionState.waiting &&
                     !snapshot.hasData) {
@@ -199,9 +205,18 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       // WhatsApp: no lines between the rows
                       SliverList.builder(
                         itemCount: rows.length,
+                        // A row follows its chat when a new message moves
+                        // the chat up, instead of every row in between
+                        // being handed another chat's avatar and name.
+                        findChildIndexCallback: (key) {
+                          final i = rows.indexWhere(
+                              (e) => ValueKey(e.channelId) == key);
+                          return i < 0 ? null : i;
+                        },
                         itemBuilder: (ctx, i) {
                           final entry = rows[i];
                           return ChannelTile(
+                            key: ValueKey(entry.channelId),
                             entry: entry,
                             chatColors: chatColors,
                             displayName: entry.title,
