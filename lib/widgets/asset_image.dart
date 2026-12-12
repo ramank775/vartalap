@@ -26,6 +26,13 @@ class AssetImageView extends StatelessWidget {
   final Widget placeholder;
   final Widget? fallback;
 
+  /// The box's width in logical pixels: decoded to that, not to the
+  /// photo's own 2048 or 4096. A seventh of the memory and decode time,
+  /// so the image cache keeps a whole chat's photos and scrolling back
+  /// shows them at once instead of blank while they decode again. Null:
+  /// full size (the viewer, which zooms).
+  final double? decodeWidth;
+
   /// Injected by tests; defaults to the app-wide cache.
   final AssetCache? cache;
 
@@ -37,6 +44,7 @@ class AssetImageView extends StatelessWidget {
     this.width,
     this.height,
     this.fit = BoxFit.cover,
+    this.decodeWidth,
     this.cache,
   });
 
@@ -49,12 +57,12 @@ class AssetImageView extends StatelessWidget {
     // the FutureBuilder showed the placeholder for a frame: avatars and
     // photos flickered.
     final hit = c.peek(uri);
-    if (hit != null) return _image(hit);
+    if (hit != null) return _image(context, hit);
     return FutureBuilder<Uint8List?>(
       future: c.bytes(uri),
       builder: (context, snap) {
         final bytes = snap.data;
-        if (bytes != null) return _image(bytes);
+        if (bytes != null) return _image(context, bytes);
         if (snap.connectionState != ConnectionState.done) return placeholder;
         return fallback ?? placeholder;
       },
@@ -63,14 +71,47 @@ class AssetImageView extends StatelessWidget {
 
   // The same bytes object every time, so Image.memory's provider key stays
   // equal and the decoded image comes from the cache.
-  Widget _image(Uint8List bytes) => Image.memory(
+  Widget _image(BuildContext context, Uint8List bytes) => Image.memory(
         bytes,
         width: width,
         height: height,
         fit: fit,
+        cacheWidth: decodeCacheWidth(context, decodeWidth),
         gaplessPlayback: true,
+        // The placeholder until the first frame is decoded: a bare Image
+        // paints nothing meanwhile, a blank flash between the placeholder
+        // (an avatar's initials, a photo's grey box) and the photo.
+        frameBuilder: (_, child, frame, __) =>
+            frame == null ? placeholder : child,
         errorBuilder: (_, __, ___) => fallback ?? placeholder,
       );
+}
+
+/// A photo's width in a chat bubble, which it is decoded to there.
+const double kBubbleMediaWidth = 240;
+
+/// [width] logical pixels in device pixels, for `cacheWidth`; null for
+/// none (full size) or an unbounded width.
+int? decodeCacheWidth(BuildContext context, double? width) =>
+    width == null || !width.isFinite
+        ? null
+        : (width * MediaQuery.devicePixelRatioOf(context)).ceil();
+
+/// Image bytes carried inside a message (a video's thumbnail, a link
+/// preview's picture), keyed by [id] instead of by the bytes object.
+/// Every rebuild reads the message's protobuf again, so the bytes are
+/// equal but never identical: as a [MemoryImage] each rebuild was a new
+/// image, decoded again and cached again, crowding the photos out.
+class IdMemoryImage extends MemoryImage {
+  final String id;
+  const IdMemoryImage(this.id, super.bytes);
+
+  @override
+  bool operator ==(Object other) =>
+      other is IdMemoryImage && other.id == id && other.scale == scale;
+
+  @override
+  int get hashCode => Object.hash(id, scale);
 }
 
 /// Neutral block behind an image that hasn't loaded, so a bubble or a
@@ -204,8 +245,16 @@ class _AssetViewer extends StatelessWidget {
               uri: uri,
               cache: cache,
               fit: BoxFit.contain,
-              placeholder: const Center(
-                child: CircularProgressIndicator(color: Colors.white),
+              // The bubble's copy, decoded already, until the full size
+              // is: a chat photo opens at once and sharpens.
+              placeholder: AssetImageView(
+                uri: uri,
+                cache: cache,
+                fit: BoxFit.contain,
+                decodeWidth: kBubbleMediaWidth,
+                placeholder: const Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                ),
               ),
               fallback: const Center(
                 child: Icon(Icons.broken_image_outlined,

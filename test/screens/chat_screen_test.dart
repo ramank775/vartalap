@@ -196,6 +196,28 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
+  testWidgets('a chat opened again paints its messages in the first frame',
+      (tester) async {
+    await pumpChat(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settle(tester);
+
+    await tester.pumpWidget(MaterialApp(
+      home: ChatScreen(
+        channelId: channelId,
+        channelName: 'Peer',
+        channelKind: 'dm',
+        chatService: chat,
+        authService: _FakeAuthService(),
+      ),
+    ));
+    // No settle: this is the frame the route slides in with. It was a
+    // spinner, then the messages, a few frames later.
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('their message'), findsOneWidget);
+    await settle(tester);
+  });
+
   testWidgets('a bubble shows the server time, not the sender\'s clock',
       (tester) async {
     await pumpChat(tester);

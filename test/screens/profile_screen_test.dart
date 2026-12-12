@@ -304,7 +304,10 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byType(Avator));
-    await tester.pumpAndSettle();
+    // Not pumpAndSettle: the viewer's spinner turns until the photo is
+    // decoded, which never happens under fake async.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(find.text('Profile photo'), findsOneWidget);
     expect(find.byType(InteractiveViewer), findsOneWidget);
     expect(chat.assetsRead, 0, reason: 'nothing picked yet');

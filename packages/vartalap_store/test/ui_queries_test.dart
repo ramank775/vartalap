@@ -728,6 +728,43 @@ void main() {
     });
   });
 
+  test('a burst of changes re-queries once more, not once each', () async {
+    final store = await ChatStore.open(path: inMemoryDatabasePath);
+    addTearDown(store.close);
+    await store.insertChannel(
+      channelId: 'c-1',
+      kind: 'one_to_one',
+      ownerUserId: 'u-self',
+      createdAt: 100,
+    );
+    final seen = <int>[];
+    final sub =
+        store.watchChannelMessages('c-1').listen((rows) => seen.add(rows.length));
+    addTearDown(sub.cancel);
+    await _until(() => seen.isNotEmpty);
+    seen.clear();
+
+    // A sync catching up: one write, then change after change.
+    await _insertSentMessage(
+      store: store,
+      channelId: 'c-1',
+      messageId: 'm-0',
+      body: 'msg 0',
+      authorUserId: 'u-peer',
+      clientTimestampMs: 100,
+      serverTimestampMs: 1,
+    );
+    for (var i = 0; i < 20; i++) {
+      store.notifyChanged(const {'messages'});
+    }
+    await _until(() => seen.isNotEmpty);
+    await _pumpEventLoop();
+    await _pumpEventLoop();
+    expect(seen.last, 1, reason: 'it ends on the state after the burst');
+    expect(seen.length, lessThanOrEqualTo(3),
+        reason: '21 changes were 21 queries, and 21 re-renders of the list');
+  });
+
   group('markChannelRead', () {
     test('clears unread_count and points last_read_message_id at newest',
         () async {

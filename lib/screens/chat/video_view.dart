@@ -60,8 +60,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     final thumb = widget.video.thumbnail;
     final poster = thumb.isEmpty
         ? const SizedBox.expand()
-        : Image.memory(Uint8List.fromList(thumb),
-            fit: BoxFit.contain, gaplessPlayback: true);
+        // the bubble's decoded thumbnail, at once
+        : Image(
+            image: IdMemoryImage(widget.video.url, Uint8List.fromList(thumb)),
+            fit: BoxFit.contain,
+            gaplessPlayback: true);
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
