@@ -267,6 +267,23 @@ class SyncScheduler {
   }
 
   Future<void> _dispatchOne(OutboundOpRow op) async {
+    // Our notes chat ("Message yourself", a DM with ourselves): one phone
+    // per account (decision 183) leaves no other device to send it to, so
+    // the op is done here, offline too, and reads as read (WhatsApp).
+    // ponytail: linked devices would seal it to our other devices instead.
+    final self = selfUserId;
+    if (op.transport == OpTransport.ws &&
+        self != null &&
+        op.resourceId == dmChannelId(self, self)) {
+      final now = clock.nowMs();
+      await _onAck(AckFrame(
+          opId: op.opId, outcome: AckSuccess(serverTimestampMs: now)));
+      if (op.targetMessageId case final id? when op.kind == OpKind.chatPayload) {
+        await store.applyMessageStateChange(
+            messageId: id, newState: MessageState.read, changedAtMs: now);
+      }
+      return;
+    }
     final transport = switch (op.transport) {
       OpTransport.ws => wsTransport,
       OpTransport.rest => restTransport,

@@ -44,7 +44,7 @@ void main() {
   });
 
   test('a DM wears its member other than us, even when we are a contact; '
-      'our own notes chat wears us', () async {
+      'our own notes chat wears us, as "(You)"', () async {
     final store = await ChatStore.open(
         path: inMemoryDatabasePath, selfUserId: 'u-self');
     addTearDown(store.close);
@@ -82,19 +82,19 @@ void main() {
       expect(byId[id]!.avatarUrl, 'asha.jpg', reason: id);
       expect((await store.fetchChannel(id))!.title, 'Asha');
     }
-    expect(byId['c-notes']!.title, '@kiran');
+    expect(byId['c-notes']!.title, '@kiran (You)');
     expect(
         {
           for (final e in await store.fetchMemberChannels(userId: 'u-self'))
             e.channelId: e.title
         },
-        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': '@kiran'});
+        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': '@kiran (You)'});
     expect(
         {
           for (final s in await store.fetchStarredMessages())
             s.channel.channelId: s.channel.title
         },
-        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': '@kiran'});
+        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': '@kiran (You)'});
   });
 
   group('ChannelListEntry.title (AUTH_CONTRACT §2.4)', () {

@@ -288,6 +288,7 @@ class _ContactsTabState extends State<_ContactsTab>
       cooldown: !fresh,
     );
     _known = {for (final c in found) c.userId};
+    final me = widget.authService.currentUserId;
     // Someone on Vartalap with a second number (a landline) is not
     // invited: their saved name is already among the found.
     final onVartalap = {for (final c in found) c.phoneHash};
@@ -306,7 +307,16 @@ class _ContactsTabState extends State<_ContactsTab>
             ? bare
             : a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
-    return found;
+    // WhatsApp: we head the list, to message ourselves.
+    return [
+      if (me != null)
+        ContactRow(
+            userId: me,
+            displayName: widget.authService.selfName,
+            lastRefreshedMs: 0),
+      for (final c in found)
+        if (c.userId != me) c,
+    ];
   }
 
   /// The invite list under the same search: name or the number's digits.
@@ -571,7 +581,9 @@ class _ContactsTabState extends State<_ContactsTab>
         MaterialPageRoute(
           builder: (_) => ChatScreen(
             channelId: channelId,
-            channelName: contact.displayLabel,
+            channelName: contact.userId == localUserId
+                ? '${contact.displayLabel} (You)'
+                : contact.displayLabel,
             channelKind: 'dm',
             chatService: widget.chatService,
             authService: widget.authService,
@@ -654,6 +666,7 @@ class _ContactsTabState extends State<_ContactsTab>
                 onInvite: _invite,
                 query: _search.text.trim(),
                 actions: _searchActions(granted: true),
+                selfUserId: widget.authService.currentUserId,
               ),
             ),
           ],
@@ -683,6 +696,9 @@ class _ContactsList extends StatelessWidget {
   final String query;
   final List<Widget> actions;
 
+  /// Our row, "Name (You)".
+  final String? selfUserId;
+
   const _ContactsList({
     required this.contactsFuture,
     required this.creating,
@@ -695,6 +711,7 @@ class _ContactsList extends StatelessWidget {
     required this.onInvite,
     required this.query,
     required this.actions,
+    required this.selfUserId,
   });
 
   @override
@@ -831,6 +848,7 @@ class _ContactsList extends StatelessWidget {
                 final contact = contacts[i];
                 return _ContactTile(
                   contact: contact,
+                  self: contact.userId == selfUserId,
                   phone: phones[contact.phoneHash],
                   onTap: creating ? null : () => onTap(contact),
                 );
@@ -867,15 +885,22 @@ class _ContactTile extends StatelessWidget {
   /// The number as saved in the address book, if it is.
   final String? phone;
   final VoidCallback? onTap;
-  const _ContactTile({required this.contact, this.phone, this.onTap});
+
+  /// "Name (You)", to message ourselves.
+  final bool self;
+  const _ContactTile(
+      {required this.contact, this.phone, this.onTap, this.self = false});
 
   @override
   Widget build(BuildContext context) {
     final name = contact.displayLabel;
     // "Name (@username)"; just "@username" when that is all there is.
-    final title = contact.username != null && !name.startsWith('@')
-        ? '$name (@${contact.username})'
-        : name;
+    final title = self
+        ? '$name (You)'
+        : contact.username != null && !name.startsWith('@')
+            ? '$name (@${contact.username})'
+            : name;
+    final phone = self ? 'Message yourself' : this.phone;
     return ListTile(
       leading: Avator(
         text: name,
@@ -887,7 +912,7 @@ class _ContactTile extends StatelessWidget {
       subtitle: phone == null
           ? null
           : Text(
-              phone!,
+              phone,
               maxLines: 1,
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,

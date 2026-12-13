@@ -280,6 +280,11 @@ class AuthService {
   }
 
   String? get username => _username;
+
+  /// Our name on "Message yourself" (New chat, Forward to…).
+  String get selfName =>
+      _displayName ?? (_username == null ? 'You' : '@$_username');
+
   Stream<String?> get usernameChange => _usernameChange.stream;
 
   /// Best-effort uniqueness check against

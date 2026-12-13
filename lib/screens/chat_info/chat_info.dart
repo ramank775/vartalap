@@ -235,6 +235,14 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                         ),
                 );
 
+          // A 1:1's other person; none in our notes chat ("Message
+          // yourself"), which has nothing to verify, block or share.
+          final other = _isGroup ||
+                  peer!.userId.isEmpty ||
+                  peer.userId == localUserId
+              ? null
+              : peer;
+
           // Decision 81: the owner and every admin manage the group; a
           // plain member sees no controls at all.
           final canManage = _roleOf(members, localUserId) != 'member';
@@ -309,7 +317,10 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                           ? 'Group'
                           : _isGroup
                               ? 'Group · ${_memberCount(members.length)}'
-                              : peer!.contact?.tildeName ?? 'Direct message',
+                              : peer!.userId == localUserId
+                                  ? 'Message yourself'
+                                  : peer.contact?.tildeName ??
+                                      'Direct message',
                       style: textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -322,9 +333,9 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                 _MuteBar(label: muted),
                 const SizedBox(height: kSpaceSm),
               ],
-              if (!_isGroup) ...[
+              if (other != null) ...[
                 _sectionGap,
-                _DmIdentityBlock(peer: peer!),
+                _DmIdentityBlock(peer: other),
               ],
               _sectionGap,
               FutureBuilder<int>(
@@ -362,11 +373,11 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                 },
               ),
               // decision 233; a 1:1's waits for its peer
-              if (_isGroup || peer!.userId.isNotEmpty)
+              if (_isGroup || other != null)
                 AlbumsTile(
                   chatService: widget.chatService,
                   channelId: widget.channelId,
-                  peer: _isGroup ? null : peer!.userId,
+                  peer: other?.userId,
                 ),
               _InfoTile(
                 icon: muted == null
@@ -382,26 +393,26 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                 subtitle: _mediaLabel(_mediaVisible),
                 onTap: _pickMediaVisibility,
               ),
-              if (!_isGroup && peer!.userId.isNotEmpty)
+              if (other != null)
                 ContactLabelsTile(
-                    chatService: widget.chatService, userId: peer.userId),
-              if (!_isGroup && peer!.userId.isNotEmpty)
+                    chatService: widget.chatService, userId: other.userId),
+              if (other != null)
                 _InfoTile(
                   icon: Icons.lock_outline,
                   title: 'Encryption',
                   subtitle: 'Messages are end-to-end encrypted. Tap to verify.',
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => SecurityCodeScreen(
-                      name: peer.contact?.displayLabel ?? _name,
-                      number: widget.chatService.safetyNumber(peer.userId),
+                      name: other.contact?.displayLabel ?? _name,
+                      number: widget.chatService.safetyNumber(other.userId),
                     ),
                   )),
                 ),
-              if (!_isGroup && peer!.userId.isNotEmpty)
+              if (other != null)
                 LiveLocationControls(
                   channelId: widget.channelId,
-                  peerUserId: peer.userId,
-                  peerName: peer.contact?.displayLabel ?? _name,
+                  peerUserId: other.userId,
+                  peerName: other.contact?.displayLabel ?? _name,
                 ),
               if (left) ...[
                 _sectionGap,
@@ -459,16 +470,16 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                 onTap: () => _deleteChat(context, left: left),
               ),
               // WhatsApp's two red rows at the bottom (decision 219)
-              if (!_isGroup && peer!.userId.isNotEmpty) ...[
+              if (other != null) ...[
                 _sectionGap,
                 _InfoTile(
                   icon: Icons.block,
-                  title: _blocked.contains(peer.userId)
+                  title: _blocked.contains(other.userId)
                       ? 'Unblock $_name'
                       : 'Block $_name',
                   iconColor: scheme.error,
                   titleColor: scheme.error,
-                  onTap: () => _toggleBlock(peer.userId),
+                  onTap: () => _toggleBlock(other.userId),
                 ),
                 _InfoTile(
                   icon: Icons.thumb_down_outlined,
@@ -478,7 +489,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                   onTap: () => showReportDialog(
                     context,
                     chatService: widget.chatService,
-                    userId: peer.userId,
+                    userId: other.userId,
                     name: _name,
                     channelId: widget.channelId,
                   ),
