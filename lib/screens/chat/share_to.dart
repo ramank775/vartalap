@@ -153,6 +153,7 @@ Future<void> sendShared(
         builder: (_) => ForwardScreen(
           chatService: chatService,
           selfUserId: self,
+          selfName: authService.selfName,
           title: 'Send to…',
         ),
       ));

@@ -1,6 +1,6 @@
 /// "Forward to…" (WhatsApp's): the chats a forward may go to, with a
-/// search. Only groups we are in and people we are connected with
-/// (decision 219), recent chats first.
+/// search. Only groups we are in, people we are connected with
+/// (decision 219) and "Message yourself", recent chats first.
 library vartalap.screens.chat.forward;
 
 import 'package:flutter/material.dart';
@@ -18,6 +18,9 @@ typedef ForwardTarget = ({String channelId, String title, bool group});
 class ForwardScreen extends StatefulWidget {
   final ChatService chatService;
   final String selfUserId;
+
+  /// Our name on the "Message yourself" row.
+  final String selfName;
   final int limit;
   final String title;
 
@@ -25,6 +28,7 @@ class ForwardScreen extends StatefulWidget {
     super.key,
     required this.chatService,
     required this.selfUserId,
+    required this.selfName,
     this.limit = ChatService.maxForwardChats,
     this.title = 'Forward to…',
   });
@@ -54,7 +58,14 @@ class _ForwardScreenState extends State<ForwardScreen> {
     };
     final connected = await widget.chatService.connectedUsers();
     final blocked = await widget.chatService.watchBlocked().first;
+    final notes = dmChannelId(self, self);
     final rows = <_Row>[
+      (
+        target: (channelId: notes, title: widget.selfName, group: false),
+        avatarUrl: null,
+        peerUserId: self,
+        lastActivityMs: chats[notes]?.lastActivityMs ?? 0,
+      ),
       for (final c in chats.values)
         if (c.kind == 'group')
           (
@@ -253,7 +264,15 @@ class _ForwardScreenState extends State<ForwardScreen> {
             ),
         ],
       ),
-      title: Text(r.target.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Text(
+          r.peerUserId == widget.selfUserId
+              ? '${r.target.title} (You)'
+              : r.target.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis),
+      subtitle: r.peerUserId == widget.selfUserId
+          ? const Text('Message yourself')
+          : null,
       selected: picked,
       onTap: () => _toggle(r),
     );

@@ -467,6 +467,9 @@ class ChannelListEntry {
   /// carries their label for us rather than ours for them.
   final ContactRow? peerContact;
 
+  /// Our own notes chat ("Message yourself"): a 1:1 chat with ourselves.
+  final bool notes;
+
   /// Muted *right now*. An expired `muted_until_ms` reads as unmuted
   /// without needing a sweep job.
   bool isMutedAt(int nowMs) => mutedUntilMs != null && mutedUntilMs! > nowMs;
@@ -487,6 +490,7 @@ class ChannelListEntry {
     required this.lastMessageAuthor,
     required this.lastMessageTombstoned,
     this.peerContact,
+    this.notes = false,
   });
 
   /// The label to render for this row. Groups own their name; a DM
@@ -496,8 +500,10 @@ class ChannelListEntry {
   String get title {
     if (kind == 'one_to_one') {
       final resolved = peerContact?.displayLabel;
-      if (resolved != null && resolved != 'Unknown') return resolved;
-      return name ?? 'Unknown';
+      final label = resolved != null && resolved != 'Unknown'
+          ? resolved
+          : name ?? 'Unknown';
+      return notes ? '$label (You)' : label;
     }
     return name ?? 'Unnamed group';
   }

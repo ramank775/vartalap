@@ -1226,6 +1226,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
         builder: (_) => ForwardScreen(
           chatService: widget.chatService,
           selfUserId: self,
+          selfName: widget.authService.selfName,
           limit: many ? 1 : ChatService.maxForwardChats,
         ),
       ),
@@ -1844,7 +1845,15 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (widget.channelKind != 'group')
+                    if (_channel?.notes ?? false)
+                      Text(
+                        'Message yourself',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: onBar.withValues(alpha: 0.85),
+                        ),
+                      )
+                    else if (widget.channelKind != 'group')
                       PresenceLine(
                         chatService: widget.chatService,
                         channelId: widget.channelId,

@@ -123,6 +123,12 @@ class ChatStore {
            AND pm.removed_at IS NULL
          ORDER BY pm.user_id = ? LIMIT 1)''';
 
+  /// A DM's member when it has only one: us in our own notes chat (the
+  /// pair is the same user twice). Compared with [selfUserId] in Dart.
+  static const _soloMember = '''(SELECT MAX(pm.user_id)
+         FROM channel_members pm WHERE c.kind = 'one_to_one'
+           AND pm.channel_id = c.channel_id HAVING COUNT(*) = 1)''';
+
   /// Emits the set of table names touched by the most recent write.
   /// Callers typically `stream.where((tables) => tables.contains('x'))`.
   Stream<Set<String>> get tableChanges => _changes.stream;
@@ -2030,7 +2036,7 @@ class ChatStore {
              ct.username AS peer_username,
              ct.display_name AS peer_display_name,
              ct.contact_book_name AS peer_contact_book_name,
-             ct.user_id AS peer_user_id,
+             ct.user_id AS peer_user_id, $_soloMember AS solo_member,
              c.pinned, c.muted_until_ms,
              m.body AS last_message_preview,
              m.content_type AS last_message_content_type,
@@ -2489,7 +2495,7 @@ class ChatStore {
              ct.username AS peer_username,
              ct.display_name AS peer_display_name,
              ct.contact_book_name AS peer_contact_book_name,
-             ct.user_id AS peer_user_id,
+             ct.user_id AS peer_user_id, $_soloMember AS solo_member,
              c.pinned, c.muted_until_ms,
              m.body AS last_message_preview,
              m.content_type AS last_message_content_type,
@@ -2524,7 +2530,7 @@ class ChatStore {
              ct.username AS peer_username,
              ct.display_name AS peer_display_name,
              ct.contact_book_name AS peer_contact_book_name,
-             ct.user_id AS peer_user_id,
+             ct.user_id AS peer_user_id, $_soloMember AS solo_member,
              c.pinned, c.muted_until_ms,
              m.body AS last_message_preview,
              m.content_type AS last_message_content_type,
@@ -2575,7 +2581,7 @@ class ChatStore {
     return controller.stream;
   }
 
-  static ChannelListEntry _rowToChannelListEntry(Map<String, Object?> r) =>
+  ChannelListEntry _rowToChannelListEntry(Map<String, Object?> r) =>
       ChannelListEntry(
         channelId: r['channel_id'] as String,
         kind: r['kind'] as String,
@@ -2595,6 +2601,7 @@ class ChatStore {
         // Only the `one_to_one` subqueries above ever produce a peer;
         // the AUTH_CONTRACT §2.4 resolution itself stays in
         // ContactRow.displayLabel, this just supplies it the row.
+        notes: selfUserId != null && r['solo_member'] == selfUserId,
         peerContact: r['peer_user_id'] == null
             ? null
             : ContactRow(
@@ -3018,7 +3025,7 @@ class ChatStore {
     final rows = await db.rawQuery('''
       SELECT m.*, c.kind, c.name, c.last_activity_ms, c.unread_count,
              c.pinned, c.muted_until_ms,
-             ct.user_id AS peer_user_id,
+             ct.user_id AS peer_user_id, $_soloMember AS solo_member,
              ct.username AS peer_username,
              ct.display_name AS peer_display_name,
              ct.contact_book_name AS peer_contact_book_name
