@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show md5;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pointycastle/export.dart' show InvalidCipherTextException;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -247,6 +249,44 @@ void main() {
       final changed = Uint8List.fromList(sealed)..[40] ^= 1;
       expect(() => openSealedAttachment(key, changed),
           throwsA(isA<InvalidCipherTextException>()));
+    });
+
+    test('a file seals and opens a piece at a time to the same bytes, '
+        'never in place when changed', () {
+      final dir = Directory.systemTemp.createTempSync('seal');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      // around the 64 KB pieces and the cipher's 64-byte blocks
+      for (final size in [0, 1, 63, 64, 65, 65536, 65537, 200001]) {
+        final plain = Uint8List.fromList(List.generate(size, (i) => i % 253));
+        final source = File('${dir.path}/plain-$size')..writeAsBytesSync(plain);
+        final sealedPath = '${dir.path}/sealed-$size';
+
+        final (:key, md5: digest) = sealAttachmentFile(source.path, sealedPath);
+        final whole = sealAttachment(plain);
+        final sealed = File(sealedPath).readAsBytesSync();
+        expect([key, sealed], [whole.key, whole.sealed], reason: '$size bytes');
+        expect(digest, md5.convert(sealed).bytes);
+
+        final opened = '${dir.path}/opened-$size';
+        openSealedAttachmentFile(key, sealedPath, opened);
+        expect(File(opened).readAsBytesSync(), plain);
+      }
+
+      final sealed = File('${dir.path}/sealed-200001').readAsBytesSync();
+      final key = sealAttachment(Uint8List.fromList(
+              List.generate(200001, (i) => i % 253)))
+          .key;
+      for (final (name, bytes) in [
+        ('changed', Uint8List.fromList(sealed)..[100000] ^= 1),
+        ('cut short', sealed.sublist(0, sealed.length - 1)),
+      ]) {
+        final bad = File('${dir.path}/$name')..writeAsBytesSync(bytes);
+        final out = '${dir.path}/$name-opened';
+        expect(() => openSealedAttachmentFile(key, bad.path, out),
+            throwsA(isA<InvalidCipherTextException>()), reason: name);
+        expect([File(out).existsSync(), File('$out.part').existsSync()],
+            [false, false], reason: '$name: nothing left behind');
+      }
     });
 
     test('the key rides the url fragment; a plain url has none', () {

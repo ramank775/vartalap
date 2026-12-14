@@ -96,6 +96,7 @@ class AssetCache {
 
   final Map<String, Uint8List> _mem = {};
   final Map<String, Future<Uint8List?>> _inflight = {};
+  final Map<String, Future<String>> _fetching = {};
   Future<Directory>? _dir;
 
   AssetCache({required this.client});
@@ -126,19 +127,8 @@ class AssetCache {
         return _mem[uri] = await f.readAsBytes();
       }
       if (!uri.startsWith('http')) {
-        // A fileId, `#key` for an end-to-end encrypted one (decision
-        // 188): disk cache first (the opened bytes, by fileId), then
-        // presign + download + open.
-        final (:object, :key) = parseAttachmentUrl(uri);
-        final f = File('${(await dir).path}/$object');
-        if (await f.exists()) return _mem[uri] = await f.readAsBytes();
-        var bytes = await client.download(await client.downloadUrl(object));
-        if (key != null) {
-          final sealed = bytes;
-          bytes = await Isolate.run(() => openSealedAttachment(key, sealed));
-        }
-        await f.writeAsBytes(bytes, flush: true);
-        return _mem[uri] = bytes;
+        // A fileId: on disk first (an image's bytes are wanted in memory)
+        return _mem[uri] = await File(await _fetch(uri)).readAsBytes();
       }
       return _mem[uri] = await client.download(uri);
     } catch (_) {
@@ -158,11 +148,45 @@ class AssetCache {
   Future<String?> file(String uri) async {
     if (uri.startsWith('/')) return await File(uri).exists() ? uri : null;
     if (uri.isEmpty || uri.startsWith('http')) return null;
-    final f = File('${(await dir).path}/${parseAttachmentUrl(uri).object}');
-    if (await f.exists()) return f.path;
-    if (await bytes(uri) == null) return null;
-    _mem.remove(uri);
-    return f.path;
+    try {
+      return await _fetch(uri);
+    } catch (_) {
+      return null; // as [bytes]: a later call retries
+    }
+  }
+
+  /// The disk cache's file for a fileId [uri] (`#key` for an end-to-end
+  /// encrypted one, decision 188): the opened bytes, by fileId. One not
+  /// there yet is downloaded to a part file, opened file to file off the
+  /// UI isolate and only then put in place: never whole in memory, and a
+  /// cut-off or changed download never lands in the cache. One fetch per
+  /// file however many ask.
+  Future<String> _fetch(String uri) {
+    final (:object, :key) = parseAttachmentUrl(uri);
+    return _fetching[object] ??= () async {
+      final f = File('${(await dir).path}/$object');
+      if (await f.exists()) return f.path;
+      final part = File('${f.path}.download');
+      try {
+        await client.downloadFile(await client.downloadUrl(object), part.path);
+        if (key != null) {
+          await _openOffThread(key, part.path, f.path);
+        } else {
+          await part.rename(f.path);
+        }
+        return f.path;
+      } on Exception catch (e) {
+        print('Attachment $object: fetch failed: $e');
+        rethrow;
+      } finally {
+        if (await part.exists()) await part.delete();
+      }
+    }()
+        // a block: `remove` answers this very future, and waiting on it
+        // would never end
+        .whenComplete(() {
+      _fetching.remove(object);
+    });
   }
 
   /// Copy a picked file out of the picker's temp dir, which the OS is
@@ -190,6 +214,12 @@ class AssetCache {
     if (bytes != null) _mem[to] = bytes;
   }
 }
+
+/// [openSealedAttachmentFile] off the UI isolate. Top level, so the
+/// closure the isolate is sent holds these three values and nothing of a
+/// caller's (a cache's pending futures cannot be sent).
+Future<void> _openOffThread(Uint8List key, String from, String to) =>
+    Isolate.run(() => openSealedAttachmentFile(key, from, to));
 
 const _media = MethodChannel('vartalap/media');
 
@@ -405,20 +435,30 @@ Future<bool> openAttachment(
   required String mime,
 }) async {
   try {
-    final bytes = await cache.bytes(uri);
-    if (bytes == null) return false;
     final safe = safeFileName(name);
     final dir = await Directory(
       '${(await getTemporaryDirectory()).path}/open',
     ).create(recursive: true);
-    final file = await File('${dir.path}/$safe').writeAsBytes(bytes);
+    final to = '${dir.path}/$safe';
+    // the cached file copied under its name, never read into memory; a
+    // peer's http url has no disk copy, so its bytes
+    final cached = await cache.file(uri);
+    final File file;
+    if (cached != null) {
+      file = await File(cached).copy(to);
+    } else {
+      final bytes = await cache.bytes(uri);
+      if (bytes == null) return false;
+      file = await File(to).writeAsBytes(bytes);
+    }
     final opened = await const MethodChannel('vartalap/files')
         .invokeMethod<bool>('open', {
       'path': file.path,
       'mime': mime.isEmpty ? '*/*' : mime,
     });
     if (opened != true) {
-      await FilePicker.saveFile(fileName: safe, bytes: bytes, mimeType: mime.isEmpty ? 'application/octet-stream' : mime);
+      // the picker takes bytes: read only when no app opens it
+      await FilePicker.saveFile(fileName: safe, bytes: await file.readAsBytes(), mimeType: mime.isEmpty ? 'application/octet-stream' : mime);
     }
     return true;
   } catch (_) {

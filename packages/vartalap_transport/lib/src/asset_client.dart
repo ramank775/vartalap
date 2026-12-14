@@ -107,16 +107,24 @@ class AssetClient {
     await _put(url, chunks(), bytes.length, contentType, contentMd5);
   }
 
-  /// [putBytes] for a file on disk, read as the socket takes it: a video
-  /// is never whole in memory. Only for what goes unsealed (the Timeline,
-  /// albums); a chat attachment is sealed whole first.
+  /// [putBytes] for a file on disk, read as the socket takes it: never
+  /// whole in memory (a sealed attachment is sealed to a file first).
   Future<void> putFile({
     required String url,
     required String path,
     required String contentType,
+    String? contentMd5,
+    void Function(int sent, int total)? onProgress,
   }) async {
     final file = File(path);
-    await _put(url, file.openRead(), await file.length(), contentType, null);
+    final total = await file.length();
+    var sent = 0;
+    final body = file.openRead().map((chunk) {
+      sent += chunk.length;
+      onProgress?.call(sent, total);
+      return chunk;
+    });
+    await _put(url, body, total, contentType, contentMd5);
   }
 
   Future<void> _put(String url, Stream<List<int>> body, int length,
@@ -164,6 +172,24 @@ class AssetClient {
     final resp = await _client.get(Uri.parse(url));
     _assertOk(resp, 'download');
     return resp.bodyBytes;
+  }
+
+  /// [download] into the file at [path], a piece at a time: never whole in
+  /// memory. On disk (synced) once it returns; a part on failure.
+  Future<void> downloadFile(String url, String path) async {
+    final resp = await _client.send(http.Request('GET', Uri.parse(url)));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      _assertOk(await http.Response.fromStream(resp), 'download');
+    }
+    final out = await File(path).open(mode: FileMode.write);
+    try {
+      await for (final chunk in resp.stream) {
+        await out.writeFrom(chunk);
+      }
+      await out.flush();
+    } finally {
+      await out.close();
+    }
   }
 
   void _assertOk(http.Response resp, String method) {

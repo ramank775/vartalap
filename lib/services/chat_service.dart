@@ -40,6 +40,17 @@ import 'package:vartalap_transport/vartalap_transport.dart';
 part 'timeline.dart';
 part 'albums.dart';
 
+/// An attachment sealed file to file, off the UI isolate: never whole in
+/// memory ([AssetUploadTransport.seal]). Top level, so the closure the
+/// isolate is sent holds the path and nothing of the service's.
+Future<({Uint8List key, String sealed, Uint8List md5})> _sealOffThread(
+        String path) =>
+    Isolate.run(() {
+      final sealed = '$path.sealed';
+      final (:key, :md5) = sealAttachmentFile(path, sealed);
+      return (key: key, sealed: sealed, md5: md5);
+    });
+
 /// Build the WS_OP payload for an outbound text message — a
 /// `ChatPayload{TYPE_MESSAGE_CREATE}` protobuf (SYNC_PROTOCOL §6a.1,
 /// docs/proto/v3-chat-payload.proto). This is what the server and
@@ -2305,14 +2316,7 @@ class ChatService with TimelineService, AlbumService {
       onUploaded: _onAssetUploaded,
       onProgress: assets.reportUpload,
       // Off the UI isolate: about 40 ms a MB in pure Dart.
-      seal: (plain) => Isolate.run(() {
-        final (:key, :sealed) = sealAttachment(plain);
-        return (
-          key: key,
-          sealed: sealed,
-          md5: Uint8List.fromList(md5.convert(sealed).bytes),
-        );
-      }),
+      seal: _sealOffThread,
     );
   }
 

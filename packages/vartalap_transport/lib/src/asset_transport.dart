@@ -37,13 +37,14 @@ class AssetUploadTransport implements Transport {
       onUploaded;
 
   /// End-to-end encryption (decisions 188, 190) for a spec with `seal`:
-  /// the file's key, its sealed bytes and their MD5. The same file seals to
-  /// the same bytes, so an upload the server already holds is skipped; the
-  /// MD5 is signed into the upload url and the store checks the body.
-  /// Set by the app; unset, such a spec is refused rather than uploaded in
-  /// the clear.
-  final Future<({Uint8List key, Uint8List sealed, Uint8List md5})> Function(
-      Uint8List plain)? seal;
+  /// the file at the path sealed to a file of its own ([sealed], deleted
+  /// here once it is up), its key and the sealed bytes' MD5. The same file
+  /// seals to the same bytes, so an upload the server already holds is
+  /// skipped; the MD5 is signed into the upload url and the store checks
+  /// the body. Neither file is ever whole in memory. Set by the app;
+  /// unset, such a spec is refused rather than uploaded in the clear.
+  final Future<({Uint8List key, String sealed, Uint8List md5})> Function(
+      String path)? seal;
 
   /// How far the upload of the spec's `path` has got, 0 to 1, while its
   /// bytes go up (SYNC_PROTOCOL §25.4).
@@ -102,44 +103,58 @@ class AssetUploadTransport implements Transport {
 
   Future<void> _upload(String opId, Map<String, dynamic> spec) async {
     try {
-      final file = File(spec['path'] as String);
+      final path = spec['path'] as String;
+      // A missing file fails here, as a FileSystemException, before sealing.
+      await File(path).length();
       // `key` marks a spec queued before decision 190: sealed all the same.
       final sealIt = spec['seal'] == true || spec['key'] != null;
-      var bytes = await file.readAsBytes();
+      var upload = path;
       Uint8List? key;
       Uint8List? md5;
       if (sealIt) {
         final seal = this.seal;
         if (seal == null) throw StateError('No attachment sealer');
-        final sealed = await seal(bytes);
-        (key, bytes, md5) = (sealed.key, sealed.sealed, sealed.md5);
+        final sealed = await seal(path);
+        (key, upload, md5) = (sealed.key, sealed.sealed, sealed.md5);
       }
-      final presigned = await client.presignUpload(
-        // Ciphertext is opaque bytes to the server and the bucket.
-        ext: sealIt ? 'bin' : spec['ext'] as String,
-        category: spec['category'] as String? ?? 'message',
-        size: bytes.length,
-        md5: md5 == null
-            ? null
-            : [for (final b in md5) b.toRadixString(16).padLeft(2, '0')].join(),
-      );
-      if (!presigned.existing) {
-        await client.putBytes(
-          url: presigned.url,
-          bytes: bytes,
-          // The server's type, not ours: they disagree on anything its
-          // table lacks, and a mismatch fails the signature.
-          contentType: presigned.contentType ??
-              (sealIt ? 'application/octet-stream' : spec['mime'] as String),
-          contentMd5: md5 == null ? null : base64.encode(md5),
-          onProgress: onProgress == null
+      final String fileId;
+      try {
+        final presigned = await client.presignUpload(
+          // Ciphertext is opaque bytes to the server and the bucket.
+          ext: sealIt ? 'bin' : spec['ext'] as String,
+          category: spec['category'] as String? ?? 'message',
+          size: await File(upload).length(),
+          md5: md5 == null
               ? null
-              : (sent, total) =>
-                  onProgress!(spec['path'] as String, sent / total),
+              : [for (final b in md5) b.toRadixString(16).padLeft(2, '0')]
+                  .join(),
         );
-        await client.markUploaded(presigned.fileId);
+        fileId = presigned.fileId;
+        if (!presigned.existing) {
+          await client.putFile(
+            url: presigned.url,
+            path: upload,
+            // The server's type, not ours: they disagree on anything its
+            // table lacks, and a mismatch fails the signature.
+            contentType: presigned.contentType ??
+                (sealIt ? 'application/octet-stream' : spec['mime'] as String),
+            contentMd5: md5 == null ? null : base64.encode(md5),
+            onProgress: onProgress == null
+                ? null
+                : (sent, total) => onProgress!(path, sent / total),
+          );
+          await client.markUploaded(fileId);
+        }
+      } finally {
+        if (upload != path) {
+          try {
+            await File(upload).delete();
+          } on FileSystemException {
+            // already gone
+          }
+        }
       }
-      await onUploaded(opId, presigned.fileId, key);
+      await onUploaded(opId, fileId, key);
       _emit(opId, const AckSuccess());
     } on AuthClientException catch (e) {
       _emit(opId, classifyHttpStatus(e.statusCode, reason: e.errorCode));
