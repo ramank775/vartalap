@@ -9,6 +9,7 @@
 library vartalap.screens.chat_screen_test;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:fixnum/fixnum.dart' as fixnum;
 import 'package:flutter/material.dart';
@@ -22,10 +23,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/screens/albums/albums.dart';
 import 'package:vartalap/screens/chat/chat.dart';
 import 'package:vartalap/screens/chat/live_location.dart';
+import 'package:vartalap/screens/chat/share_to.dart' show kMaxShareFiles;
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/utils/rich_message.dart';
+import 'package:vartalap/widgets/asset_image.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_store/vartalap_store.dart';
@@ -1829,6 +1832,270 @@ void main() {
       expect(find.text('Forwarded many times'), findsOneWidget);
     });
   });
+
+  group('photos and videos sent together are one bubble (WhatsApp)', () {
+    // Tall enough that every row of these chats is built.
+    void tall(WidgetTester tester) {
+      tester.view.physicalSize = const Size(800, 4000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+    }
+
+    /// A row of the chat: a message's own, or a club's (by its oldest).
+    Finder row(String id) => find.byKey(ValueKey('swipe-$id'));
+
+    /// Which of [ids] have a row of their own.
+    List<String> rows(List<String> ids) => [
+          for (final id in ids)
+            if (row(id).evaluate().isNotEmpty) id
+        ];
+
+    /// A photo in [id]'s row, to press, drag or tap.
+    Finder tile(String id) =>
+        find.descendant(of: row(id), matching: find.byType(AspectRatio)).first;
+
+    final t0 = _seedBase + 1000; // after the two text seeds
+    const sec = 1000;
+
+    testWidgets(
+        'four or more from one sender, sent together, are one '
+        'bubble; three are not', (tester) async {
+      tall(tester);
+      final three = <String>[], six = <String>[];
+      await pumpChat(tester, seed: () async {
+        for (var k = 0; k < 3; k++) {
+          three.add(await _media(store, peerUserId, t0 + k * 5 * sec));
+        }
+        await _insert(store, 'between', localUserId, 'a break',
+            t0 + 20 * sec - _seedBase);
+        for (var k = 0; k < 6; k++) {
+          six.add(await _media(store, peerUserId, t0 + (30 + k * 10) * sec,
+              video: k == 1));
+        }
+      });
+
+      expect(rows(three), three, reason: 'three stay apart');
+      expect(rows(six), [six.first],
+          reason: 'six are one row, keyed by the oldest');
+      expect(find.text('+2'), findsOneWidget,
+          reason: 'four tiles show; the fourth says how many more');
+      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget,
+          reason: 'a video clubs too, its tile a frame with a play button');
+    });
+
+    testWidgets(
+        'another sender, over a minute between two, or a new day '
+        'breaks a run; a slow upload does not', (tester) async {
+      tall(tester);
+      final now = DateTime.fromMillisecondsSinceEpoch(_seedBase);
+      final midnight =
+          DateTime(now.year, now.month, now.day - 1).millisecondsSinceEpoch;
+      final other = <String>[], gap = <String>[], slow = <String>[];
+      final day = <String>[];
+      await pumpChat(tester, seed: () async {
+        // Someone else's photo in the middle.
+        for (final (k, who) in [
+          peerUserId,
+          peerUserId,
+          localUserId,
+          peerUserId,
+          peerUserId
+        ].indexed) {
+          other.add(await _media(store, who, t0 + k * 5 * sec));
+        }
+        await _insert(
+            store, 'b1', localUserId, 'a break', t0 + 30 * sec - _seedBase);
+        // 70 seconds between the second and the third.
+        for (final at in [40, 50, 120, 130]) {
+          gap.add(await _media(store, peerUserId, t0 + at * sec));
+        }
+        await _insert(
+            store, 'b2', localUserId, 'a break', t0 + 140 * sec - _seedBase);
+        // Sent two seconds apart, landing 100 seconds apart.
+        for (var k = 0; k < 4; k++) {
+          slow.add(await _media(store, peerUserId, t0 + (150 + k * 100) * sec,
+              sentMs: t0 + (150 + k * 2) * sec));
+        }
+        // Two before midnight, two after.
+        for (final at in [-20, -10, 10, 20]) {
+          day.add(await _media(store, peerUserId, midnight + at * sec));
+        }
+      });
+
+      expect(rows(other), other);
+      expect(rows(gap), gap);
+      expect(rows(day), day, reason: 'a date chip never splits a bubble');
+      expect(rows(slow), [slow.first],
+          reason: 'sent together, by when each was sent, not when it landed');
+    });
+
+    testWidgets(
+        'a long-press selects the whole club: a reaction goes on '
+        'each, Delete for me takes them all', (tester) async {
+      tall(tester);
+      final ids = <String>[];
+      await pumpChat(tester, seed: () async {
+        for (var k = 0; k < 4; k++) {
+          ids.add(await _media(store, peerUserId, t0 + k * sec));
+        }
+      });
+      Future<void> press() async {
+        await tester.longPress(tile(ids.first));
+        await settle(tester);
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      await press();
+      expect(find.text('4'), findsOneWidget);
+      expect(find.byTooltip('Reply'), findsOneWidget,
+          reason: 'a club replies as its newest');
+      expect(find.byTooltip('Forward'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('react-\u{1F44D}')));
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      final reacted = await q(tester, () => store.db.query('reactions'));
+      expect({for (final r in reacted) r['message_id']}, ids.toSet());
+      await settle(tester);
+      expect(find.text('\u{1F44D} 1'), findsOneWidget,
+          reason: 'one thumbs-up from me under the club, not four');
+
+      await press();
+      await tester.tap(find.byTooltip('Delete'));
+      await settle(tester);
+      await tester.tap(find.text('Delete for me'));
+      await untilGone(tester, row(ids.first));
+      for (final id in ids) {
+        expect(await q(tester, () => store.fetchMessage(id)), isNull);
+      }
+    });
+
+    testWidgets('a swipe on a club replies to its newest; "+2" opens all six',
+        (tester) async {
+      tall(tester);
+      final ids = <String>[];
+      await pumpChat(tester, seed: () async {
+        for (var k = 0; k < 6; k++) {
+          ids.add(await _media(store, peerUserId, t0 + k * sec));
+        }
+      });
+
+      await tester.drag(tile(ids.first), const Offset(120, 0));
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('📷 Photo'), findsOneWidget, reason: 'quoted');
+      await tester.enterText(find.byType(TextField), 'lovely');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await settle(tester);
+      final reply =
+          (await q(tester, () => store.fetchChannelMessages(channelId))).first;
+      expect(reply.body, 'lovely');
+      expect(reply.replyToMessageId, ids.last, reason: 'the newest');
+
+      await tester.tap(find.text('+2'));
+      await settle(tester);
+      // the page transition, so the chat under it is offstage
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('6 photos'), findsOneWidget);
+      expect(find.byType(AssetImageView), findsNWidgets(6));
+    });
+
+    testWidgets('opened at a photo inside a club, the club is what flashes',
+        (tester) async {
+      tall(tester);
+      final ids = <String>[];
+      final middle = _mediaIds.next(nowMs: t0 + 2 * sec);
+      await pumpChat(tester, initialMessageId: middle, seed: () async {
+        for (var k = 0; k < 4; k++) {
+          ids.add(await _media(store, peerUserId, t0 + k * sec,
+              id: k == 2 ? middle : null));
+        }
+      });
+      final bubble = tester.widget<AnimatedContainer>(find
+          .descendant(
+              of: row(ids.first), matching: find.byType(AnimatedContainer))
+          .first);
+      expect((bubble.decoration as BoxDecoration?)?.color,
+          isNot(Colors.transparent));
+    });
+
+    testWidgets(
+        'Attach › Gallery picks several; each goes as its own '
+        'message, in order, the caption with the first, and they club',
+        (tester) async {
+      tall(tester);
+      final tmp = Directory.systemTemp.createTempSync('media_club');
+      final dirProvider = AssetCache.dirProvider;
+      AssetCache.dirProvider = () async => Directory('${tmp.path}/assets');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const picker = MethodChannel('plugins.flutter.io/image_picker');
+      const media = MethodChannel('vartalap/media');
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(picker, null);
+        messenger.setMockMethodCallHandler(media, null);
+        AssetCache.dirProvider = dirProvider;
+        tmp.deleteSync(recursive: true);
+      });
+      final names = ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg'];
+      final picked = [
+        for (final n in names)
+          (File('${tmp.path}/$n')..writeAsBytesSync(onePixelPng)).path,
+      ];
+      Map<Object?, Object?>? asked;
+      messenger.setMockMethodCallHandler(picker, (call) async {
+        asked = call.arguments as Map;
+        return call.method == 'pickMedia' ? picked : null;
+      });
+      // The Android side of preparePhoto (MediaPrep.kt).
+      messenger.setMockMethodCallHandler(media, (call) async {
+        if (call.method != 'photo') return null;
+        File((call.arguments as Map)['out'] as String)
+            .writeAsBytesSync(onePixelPng);
+        return [4, 3];
+      });
+      await pumpChat(tester, kind: 'group', seed: joinGroup);
+
+      await tester.tap(find.byTooltip('Attach'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Gallery'));
+      await settle(tester);
+      // the page transition, so the chat under it is offstage
+      await tester.pump(const Duration(seconds: 1));
+      expect(asked?['allowMultiple'], isTrue);
+      expect(asked?['limit'], kMaxShareFiles);
+
+      await tester.enterText(find.byType(TextField), 'Goa');
+      await tester.tap(find.bySemanticsLabel('Send'));
+      // Each file is synced to disk before it is queued: real I/O.
+      var sent = <MessageRow>[];
+      for (var i = 0; i < 30 && sent.length < 5; i++) {
+        await settle(tester);
+        sent = [
+          for (final m
+              in (await q(tester, () => store.fetchChannelMessages(channelId)))
+                  .reversed)
+            if (m.attachments != null) m,
+        ];
+      }
+      expect([
+        for (final m in sent)
+          pb.ChatPayload.fromBuffer(m.attachments!).attachments.single.filename
+      ], names);
+      expect([for (final m in sent) m.body], ['Goa', null, null, null, null]);
+
+      await settle(tester);
+      expect(rows([for (final m in sent) m.messageId]),
+          [sent[0].messageId, sent[1].messageId],
+          reason: 'the captioned first on its own, the other four one bubble');
+      expect(
+          find.byWidgetPredicate((w) =>
+              w is CircularProgressIndicator && w.semanticsLabel == 'Sending'),
+          findsNWidgets(5),
+          reason: 'each going up, each with its own ring');
+    });
+  });
 }
 
 Future<void> _insertWithAttachment(
@@ -1931,4 +2198,46 @@ class _StubTransport implements Transport {
 
   @override
   Future<void> send(OutboundFrame frame) async {}
+}
+
+/// Mints the ids of [_media]'s messages, as the sender's phone would.
+final _mediaIds = Uuid7Gen(userIdBits: 0xBBBBBBBBB);
+
+/// A photo (or a video with its first frame) [author] sent at [atMs]
+/// without a caption: what a club is made of. Its id is minted at
+/// [sentMs], [atMs] unless the upload took a while.
+Future<String> _media(
+  ChatStore store,
+  String author,
+  int atMs, {
+  int? sentMs,
+  bool video = false,
+  String? id,
+}) async {
+  final messageId = id ?? _mediaIds.next(nowMs: sentMs ?? atMs);
+  final mime = video ? 'video/mp4' : 'image/jpeg';
+  await store.applyInboundMessage(
+    localUserId: localUserId,
+    channelId: channelId,
+    opId: 'seed-$messageId',
+    messageId: messageId,
+    senderUserId: author,
+    body: null,
+    contentType: mime,
+    attachments: pb.ChatPayload(attachments: [
+      pb.Attachment(
+        url: 'https://example.invalid/$messageId',
+        mimeType: mime,
+        width: 4,
+        height: 3,
+        thumbnail: video ? onePixelPng : null,
+      ),
+    ]).writeToBuffer(),
+    forwardSource: null,
+    replyToMessageId: null,
+    clientTimestampMs: atMs,
+    serverTimestampMs: atMs,
+    nowMs: atMs,
+  );
+  return messageId;
 }

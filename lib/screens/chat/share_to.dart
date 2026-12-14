@@ -14,6 +14,7 @@ import 'package:vartalap/screens/chat/forward.dart';
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart'
     show sealedAttachmentOverhead;
 import 'package:vartalap_transport/vartalap_transport.dart' show AssetClient;
@@ -127,8 +128,8 @@ bool isSharedMedia(String path) {
 /// (back there returns to the picker). One chat opens with any shared text
 /// in its composer; several get it as a message and the chat list shows.
 /// The files are sent after the screen moves on, through the attach
-/// path's [prepareAttachment] and [ChatService.sendAttachment]. [share]'s
-/// copies are deleted at the end, whatever happens.
+/// sheet's [sendFiles]. [share]'s copies are deleted at the end, whatever
+/// happens.
 Future<void> sendShared(
   NavigatorState navigator,
   SharedItems share, {
@@ -194,9 +195,8 @@ Future<void> sendShared(
   }
 }
 
-/// Each file prepared once, then sent to every target in turn; the
-/// caption with the first. Text goes as a message only to several chats
-/// (one chat has it in its composer).
+/// The files, then any text: text goes as a message only to several
+/// chats (one chat has it in its composer).
 Future<void> _send(
   ChatService chat,
   String self,
@@ -205,20 +205,51 @@ Future<void> _send(
   AttachmentChoice? choice,
   void Function(String) say,
 ) async {
-  for (final (i, source) in share.paths.indexed) {
+  await sendFiles(chat,
+      self: self,
+      paths: share.paths,
+      channelIds: [for (final t in targets) t.channelId],
+      choice: choice,
+      say: say);
+  if (targets.length > 1 && share.text.isNotEmpty) {
+    for (final t in targets) {
+      await chat.sendMessage(
+          channelId: t.channelId, body: share.text, authorUserId: self);
+    }
+  }
+}
+
+/// The one way files are sent, from the attach sheet and from share-to:
+/// each of [paths] made ready once ([prepareAttachment]) and sent to every
+/// chat in [channelIds], in order, each its own message; the caption and
+/// [replyToMessageId] go with the first. A photo or video goes as media
+/// unless [media] is false (a file picked as a file goes byte for byte).
+/// One that can't go is skipped, [say]ing why.
+Future<void> sendFiles(
+  ChatService chat, {
+  required String self,
+  required List<String> paths,
+  required List<String> channelIds,
+  required AttachmentChoice? choice,
+  required void Function(String) say,
+  bool media = true,
+  String? replyToMessageId,
+}) async {
+  for (final (i, source) in paths.indexed) {
     try {
       final file = await prepareAttachment(chat.assets, source,
-          media: isSharedMedia(source),
+          media: media && isSharedMedia(source),
           hd: choice?.hd ?? false,
           edit: choice?.edits[source],
           trim: choice?.trims[source]);
       final caption = i == 0 ? choice?.caption ?? '' : '';
-      for (final t in targets) {
+      for (final id in channelIds) {
         await chat.sendAttachment(
-          channelId: t.channelId,
+          channelId: id,
           authorUserId: self,
           path: file.path,
           caption: caption.isEmpty ? null : caption,
+          replyToMessageId: i == 0 ? replyToMessageId : null,
           width: file.width,
           height: file.height,
           durationMs: file.durationMs,
@@ -226,15 +257,11 @@ Future<void> _send(
         );
       }
     } on ArgumentError catch (e) {
+      logFailure('Send file', e);
       say('${source.split('/').last}: ${e.message}');
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Send file', e, st);
       say("Couldn't send ${source.split('/').last}");
-    }
-  }
-  if (targets.length > 1 && share.text.isNotEmpty) {
-    for (final t in targets) {
-      await chat.sendMessage(
-          channelId: t.channelId, body: share.text, authorUserId: self);
     }
   }
 }
