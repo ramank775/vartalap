@@ -5,8 +5,11 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/config/config_store.dart';
 import 'package:vartalap/screens/chats/chats.dart';
@@ -396,6 +399,48 @@ void main() {
     expect(svc.calls.last, 'post(, [/photos/a.jpg, /videos/clip.mp4], null)');
   });
 
+  testWidgets(
+      'a video in a post has the chat\'s trim bar: the part chosen is the '
+      'part posted', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('composer_test');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final clip = '${dir.path}/clip.mp4';
+    File(clip).writeAsBytesSync(List.filled(4000, 0));
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('vartalap/media'), (call) async {
+      File((call.arguments as Map)['out'] as String)
+          .writeAsBytesSync(base64Decode(_png));
+      return {'width': 640, 'height': 360, 'durationMs': 30000};
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('vartalap/media'), null));
+    final svc = _FakeChat();
+    await _pump(
+        tester,
+        PostComposerScreen(
+          chatService: svc,
+          photo: true,
+          pickPhotos: (camera, max) async => [clip],
+        ));
+    await tester.tap(find.text('Choose from gallery'));
+    // the first frame is written and read back as real file I/O
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(find.textContaining('00:00 – 00:30'), findsOneWidget,
+        reason: 'all of it, untouched');
+    tester
+        .widget<RangeSlider>(find.byType(RangeSlider))
+        .onChanged!(const RangeValues(5000, 12000));
+    await tester.pump();
+    expect(find.textContaining('00:05 – 00:12'), findsOneWidget);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(svc.trims, {clip: (5000, 12000)});
+  });
+
   testWidgets('a video in the feed that cannot be had says so',
       (tester) async {
     final svc = _FakeChat()
@@ -662,6 +707,7 @@ class _FakeChat implements ChatService {
       ].toSet().toList();
 
   (int?, String?)? style;
+  Map<String, (int, int)>? trims;
 
   @override
   Future<TimelinePost> postToTimeline({
@@ -670,9 +716,11 @@ class _FakeChat implements ChatService {
     Set<int>? labelIds,
     int? color,
     String? font,
+    Map<String, (int, int)> trims = const {},
   }) async {
     calls.add('post($body, $photoPaths, $labelIds)');
     style = (color, font);
+    this.trims = trims;
     return const TimelinePost(postId: 'p', author: _me, createdAt: 3);
   }
 
@@ -688,3 +736,6 @@ class _FakeChat implements ChatService {
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
 }
+
+const _png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+    'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';

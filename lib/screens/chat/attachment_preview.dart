@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -59,17 +58,14 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
   /// A video's first frame, as its bubble will show it (decision 240),
   /// and its length. ponytail: made again on send; pass it along if that
   /// ever shows.
-  final _thumbs = <String, Future<({int durationMs, Uint8List jpeg})?>>{};
-  Future<({int durationMs, Uint8List jpeg})?> _thumb(String video) =>
-      _thumbs[video] ??= videoThumbnail(video)
-          .then((t) =>
-              t == null ? null : (durationMs: t.durationMs, jpeg: t.jpeg));
+  final _thumbs = <String,
+      Future<({Uint8List jpeg, int width, int height, int durationMs})?>>{};
+  Future<({Uint8List jpeg, int width, int height, int durationMs})?> _thumb(
+          String video) =>
+      _thumbs[video] ??= videoThumbnail(video);
 
   final _edits = <String, PhotoEdit>{};
   final _trims = <String, (int, int)>{};
-
-  /// Per video: its length and the longest part of it that fits.
-  final _fits = <String, (int, int)>{};
 
   @override
   void dispose() {
@@ -77,12 +73,9 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
     super.dispose();
   }
 
+  // A video too long to send whole whose bar was never moved goes as
+  // the first part that fits ([videoToSend]).
   void _send() {
-    // A video too big to send whole goes as the first part that fits,
-    // when its bar was never moved.
-    for (final MapEntry(key: path, value: (length, longest)) in _fits.entries) {
-      if (longest < length) _trims.putIfAbsent(path, () => (0, longest));
-    }
     Navigator.of(context).pop<AttachmentChoice>((
       caption: _caption.text.trim(),
       hd: _hd,
@@ -169,7 +162,16 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
                             ),
                           ),
                           if ((snap.data?.durationMs ?? 0) > 0)
-                            _trimBar(path, snap.data!.durationMs),
+                            VideoTrimBar(
+                              path: path,
+                              length: snap.data!.durationMs,
+                              width: snap.data!.width,
+                              height: snap.data!.height,
+                              trim: _trims[path],
+                              onChanged: (t) => setState(() => t == null
+                                  ? _trims.remove(path)
+                                  : _trims[path] = t),
+                            ),
                         ],
                       ),
                     )
@@ -243,51 +245,6 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  /// WhatsApp's trim bar, as a range under the video: what part of it
-  /// goes, and about how big that is. A video over the limit can only be
-  /// trimmed to a part that fits, starting with the first such part.
-  Widget _trimBar(String path, int length) {
-    final size = File(path).lengthSync();
-    final longest =
-        size <= kVideoFitBytes ? length : length * kVideoFitBytes ~/ size;
-    _fits[path] = (length, longest);
-    final (start, end) = _trims[path] ?? (0, math.min(length, longest));
-    final style = const TextStyle(color: Colors.white70, fontSize: 13);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(kSpaceSm, kSpaceSm, kSpaceSm, 0),
-      child: Column(
-        children: [
-          RangeSlider(
-            values: RangeValues(start.toDouble(), end.toDouble()),
-            max: length.toDouble(),
-            onChanged: (v) {
-              var (s, e) = (v.start.round(), v.end.round());
-              if (e - s > longest) {
-                // the end that moved drags the other along
-                s != start ? e = s + longest : s = e - longest;
-              }
-              setState(() => s == 0 && e == length
-                  ? _trims.remove(path)
-                  : _trims[path] = (s, e));
-            },
-          ),
-          Text(
-            '${mmss(Duration(milliseconds: start))} – '
-            '${mmss(Duration(milliseconds: end))} · about '
-            '${humanFileSize(size * (end - start) ~/ length)}',
-            style: style,
-          ),
-          if (longest < length)
-            Text(
-              'Too big to send whole: up to '
-              '${mmss(Duration(milliseconds: longest))} of it fits',
-              style: style,
-            ),
-        ],
       ),
     );
   }
@@ -395,9 +352,10 @@ typedef PreparedFile = ({
 /// temp folder (the upload may not run for hours). [media] (camera,
 /// gallery, a shared photo or video): a photo is sized for sending, HD
 /// on request (decision 130) and cut and turned as [edit] says, a video
-/// is cut to [trim] (decision 290) and gets its first frame. Anything
-/// else goes byte for byte. Sizes let the bubble keep its shape before
-/// the bytes land; an audio file's length shows before it plays.
+/// is compressed ([videoToSend]), cut to [trim] (decision 290), and gets
+/// its first frame. Anything else goes byte for byte. Sizes let the
+/// bubble keep its shape before the bytes land; an audio file's length
+/// shows before it plays.
 Future<PreparedFile> prepareAttachment(AssetCache assets, String sourcePath,
     {required bool media,
     bool hd = false,
@@ -408,8 +366,8 @@ Future<PreparedFile> prepareAttachment(AssetCache assets, String sourcePath,
   final ready = photo
       ? await preparePhoto(assets, sourcePath, hd: hd, edit: edit)
       : null;
-  final cut = media && trim != null && mime.startsWith('video/')
-      ? await trimVideo(assets, sourcePath, trim.$1, trim.$2)
+  final cut = media && mime.startsWith('video/')
+      ? await videoToSend(assets, sourcePath, trim: trim)
       : null;
   final path = ready?.path ?? cut ?? await assets.importPicked(sourcePath);
   var (width, height, durationMs) = (ready?.width ?? 0, ready?.height ?? 0, 0);
@@ -449,5 +407,75 @@ Future<(int, int)?> _decodeSize(String path) async {
     return size;
   } catch (_) {
     return null;
+  }
+}
+
+/// WhatsApp's trim bar, as a range under a video [length] ms long: what
+/// part of it goes ([trim], start and end in ms; null for all of it or,
+/// when it is too long, the first part that fits) and about how big that
+/// is once compressed ([videoToSend]). A video too long to fit even
+/// compressed can only be trimmed to a part that fits. Used by the chat's
+/// send preview and the Timeline composer; [onChanged] null disables it.
+class VideoTrimBar extends StatelessWidget {
+  final String path;
+  final int length;
+  final int width;
+  final int height;
+  final (int, int)? trim;
+  final ValueChanged<(int, int)?>? onChanged;
+
+  const VideoTrimBar({
+    super.key,
+    required this.path,
+    required this.length,
+    required this.width,
+    required this.height,
+    required this.trim,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final size = File(path).lengthSync();
+    final asIs = sendVideoAsIs(size, length, width, height);
+    final longest = asIs || length < kVideoLongestMs ? length : kVideoLongestMs;
+    final (start, end) = trim ?? (0, longest);
+    final style = const TextStyle(color: Colors.white70, fontSize: 13);
+    final changed = onChanged;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(kSpaceSm, kSpaceSm, kSpaceSm, 0),
+      child: Column(
+        children: [
+          RangeSlider(
+            values: RangeValues(start.toDouble(), end.toDouble()),
+            max: length.toDouble(),
+            onChanged: changed == null
+                ? null
+                : (v) {
+                    var (s, e) = (v.start.round(), v.end.round());
+                    if (e - s > longest) {
+                      // the end that moved drags the other along
+                      s != start ? e = s + longest : s = e - longest;
+                    }
+                    changed(s == 0 && e == length ? null : (s, e));
+                  },
+          ),
+          Text(
+            '${mmss(Duration(milliseconds: start))} – '
+            '${mmss(Duration(milliseconds: end))} · about '
+            '${humanFileSize(asIs
+                ? size * (end - start) ~/ length
+                : videoBytes(videoBitrate(end - start), end - start))}',
+            style: style,
+          ),
+          if (longest < length)
+            Text(
+              'Too big to send whole: up to '
+              '${mmss(Duration(milliseconds: longest))} of it fits',
+              style: style,
+            ),
+        ],
+      ),
+    );
   }
 }

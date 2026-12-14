@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/chat/attachment_preview.dart';
-import 'package:vartalap/services/asset_cache.dart' show kVideoFitBytes;
+import 'package:vartalap/services/asset_cache.dart'
+    show kVideoFitBytes;
 import 'package:vartalap/widgets/photo_editor.dart';
 
 /// The caption and HD of what the preview popped.
@@ -82,8 +83,8 @@ void main() {
   });
 
   testWidgets(
-      'a video too big to send whole goes as the first part that fits '
-      '(decision 290)', (tester) async {
+      'a video too long to send whole, even compressed, goes as the first '
+      'part that fits (decision 290)', (tester) async {
     final clip = '${dir.path}/clip.mp4';
     // twice what fits, without writing it all
     File(clip).openSync(mode: FileMode.write)
@@ -94,7 +95,7 @@ void main() {
         const MethodChannel('vartalap/media'), (call) async {
       final args = call.arguments as Map;
       File(args['out'] as String).writeAsBytesSync(base64Decode(_png));
-      return {'width': 640, 'height': 360, 'durationMs': 100000};
+      return {'width': 640, 'height': 360, 'durationMs': 200000};
     });
     final popped = await _open(tester, clip);
     // the first frame is written and read back as real file I/O
@@ -103,11 +104,15 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
       await tester.pump();
     }
-    expect(find.textContaining('Too big to send whole: up to 00:50'),
+    // compressed at the lowest bitrate, about 1:40 of it fits
+    expect(find.textContaining('Too big to send whole: up to 01:40'),
         findsOneWidget);
+    expect(find.textContaining('00:00 – 01:40 · about 2'), findsOneWidget,
+        reason: 'the size it will be, compressed: about 20 MB');
     await tester.tap(find.bySemanticsLabel('Send'));
     await tester.pumpAndSettle();
-    expect(popped.single!.trims, {clip: (0, 50000)});
+    expect(popped.single!.trims, isEmpty,
+        reason: 'untouched: videoToSend sends the first part that fits');
   });
 
   test('the crop frame stays inside the photo, square when it must be', () {

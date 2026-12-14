@@ -294,6 +294,140 @@ Future<String?> trimVideo(
   return null;
 }
 
+/// A video is sent smaller (WhatsApp's way): H.264 at most this many
+/// pixels on its long side, ...
+const kVideoMaxSide = 1280;
+
+/// ... at the bitrate that fits it in [kVideoFitBytes], kept between these
+/// (bits a second); one too long even at the lowest is cut to what fits.
+const kVideoMaxBitrate = 4000000;
+const kVideoMinBitrate = 1500000;
+
+/// What a video's sound is taken to need: it is copied as it is, and
+/// phones record it at 128-256 kbps.
+const kVideoAudioBitrate = 192000;
+
+/// Room for the encoder going over the bitrate it was asked for.
+const kVideoBitrateMargin = 0.9;
+
+/// The bitrate [lengthMs] of video is compressed at.
+int videoBitrate(int lengthMs) => lengthMs <= 0
+    ? kVideoMaxBitrate
+    : (kVideoFitBytes * 8000 * kVideoBitrateMargin / lengthMs -
+            kVideoAudioBitrate)
+        .floor()
+        .clamp(kVideoMinBitrate, kVideoMaxBitrate);
+
+/// About how big [lengthMs] of video compressed at [bitrate] comes out.
+int videoBytes(int bitrate, int lengthMs) =>
+    (bitrate + kVideoAudioBitrate) * lengthMs ~/ 8000;
+
+/// The longest a compressed video can be: what fits at [kVideoMinBitrate].
+final int kVideoLongestMs = (kVideoFitBytes *
+        8000 *
+        kVideoBitrateMargin /
+        (kVideoMinBitrate + kVideoAudioBitrate))
+    .floor();
+
+/// Whether a video of [size] bytes, [durationMs] long, [width] x [height]
+/// is sent as it is: it fits, and it is no bigger than [kVideoMaxSide]
+/// nor heavier than [kVideoMaxBitrate], or compressing would not make it
+/// smaller (a 1080p one at 3 Mbps). One of unknown length is.
+bool sendVideoAsIs(int size, int durationMs, int width, int height) {
+  if (size > kVideoFitBytes) return false;
+  if (durationMs <= 0) return true;
+  return (width <= kVideoMaxSide &&
+          height <= kVideoMaxSide &&
+          size * 8000 / durationMs <= kVideoMaxBitrate) ||
+      size <= videoBytes(videoBitrate(durationMs), durationMs);
+}
+
+/// [video] from [startMs] to [endMs] compressed at [bitrate] (MediaPrep.kt)
+/// as a new MP4 in [cache]'s durable folder, or null when the phone cannot.
+Future<String?> compressVideo(AssetCache cache, String video,
+    {int startMs = 0, required int endMs, required int bitrate}) async {
+  final name = video.split('/').last;
+  final dot = name.lastIndexOf('.');
+  final out = await cache
+      .durablePath('${dot > 0 ? name.substring(0, dot) : name}-small.mp4');
+  try {
+    final size = await _media.invokeMethod<int>('compressVideo', {
+      'path': video,
+      'out': out,
+      'startMs': startMs,
+      'endMs': endMs,
+      'maxSide': kVideoMaxSide,
+      'bitrate': bitrate,
+    });
+    if (size != null && size > 0) return out;
+  } on Exception catch (e) {
+    if (e is PlatformException) {
+      debugPrint('Video compression failed: ${e.message}');
+    }
+  }
+  final file = File(out);
+  if (await file.exists()) await file.delete();
+  return null;
+}
+
+/// [video] made ready to send: compressed unless [sendVideoAsIs], to
+/// [trim] (start and end, ms) or, when too long, the longest part that
+/// fits. When the phone cannot compress it, it is cut as before (decision
+/// 290): to [trim] and to what fits as it is. The new file, or null to
+/// send [video] as it is. Logs one line, starting with [what], when it
+/// does anything.
+Future<String?> videoToSend(AssetCache cache, String video,
+    {(int, int)? trim, String what = 'Video'}) async {
+  final size = await File(video).length();
+  final info = await videoThumbnail(video);
+  final length = info?.durationMs ?? 0;
+  final (width, height) = (info?.width ?? 0, info?.height ?? 0);
+  String mbps(int bytes, int ms) =>
+      ms <= 0 ? '? Mbps' : '${(bytes * 8 / ms / 1000).toStringAsFixed(1)} Mbps';
+  void log(String outcome) => print('$what: a video of ${size >> 10} KB, '
+      '${width}x$height, ${mbps(size, length)}, $length ms: $outcome');
+
+  final asIs = sendVideoAsIs(size, length, width, height);
+  if (length <= 0) {
+    if (!asIs) log('its length could not be read');
+    return null;
+  }
+  final (start, end) =
+      trim ?? (0, asIs || length < kVideoLongestMs ? length : kVideoLongestMs);
+  var outcome = '';
+  if (!asIs) {
+    final watch = Stopwatch()..start();
+    final out = await compressVideo(cache, video,
+        startMs: start, endMs: end, bitrate: videoBitrate(end - start));
+    // Read back as the bubble will, and under the limit, or it does not go.
+    final done = out == null ? null : await videoThumbnail(out);
+    final bytes = out == null ? 0 : await File(out).length();
+    if (done != null &&
+        done.durationMs > 0 &&
+        bytes + sealedAttachmentOverhead <= AssetClient.maxUploadBytes) {
+      log('compressed to ${bytes >> 10} KB, ${done.width}x${done.height}, '
+          '${mbps(bytes, done.durationMs)}, ${done.durationMs} ms '
+          'in ${watch.elapsedMilliseconds} ms');
+      return out;
+    }
+    if (out != null) await File(out).delete();
+    outcome = 'could not be compressed; ';
+  }
+  final fits =
+      size <= kVideoFitBytes ? length : length * kVideoFitBytes ~/ size;
+  final cutEnd = end < start + fits ? end : start + fits;
+  if (start == 0 && cutEnd >= length) {
+    if (outcome.isNotEmpty) log('${outcome}sent as it is');
+    return null;
+  }
+  final cut = await trimVideo(cache, video, start, cutEnd);
+  log(cut == null
+      ? '${outcome}it could not be cut'
+      : '${outcome}cut to ${cutEnd - start} ms, '
+          '${await File(cut).length() >> 10} KB');
+  return cut;
+}
+
 /// A sent video's thumbnail (SYNC_PROTOCOL §25.4): its first frame as a
 /// small JPEG, and the video's upright size and length. Null when the
 /// phone cannot read it.
