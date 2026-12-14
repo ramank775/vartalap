@@ -97,7 +97,8 @@ mixin TimelineService {
 
   /// Post [body] and [photoPaths] to the people [labelIds] name (null:
   /// all contacts), a text post in the [color] (0xFFRRGGBB) and [font] it
-  /// was composed in. Photos go up first, through the media upload path but
+  /// was composed in; a video goes as the part [trims] names (start and
+  /// end, ms, by path) when not all of it. Photos go up first, through the media upload path but
   /// not encrypted (the timeline is not end-to-end encrypted). Throws
   /// [StateError] when nobody would see it, and the upload's or the
   /// server's error otherwise (offline included): nothing is queued, the
@@ -108,13 +109,14 @@ mixin TimelineService {
     Set<int>? labelIds,
     int? color,
     String? font,
+    Map<String, (int, int)> trims = const {},
   }) async {
     final audience = await timelineAudience(labelIds);
     if (audience.isEmpty) throw StateError('Nobody to share this with');
     final photos = [
       for (final path in photoPaths)
         mimeForPath(path).startsWith('video/')
-            ? await _uploadVideo(path)
+            ? await _uploadVideo(path, trims[path])
             : TimelinePhoto(await _uploadPhoto(path)),
     ];
     final text = body?.trim();
@@ -160,9 +162,11 @@ mixin TimelineService {
 
   /// A video and its first frame (decision 294), both as uploads; its
   /// size and length come along so the feed can lay it out at once. It is
-  /// compressed, and one too long goes as the first part that fits.
-  Future<TimelinePhoto> _uploadVideo(String path) async {
-    final video = await videoToSend(assets, path, what: 'Timeline') ?? path;
+  /// compressed, cut to [trim] (start and end, ms) when given, and one too
+  /// long goes as the first part that fits.
+  Future<TimelinePhoto> _uploadVideo(String path, [(int, int)? trim]) async {
+    final video =
+        await videoToSend(assets, path, trim: trim, what: 'Timeline') ?? path;
     // The server refuses one past its limit, after the whole upload.
     if (await File(video).length() > AssetClient.maxUploadBytes) {
       throw const VideoTooBig();

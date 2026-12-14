@@ -11,6 +11,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:vartalap/screens/chat/attachment_preview.dart'
+    show VideoTrimBar;
 import 'package:vartalap/screens/chat/camera_screen.dart';
 import 'package:vartalap/screens/chat/video_view.dart';
 import 'package:vartalap/screens/labels/labels.dart';
@@ -93,10 +95,16 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
   final _text = TextEditingController();
   final List<String> _photos = [];
 
-  /// A picked video's first frame, shown until it plays.
-  final _frames = <String, Future<Uint8List?>>{};
-  Future<Uint8List?> _frame(String video) =>
-      _frames[video] ??= videoThumbnail(video).then((t) => t?.jpeg);
+  /// A picked video's first frame, shown until it plays, and its size and
+  /// length for the trim bar.
+  final _thumbs = <String,
+      Future<({Uint8List jpeg, int width, int height, int durationMs})?>>{};
+  Future<({Uint8List jpeg, int width, int height, int durationMs})?> _thumb(
+          String video) =>
+      _thumbs[video] ??= videoThumbnail(video);
+
+  /// The part of each video to post (start and end, ms) when not all of it.
+  final _trims = <String, (int, int)>{};
 
   late final Stream<List<Label>> _labels = widget.chatService.watchLabels();
 
@@ -241,6 +249,7 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
         labelIds: _audience,
         color: widget.photo ? null : kPostColors[_color].$2.toARGB32(),
         font: widget.photo ? null : kPostFonts[_font].$2,
+        trims: _trims,
       );
       if (mounted) Navigator.of(context).pop(true);
     } catch (e, st) {
@@ -430,15 +439,33 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
     }
     final shown = _photos[_page];
     if (mimeForPath(shown).startsWith('video/')) {
-      // plays in place, as the chat's send preview
-      return FutureBuilder<Uint8List?>(
-        future: _frame(shown),
-        builder: (context, snap) => VideoView(
-          key: ValueKey(shown),
-          path: shown,
-          poster: snap.data == null
-              ? const SizedBox.expand()
-              : Image.memory(snap.data!, fit: BoxFit.contain),
+      // plays in place, with a trim bar, as the chat's send preview
+      return FutureBuilder(
+        future: _thumb(shown),
+        builder: (context, snap) => Column(
+          children: [
+            Expanded(
+              child: VideoView(
+                key: ValueKey(shown),
+                path: shown,
+                poster: snap.data == null
+                    ? const SizedBox.expand()
+                    : Image.memory(snap.data!.jpeg, fit: BoxFit.contain),
+              ),
+            ),
+            if ((snap.data?.durationMs ?? 0) > 0)
+              VideoTrimBar(
+                path: shown,
+                length: snap.data!.durationMs,
+                width: snap.data!.width,
+                height: snap.data!.height,
+                trim: _trims[shown],
+                onChanged: _posting
+                    ? null
+                    : (t) => setState(() =>
+                        t == null ? _trims.remove(shown) : _trims[shown] = t),
+              ),
+          ],
         ),
       );
     }

@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/chat/attachment_preview.dart';
 import 'package:vartalap/services/asset_cache.dart'
-    show kVideoFitBytes, kVideoLongestMs;
+    show kVideoFitBytes;
 import 'package:vartalap/widgets/photo_editor.dart';
 
 /// The caption and HD of what the preview popped.
@@ -111,7 +111,8 @@ void main() {
         reason: 'the size it will be, compressed: about 20 MB');
     await tester.tap(find.bySemanticsLabel('Send'));
     await tester.pumpAndSettle();
-    expect(popped.single!.trims, {clip: (0, kVideoLongestMs)});
+    expect(popped.single!.trims, isEmpty,
+        reason: 'untouched: videoToSend sends the first part that fits');
   });
 
   test('the crop frame stays inside the photo, square when it must be', () {
