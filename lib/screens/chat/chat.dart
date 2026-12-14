@@ -1520,14 +1520,21 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
         paths
             .map(mimeForPath)
             .any((m) => m.startsWith('image/') && m != 'image/gif');
+    // What was typed goes along as the caption (WhatsApp); an edit in
+    // progress stays put.
+    final typed = _editingMessageId == null ? _input.text.trim() : '';
     final sent = await Navigator.of(context).push<AttachmentChoice>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => AttachmentPreviewScreen(
-            path: paths.first, more: paths.sublist(1), offerHd: photo),
+            path: paths.first,
+            more: paths.sublist(1),
+            offerHd: photo,
+            caption: typed),
       ),
     );
     if (sent == null || !mounted) return;
+    if (typed.isNotEmpty) _input.clear();
 
     final userId = widget.authService.currentUserId;
     if (userId == null) return;

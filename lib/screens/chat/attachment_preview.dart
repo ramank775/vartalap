@@ -38,11 +38,16 @@ class AttachmentPreviewScreen extends StatefulWidget {
   /// switches between them, and the caption goes with the first.
   final List<String> more;
 
+  /// The caption to start with (WhatsApp's): what was typed in the chat,
+  /// or text shared with the files.
+  final String caption;
+
   const AttachmentPreviewScreen(
       {super.key,
       required this.path,
       this.offerHd = false,
-      this.more = const []});
+      this.more = const [],
+      this.caption = ''});
 
   @override
   State<AttachmentPreviewScreen> createState() =>
@@ -50,7 +55,7 @@ class AttachmentPreviewScreen extends StatefulWidget {
 }
 
 class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
-  final _caption = TextEditingController();
+  late final _caption = TextEditingController(text: widget.caption);
   bool _hd = false;
   late final _paths = [widget.path, ...widget.more];
   int _shown = 0;
