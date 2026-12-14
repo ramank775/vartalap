@@ -34,8 +34,8 @@ class AttachmentPreviewScreen extends StatefulWidget {
   final String path;
   final bool offerHd;
 
-  /// Further files sent with [path] (share-to): a strip switches between
-  /// them, and the caption goes with the first.
+  /// Further files sent with [path] (share-to, the gallery): a strip
+  /// switches between them, and the caption goes with the first.
   final List<String> more;
 
   const AttachmentPreviewScreen(

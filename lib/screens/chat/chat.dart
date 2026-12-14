@@ -34,6 +34,8 @@ import 'package:vartalap/screens/chat/live_location.dart';
 import 'package:vartalap/screens/chat/message_options.dart';
 import 'package:vartalap/screens/chat/presence_line.dart';
 import 'package:vartalap/screens/chat/rich_messages.dart';
+import 'package:vartalap/screens/chat/share_to.dart'
+    show kMaxShareFiles, sendFiles;
 import 'package:vartalap/screens/chat/video_view.dart';
 import 'package:vartalap/screens/chat/voice_note.dart';
 import 'package:vartalap/screens/chat_info/chat_info.dart';
@@ -215,6 +217,9 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// The page last rendered, for the selection bar's fresh copy of the
   /// selected row (its reactions change under it).
   List<MessageRow> _lastMessages = const [];
+
+  /// Its photos and videos sent together, one bubble each ([_mediaClubs]).
+  List<List<MessageRow>> _clubs = const [];
 
   /// The reaction bar goes under the message when it's too close to the
   /// top of the list to fit above.
@@ -486,6 +491,13 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
 
   GlobalKey _keyForMessage(String messageId) =>
       _messageKeys.putIfAbsent(messageId, GlobalKey.new);
+
+  /// A message's row: its own, or its club's (keyed by the oldest in it).
+  GlobalKey? _rowKey(String messageId) {
+    final club =
+        _clubs.where((c) => c.any((m) => m.messageId == messageId)).firstOrNull;
+    return _messageKeys[club?.last.messageId ?? messageId];
+  }
 
   Future<void> _loadMemberNames() async {
     final members =
@@ -955,7 +967,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       await WidgetsBinding.instance.endOfFrame;
       // A later jump (the next search hit) took over.
       if (_highlightedMessageId != messageId) return;
-      final ctx = _messageKeys[messageId]?.currentContext;
+      final ctx = _rowKey(messageId)?.currentContext;
       if (ctx != null && ctx.mounted) {
         await Scrollable.ensureVisible(
           ctx,
@@ -1085,29 +1097,43 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       msg.contentType != kSecureType;
 
   /// Long-press: starts a selection, or adds/removes while one is open.
-  void _select(MessageRow msg) {
+  /// [unit] is one message, or a club's every message.
+  void _select(List<MessageRow> unit) {
     HapticFeedback.mediumImpact();
     // Otherwise the keyboard stays up over the actions; Edit and Reply
     // ask for it again. The search field may hold it too.
     FocusManager.instance.primaryFocus?.unfocus();
     _emojiOpen = false;
-    _toggleSelected(msg);
+    _toggleSelected(unit);
   }
 
-  void _toggleSelected(MessageRow msg) {
+  void _toggleSelected(List<MessageRow> unit) {
+    final ids = [for (final m in unit) m.messageId];
     setState(() {
-      if (!_selectedIds.remove(msg.messageId)) {
-        _selectedIds.add(msg.messageId);
+      if (ids.every(_selectedIds.contains)) {
+        _selectedIds.removeAll(ids);
+      } else {
+        _selectedIds.addAll(ids);
       }
-      if (_selectedIds.length == 1) _placeBar(_selectedIds.single);
+      if (_selectedIds.isNotEmpty) _placeBar(_selectedIds.first);
     });
   }
+
+  /// What one long-press selected: a message, or a club (newest first).
+  /// Null when the selection is more than that.
+  List<MessageRow>? _selectedUnit(List<MessageRow> sel) => sel.length == 1
+      ? sel
+      : _clubs
+          .where((c) =>
+              c.length == sel.length &&
+              c.every((m) => _selectedIds.contains(m.messageId)))
+          .firstOrNull;
 
   /// The reaction bar goes under the message when it's too close to the
   /// top of the list to fit above.
   void _placeBar(String messageId) {
-    final box = _messageKeys[messageId]?.currentContext?.findRenderObject()
-        as RenderBox?;
+    final box =
+        _rowKey(messageId)?.currentContext?.findRenderObject() as RenderBox?;
     final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
     _barBelow = box != null &&
         list != null &&
@@ -1157,6 +1183,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// need exactly one.
   AppBar _selectionBar(List<MessageRow> sel) {
     final one = sel.length == 1 ? sel.single : null;
+    // A club replies as its newest, as a swipe does.
+    final replyTo = _selectedUnit(sel)?.first;
     // WhatsApp: Unstar only when every selected message is starred.
     final allStarred = sel.every((m) => m.starredAtMs != null);
     final more = <(String, VoidCallback)>[
@@ -1186,11 +1214,11 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       ),
       title: Text('${sel.length}'),
       actions: [
-        if (one != null && !one.tombstoned && !_waiting(one))
+        if (replyTo != null && !replyTo.tombstoned && !_waiting(replyTo))
           IconButton(
             icon: const Icon(Icons.reply),
             tooltip: 'Reply',
-            onPressed: () => _reply(one),
+            onPressed: () => _reply(replyTo),
           ),
         if (sel.every((m) => !m.tombstoned && !_waiting(m)))
           IconButton(
@@ -1286,18 +1314,24 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     }
   }
 
-  Future<void> _toggleReaction(MessageRow msg, String emoji) async {
+  /// [unit] is one message or a club: off all of them when all have it,
+  /// else on the ones that don't.
+  Future<void> _toggleReaction(List<MessageRow> unit, String emoji) async {
     final userId = widget.authService.currentUserId;
     if (userId == null) return;
-    final already = msg.reactions
-        .any((r) => r.userId == userId && r.emoji == emoji);
-    await widget.chatService.reactToMessage(
-      channelId: widget.channelId,
-      messageId: msg.messageId,
-      userId: userId,
-      emoji: emoji,
-      add: !already,
-    );
+    bool has(MessageRow m) =>
+        m.reactions.any((r) => r.userId == userId && r.emoji == emoji);
+    final add = !unit.every(has);
+    for (final m in unit) {
+      if (has(m) == add) continue;
+      await widget.chatService.reactToMessage(
+        channelId: widget.channelId,
+        messageId: m.messageId,
+        userId: userId,
+        emoji: emoji,
+        add: add,
+      );
+    }
   }
 
   void _startEdit(MessageRow msg) {
@@ -1452,28 +1486,28 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     if (choice == 'event') return _shareEvent();
     if (choice == 'album') return _albumChoice();
 
-    String? sourcePath;
+    final List<String> paths;
     // Camera and gallery media: a photo is sized here (HD or not), a video
     // gets a thumbnail. A file picked as a file goes byte for byte.
     final media = choice != 'file' && choice != 'audio';
     try {
-      if (media) {
-        // The original: the preview's HD choice sizes it (decision 130).
-        final picker = ImagePicker();
-        final picked = choice == 'camera'
-            ? await Navigator.of(context).push<XFile>(MaterialPageRoute(
-                fullscreenDialog: true,
-                builder: (_) => const CameraScreen(),
-              ))
-            : await picker.pickMedia();
-        if (picked == null) return;
-        sourcePath = picked.path;
+      // The original: the preview's HD choice sizes it (decision 130).
+      if (choice == 'camera') {
+        final shot = await Navigator.of(context).push<XFile>(MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => const CameraScreen(),
+        ));
+        paths = [if (shot != null) shot.path];
+      } else if (media) {
+        // Several at once, each its own message (WhatsApp's 30).
+        final picked =
+            await ImagePicker().pickMultipleMedia(limit: kMaxShareFiles);
+        paths = [for (final f in picked.take(kMaxShareFiles)) f.path];
       } else {
         final picked = await FilePicker.pickFile(
           type: choice == 'audio' ? FileType.audio : FileType.any,
         );
-        sourcePath = picked?.path;
-        if (sourcePath == null) return;
+        paths = [if (picked?.path case final path?) path];
       }
     } on PlatformException catch (e) {
       logFailure('Attach pick', e);
@@ -1481,14 +1515,16 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       return;
     }
 
-    if (!mounted) return;
-    final mime = mimeForPath(sourcePath);
-    final photo = media && mime.startsWith('image/') && mime != 'image/gif';
+    if (paths.isEmpty || !mounted) return;
+    final photo = media &&
+        paths
+            .map(mimeForPath)
+            .any((m) => m.startsWith('image/') && m != 'image/gif');
     final sent = await Navigator.of(context).push<AttachmentChoice>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) =>
-            AttachmentPreviewScreen(path: sourcePath!, offerHd: photo),
+        builder: (_) => AttachmentPreviewScreen(
+            path: paths.first, more: paths.sublist(1), offerHd: photo),
       ),
     );
     if (sent == null || !mounted) return;
@@ -1497,31 +1533,18 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     if (userId == null) return;
     setState(() => _sending = true);
     try {
-      final file = await prepareAttachment(
-          widget.chatService.assets, sourcePath,
-          media: media,
-          hd: sent.hd,
-          edit: sent.edits[sourcePath],
-          trim: sent.trims[sourcePath]);
-      await widget.chatService.sendAttachment(
-        channelId: widget.channelId,
-        authorUserId: userId,
-        path: file.path,
-        caption: sent.caption.isEmpty ? null : sent.caption,
+      await sendFiles(
+        widget.chatService,
+        self: userId,
+        paths: paths,
+        channelIds: [widget.channelId],
+        choice: sent,
+        say: _toast,
+        media: media,
         replyToMessageId: _replyTo?.messageId,
-        width: file.width,
-        height: file.height,
-        durationMs: file.durationMs,
-        thumbnail: file.thumbnail,
       );
       _toBottom();
       if (mounted) setState(() => _replyTo = null);
-    } on ArgumentError catch (e) {
-      logFailure('Attach', e);
-      _toast('${e.message}');
-    } catch (e, st) {
-      logFailure('Attach', e, st);
-      _toast('Could not attach that file.');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -1971,13 +1994,21 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                   for (final m in messages)
                     if (!m.tombstoned) m.messageId: _preview(m),
                 };
+                _clubs = _mediaClubs(messages);
+                final clubAt = {for (final c in _clubs) c.first.messageId: c};
+                final selUnit = _selectedUnit(selected);
                 final items = <Widget>[];
                 for (int i = 0; i < messages.length; i++) {
                   final msg = messages[i];
+                  // A club is one row: [msg] is its newest, and its
+                  // oldest, at [last], meets the row above.
+                  final club = clubAt[msg.messageId];
+                  final unit = club ?? [msg];
+                  final last = i + unit.length - 1;
                   final mine = msg.authorUserId == currentUserId;
-                  final showTail = i == messages.length - 1 ||
-                      messages[i + 1].authorUserId != msg.authorUserId ||
-                      messages[i + 1].contentType == kGroupEventType;
+                  final showTail = last == messages.length - 1 ||
+                      messages[last + 1].authorUserId != msg.authorUserId ||
+                      messages[last + 1].contentType == kGroupEventType;
                   final event = msg.contentType == kGroupEventType
                       ? GroupEvent.parse(msg.body)
                       : null;
@@ -2002,8 +2033,12 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                           ? (_memberNames[msg.authorUserId] ?? 'Unknown')
                           : null;
 
-                  final failedOpId = _failedOps[msg.messageId];
-                  final isSelected = _selectedIds.contains(msg.messageId);
+                  final failedOps = [
+                    for (final m in unit)
+                      if (_failedOps[m.messageId] case final op?) op,
+                  ];
+                  final isSelected =
+                      unit.any((m) => _selectedIds.contains(m.messageId));
                   final selecting = _selectedIds.isNotEmpty;
                   final replyTo = msg.replyToMessageId;
                   // Only where we may still write (a group we left, a
@@ -2013,19 +2048,33 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                       _link?.blocked != true;
                   if (event == null && msg.contentType != kGroupEventType) {
                   items.add(_SwipeToReply(
-                    key: ValueKey('swipe-${msg.messageId}'),
+                    key: ValueKey('swipe-${unit.last.messageId}'),
                     onReply: msg.tombstoned || _waiting(msg) || selecting
                         ? null
                         : () => _reply(msg),
                     child: _MessageBubble(
-                    key: _keyForMessage(msg.messageId),
+                    key: _keyForMessage(unit.last.messageId),
                     message: msg,
+                    club: club == null
+                        ? null
+                        : [
+                            // in the order picked, not the order uploads landed
+                            for (final m in [...club]
+                              ..sort((a, b) => _sentMs(a).compareTo(_sentMs(b))))
+                              (
+                                m,
+                                switch (_failedOps[m.messageId]) {
+                                  final op? => () => _retry(op),
+                                  null => null,
+                                }
+                              ),
+                          ],
                     isMine: mine,
                     showTail: showTail,
                     chatColors: chatColors,
                     highlighted: isSelected ||
-                        _highlightedMessageId == msg.messageId,
-                    link: isSelected && _selectedIds.length == 1
+                        unit.any((m) => m.messageId == _highlightedMessageId),
+                    link: selUnit?.last.messageId == unit.last.messageId
                         ? _selectedLink
                         : null,
                     senderLabel: senderLabel,
@@ -2040,9 +2089,9 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                         ? null
                         : () => showEditHistory(context,
                             widget.chatService.messageVersions(msg.messageId)),
-                    onLongPress: () => _select(msg),
+                    onLongPress: () => _select(unit),
                     // While selecting, a tap adds or removes a message.
-                    onTap: selecting ? () => _toggleSelected(msg) : null,
+                    onTap: selecting ? () => _toggleSelected(unit) : null,
                     // Decision 222: a secure one opens from its card.
                     onReveal: msg.contentType == kSecureType && !msg.tombstoned
                         ? () => revealSecret(context, widget.chatService, msg)
@@ -2052,9 +2101,10 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                             _searchQuery.isNotEmpty
                         ? null
                         : () => setState(() => _expanded.add(msg.messageId)),
-                    onReactionTap: (emoji) => _toggleReaction(msg, emoji),
-                    onRetry:
-                        failedOpId == null ? null : () => _retry(failedOpId),
+                    onReactionTap: (emoji) => _toggleReaction(unit, emoji),
+                    onRetry: failedOps.isEmpty
+                        ? null
+                        : () => failedOps.forEach(_retry),
                     onMessageContact: _messageContact,
                     onShareLocation: writable
                         ? (live) => _shareLocation(live: live)
@@ -2075,17 +2125,18 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                   ));
                   }
 
-                  // Insert a date chip between this message and the
-                  // next older one (i+1) if they fall on different days.
-                  // Also insert one above the very oldest message.
+                  // Insert a date chip between this row and the next
+                  // older one (last+1) if they fall on different days.
+                  // Also insert one above the very oldest message. A
+                  // club is all one day.
                   final thisDate = DateTime.fromMillisecondsSinceEpoch(
                       msg.displayTimestampMs);
                   final bool needsDateChip;
-                  if (i == messages.length - 1) {
+                  if (last == messages.length - 1) {
                     needsDateChip = true; // oldest message
                   } else {
                     final olderDate = DateTime.fromMillisecondsSinceEpoch(
-                        messages[i + 1].displayTimestampMs);
+                        messages[last + 1].displayTimestampMs);
                     needsDateChip = thisDate.year != olderDate.year ||
                         thisDate.month != olderDate.month ||
                         thisDate.day != olderDate.day;
@@ -2093,9 +2144,12 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                   if (needsDateChip) {
                     items.add(_CenterChip(text: _formatDay(thisDate)));
                   }
+                  i = last;
                 }
 
-                final sel = selected.length == 1 ? selected.single : null;
+                // The reaction bar's message: one, or a club's newest
+                // (a pick reacts to all of it).
+                final sel = selUnit?.first;
                 return Stack(
                   key: _listKey,
                   children: [
@@ -2131,13 +2185,16 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                                   : Alignment.bottomLeft),
                           offset: Offset(0, _barBelow ? 6 : -6),
                           child: _ReactionBar(
-                            selected: sel.reactions
-                                .where((r) => r.userId == currentUserId)
-                                .map((r) => r.emoji)
-                                .toSet(),
+                            // Ringed when on every message picked.
+                            selected: selUnit!
+                                .map((m) => {
+                                      for (final r in m.reactions)
+                                        if (r.userId == currentUserId) r.emoji,
+                                    })
+                                .reduce((a, b) => a.intersection(b)),
                             onPick: (emoji) {
                               _clearSelection();
-                              _toggleReaction(sel, emoji);
+                              _toggleReaction(selUnit, emoji);
                             },
                           ),
                         ),
@@ -2881,6 +2938,11 @@ String _readMoreCut(String body) {
 
 class _MessageBubble extends StatelessWidget {
   final MessageRow message;
+
+  /// Photos and videos sent together, oldest first, each with its own
+  /// Retry when it failed: shown as one bubble ([_MediaClub]) whose
+  /// [message] is the newest. Null for a message on its own.
+  final List<(MessageRow, VoidCallback?)>? club;
   final bool isMine;
   final bool showTail;
   final ChatColors chatColors;
@@ -2934,6 +2996,7 @@ class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     super.key,
     required this.message,
+    this.club,
     required this.isMine,
     required this.showTail,
     required this.chatColors,
@@ -3003,6 +3066,13 @@ class _MessageBubble extends StatelessWidget {
     ).format(context);
 
     final starred = message.starredAtMs != null && !tombstoned;
+    // A club's: everyone's reactions to any of it, each once.
+    final reactions = club == null
+        ? message.reactions
+        : {
+            for (final (m, _) in club!)
+              for (final r in m.reactions) (r.userId, r.emoji): r,
+          }.values.toList();
     final timed = message.timerSec != null && !tombstoned;
     final forwards = ChatService.forwardCount(message);
 
@@ -3043,12 +3113,15 @@ class _MessageBubble extends StatelessWidget {
         );
     final meta = metaIn(timestampColor);
 
-    final attachments = tombstoned ? const <pb.Attachment>[] : _attachments;
+    // A club's photos are its grid, not its newest's.
+    final attachments = tombstoned || club != null
+        ? const <pb.Attachment>[]
+        : _attachments;
     final body = message.body ?? '';
     // Photos, files, voice notes and cards sit in a tight frame, and
     // without a caption they carry the time themselves (WhatsApp): on
     // the photo, beside the voice note's length, above a card's buttons.
-    final media = attachments.isNotEmpty || rich || secure;
+    final media = attachments.isNotEmpty || club != null || rich || secure;
     final selfTimed = media && (rich || secure || body.isEmpty);
     // WhatsApp cuts a very long text short, "Read more" at its end.
     final cut = onReadMore != null && body.length > _readMoreOver
@@ -3182,6 +3255,13 @@ class _MessageBubble extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                   ],
+                  if (club != null)
+                    _MediaClub(
+                      items: club!,
+                      tint: fg,
+                      mine: isMine,
+                      time: metaIn(Colors.white),
+                    ),
                   for (final (i, a) in attachments.indexed)
                     _AttachmentView(
                       attachment: a,
@@ -3336,9 +3416,9 @@ class _MessageBubble extends StatelessWidget {
         ),
         ),
         ),
-        if (message.reactions.isNotEmpty && !tombstoned)
+        if (reactions.isNotEmpty && !tombstoned)
           _ReactionChips(
-            reactions: message.reactions,
+            reactions: reactions,
             localUserId: localUserId,
             onTap: onReactionTap,
           ),
@@ -3667,12 +3747,21 @@ class _AttachmentView extends StatelessWidget {
   /// Our own file on its way up: how far, over it.
   final bool uploading;
 
+  /// Set when our own send of it failed: a Retry over it.
+  final VoidCallback? onRetry;
+
+  /// A square in a club's grid, filling what it is given, a video
+  /// without its length.
+  final bool tile;
+
   const _AttachmentView({
     required this.attachment,
     required this.tint,
     this.voiceNote = false,
     this.footer,
     this.uploading = false,
+    this.onRetry,
+    this.tile = false,
   });
 
   /// Media width; the bubble is this plus its 4 px frame.
@@ -3764,11 +3853,29 @@ class _AttachmentView extends StatelessWidget {
             children: [
               // Tall shots are cropped to a sensible height (WhatsApp).
               SizedBox(
-                height: (w > 0 && h > 0) ? math.min(width * h / w, 320) : 160,
+                height: tile
+                    ? double.infinity
+                    : (w > 0 && h > 0)
+                        ? math.min(width * h / w, 320)
+                        : 160,
                 width: double.infinity,
                 child: image,
               ),
-              if (uploading)
+              if (onRetry != null)
+                Positioned.fill(
+                  child: Center(
+                    child: GestureDetector(
+                      onTap: onRetry,
+                      child: const CircleAvatar(
+                        radius: 24,
+                        backgroundColor: Colors.black45,
+                        child: Icon(Icons.refresh,
+                            color: Colors.white, semanticLabel: 'Retry'),
+                      ),
+                    ),
+                  ),
+                )
+              else if (uploading)
                 Positioned.fill(
                     child: Center(child: _UploadRing(attachment.url)))
               else if (video)
@@ -3783,44 +3890,16 @@ class _AttachmentView extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (video && length > Duration.zero)
+              if (video && length > Duration.zero && !tile)
                 Positioned(
                   left: 6,
                   bottom: 6,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black38,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Text(mmss(length),
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 11)),
-                    ),
-                  ),
+                  child: _onPhoto(Text(mmss(length),
+                      style:
+                          const TextStyle(color: Colors.white, fontSize: 11))),
                 ),
               if (time != null)
-                Positioned(
-                  right: 6,
-                  bottom: 6,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black38,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: time(true),
-                    ),
-                  ),
-                ),
+                Positioned(right: 6, bottom: 6, child: _onPhoto(time(true))),
             ],
           ),
         ),
@@ -3909,6 +3988,182 @@ class _AttachmentView extends StatelessWidget {
             child: Align(alignment: Alignment.centerRight, child: time(false)),
           ),
       ],
+    );
+  }
+}
+
+/// The dark pill a time or a video's length sits in over a photo.
+Widget _onPhoto(Widget child) => DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.black38,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: child,
+      ),
+    );
+
+/// When [m] was sent: its id's minting time, the same on both phones and
+/// not moved by a slow upload (the server's time is when it landed).
+int _sentMs(MessageRow m) => uuid7Ms(m.messageId) ?? m.displayTimestampMs;
+
+/// Photos and videos sent together, clubbed into one bubble as WhatsApp
+/// does: runs of four or more in [messages] (newest first, as the chat
+/// lists them), each run newest first. A run is one sender's photos and
+/// videos with no caption, reply, forward or timer, each sent within a
+/// minute of the next and on the same day, so a date chip never splits a
+/// bubble. Display only, over what both phones store: both club alike.
+List<List<MessageRow>> _mediaClubs(List<MessageRow> messages) {
+  const sent = _sentMs;
+  bool together(MessageRow a, MessageRow b) =>
+      a.authorUserId == b.authorUserId &&
+      (sent(a) - sent(b)).abs() <= 60000 &&
+      DateUtils.isSameDay(
+          DateTime.fromMillisecondsSinceEpoch(a.displayTimestampMs),
+          DateTime.fromMillisecondsSinceEpoch(b.displayTimestampMs));
+  final clubs = <List<MessageRow>>[];
+  var run = <MessageRow>[];
+  for (final m in messages) {
+    final a = firstAttachment(m);
+    final clubbable = a != null &&
+        !m.tombstoned &&
+        (m.body ?? '').isEmpty &&
+        m.replyToMessageId == null &&
+        m.forwardSource == null &&
+        m.timerSec == null &&
+        // what the bubble shows as a picture ([_AttachmentView])
+        (a.mimeType.startsWith('image/') ||
+            a.mimeType.startsWith('video/') && a.thumbnail.isNotEmpty);
+    if (!clubbable || run.isNotEmpty && !together(run.last, m)) {
+      if (run.length >= 4) clubs.add(run);
+      run = [];
+    }
+    if (clubbable) run.add(m);
+  }
+  if (run.length >= 4) clubs.add(run);
+  return clubs;
+}
+
+/// A club's bubble inside (WhatsApp's): the first four in a 2×2 grid,
+/// "+N" over the fourth when there are more, which opens them all. Each
+/// tile is its own message: it opens on its own and shows its own upload
+/// or Retry. [time] is the newest's, over the grid's corner.
+class _MediaClub extends StatelessWidget {
+  /// Oldest first, each with its Retry when its send failed.
+  final List<(MessageRow, VoidCallback?)> items;
+  final Color tint;
+  final bool mine;
+  final Widget time;
+
+  const _MediaClub({
+    required this.items,
+    required this.tint,
+    required this.mine,
+    required this.time,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final more = items.length - 4;
+    Widget tile(int i) {
+      final (m, retry) = items[i];
+      final a = firstAttachment(m)!;
+      final view = _AttachmentView(
+        attachment: a,
+        tint: tint,
+        tile: true,
+        onRetry: retry,
+        uploading: mine &&
+            retry == null &&
+            m.serverTimestampMs == null &&
+            a.url.startsWith('/'),
+      );
+      if (i < 3 || more <= 0) return view;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          view,
+          GestureDetector(
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => _MediaClubScreen(
+                  items: [for (final (m, _) in items) firstAttachment(m)!]),
+            )),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: ColoredBox(
+                color: Colors.black54,
+                child: Center(
+                  child: Text(
+                    '+$more',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 28,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // The bubble's 4 px frame between the tiles too.
+    Widget row(int from) => Row(
+          children: [
+            Expanded(child: AspectRatio(aspectRatio: 1, child: tile(from))),
+            const SizedBox(width: 4),
+            Expanded(
+                child: AspectRatio(aspectRatio: 1, child: tile(from + 1))),
+          ],
+        );
+    return Stack(
+      children: [
+        Column(children: [row(0), const SizedBox(height: 4), row(2)]),
+        Positioned(right: 6, bottom: 6, child: _onPhoto(time)),
+      ],
+    );
+  }
+}
+
+/// A club's "+N": all of it in a grid, each opening as it does in the
+/// chat.
+class _MediaClubScreen extends StatelessWidget {
+  final List<pb.Attachment> items;
+
+  const _MediaClubScreen({required this.items});
+
+  @override
+  Widget build(BuildContext context) {
+    final videos = items.where((a) => a.mimeType.startsWith('video/')).length;
+    final n = items.length;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(videos == 0
+            ? '$n photos'
+            : videos == n
+                ? '$n videos'
+                : '$n photos and videos'),
+      ),
+      body: SafeArea(
+        top: false,
+        child: GridView.count(
+          crossAxisCount: 3,
+          mainAxisSpacing: 4,
+          crossAxisSpacing: 4,
+          padding: const EdgeInsets.all(4),
+          children: [
+            for (final a in items)
+              _AttachmentView(
+                attachment: a,
+                tint: Theme.of(context).colorScheme.onSurface,
+                tile: true,
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
