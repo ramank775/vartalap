@@ -31,6 +31,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * The `vartalap/media` channel: a photo made ready to send (cropped and
@@ -43,6 +44,11 @@ import kotlin.math.roundToInt
 object MediaPrep {
     private val main = Handler(Looper.getMainLooper())
     private const val MAX_FPS = 30
+
+    // Android 12+ raises a VBR bitrate under its minimum quality (AOSP's
+    // H.264 floor: 2.25 bits a pixel at 720p), which would overshoot the
+    // size planned: a long video gets fewer pixels instead (WhatsApp's way).
+    private const val MIN_BITS_PER_PIXEL = 2.25f
 
     fun handle(context: Context, call: MethodCall, result: MethodChannel.Result) {
         val path = call.argument<String>("path")!!
@@ -270,7 +276,9 @@ object MediaPrep {
 
             val w = format.getInteger(MediaFormat.KEY_WIDTH)
             val h = format.getInteger(MediaFormat.KEY_HEIGHT)
-            val scale = minOf(1f, maxSide.toFloat() / maxOf(w, h))
+            val scale = minOf(
+                1f, maxSide.toFloat() / maxOf(w, h), sqrt(bitrate / (MIN_BITS_PER_PIXEL * w * h)),
+            )
             val width = (w * scale / 2).roundToInt() * 2
             val height = (h * scale / 2).roundToInt() * 2
             val fps = try {
