@@ -72,14 +72,16 @@ Future<void> stopVoiceNote() async {
 /// upload lands; anything else goes through [AssetCache] to a temp file.
 Future<String?> _playablePath(pb.Attachment a) async {
   if (a.url.startsWith('/')) return a.url;
+  final to = '${(await getTemporaryDirectory()).path}/'
+      '${safeFileName(a.url)}.${extForPath(a.filename)}';
+  // the cached file copied under a name the player knows, never read
+  // into memory; a peer's http url has no disk copy, so its bytes
+  final cached = await AssetCache.instance?.file(a.url);
+  if (cached != null) return (await File(cached).copy(to)).path;
   final bytes = await AssetCache.instance?.bytes(a.url);
   if (bytes == null) return null;
-  final file = File(
-    '${(await getTemporaryDirectory()).path}/'
-    '${safeFileName(a.url)}.${extForPath(a.filename)}',
-  );
-  await file.writeAsBytes(bytes, flush: true);
-  return file.path;
+  await File(to).writeAsBytes(bytes, flush: true);
+  return to;
 }
 
 class VoiceNoteView extends StatelessWidget {
