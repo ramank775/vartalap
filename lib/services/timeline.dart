@@ -139,14 +139,16 @@ mixin TimelineService {
   /// encrypted: the server deletes it with the post (or the album).
   Future<String> _uploadPhoto(String path,
       [String category = 'timeline']) async {
-    final bytes = await File(path).readAsBytes();
     final client = assets.client;
     final upload = await client.presignUpload(
-        ext: extForPath(path), category: category, size: bytes.length);
+        ext: extForPath(path),
+        category: category,
+        size: await File(path).length());
     if (!upload.existing) {
-      await client.putBytes(
+      // streamed from disk: a video is never whole in memory
+      await client.putFile(
         url: upload.url,
-        bytes: bytes,
+        path: path,
         contentType: upload.contentType ?? mimeForPath(path),
       );
       await client.markUploaded(upload.fileId);
@@ -161,12 +163,24 @@ mixin TimelineService {
   /// too big to upload whole goes as the first part that fits.
   Future<TimelinePhoto> _uploadVideo(String path) async {
     var video = path;
-    if (await File(path).length() > kVideoFitBytes) {
+    final size = await File(path).length();
+    if (size > kVideoFitBytes) {
       final info = await videoThumbnail(path);
       final length = info?.durationMs ?? 0;
-      final fits = length * kVideoFitBytes ~/ await File(path).length();
-      video = (length > 0 ? await trimVideo(assets, path, 0, fits) : null) ??
-          path;
+      final fits = length * kVideoFitBytes ~/ size;
+      final cut = length > 0 ? await trimVideo(assets, path, 0, fits) : null;
+      final outcome = length == 0
+          ? 'its length could not be read'
+          : cut == null
+              ? 'it could not be cut'
+              : 'cut to $fits ms, ${await File(cut).length() >> 10} KB';
+      print('Timeline: a video of ${size >> 10} KB, $length ms, is too big '
+          'to post whole: $outcome');
+      video = cut ?? path;
+    }
+    // The server refuses one past its limit, after the whole upload.
+    if (await File(video).length() > AssetClient.maxUploadBytes) {
+      throw const VideoTooBig();
     }
     final info = await videoThumbnail(video);
     String? thumb;
@@ -197,4 +211,13 @@ mixin TimelineService {
   /// Take our post back, for everyone, photos and all.
   Future<void> deletePost(TimelinePost post) =>
       timelineClient.deletePost(post.postId);
+}
+
+/// A Timeline video still past the upload limit once cut to the part that
+/// should fit (the phone could not read or cut it).
+class VideoTooBig implements Exception {
+  const VideoTooBig();
+
+  @override
+  String toString() => 'VideoTooBig: past the upload limit after cutting';
 }

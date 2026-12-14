@@ -16,6 +16,7 @@ import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/Inherited/app_services.dart';
 import 'package:vartalap/widgets/asset_image.dart';
 import 'package:vartalap/widgets/name_dialog.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_transport/vartalap_transport.dart'
     show AuthClientException;
 
@@ -31,7 +32,8 @@ String albumDate(String date) {
 String _photos(int n) => n == 1 ? '1 photo' : '$n photos';
 
 /// What the server refused, in plain words.
-String _failure(Object e, String action) {
+String _failure(Object e, String action, [StackTrace? stack]) {
+  logFailure('Album: $action', e, stack);
   if (e is AuthClientException) {
     if (e.isRateLimited)
       return "You've done that a lot today. Try again later.";
@@ -41,7 +43,7 @@ String _failure(Object e, String action) {
     }
     if (e.statusCode == 403) return "You can't $action.";
   }
-  return "Couldn't $action. Check your connection and try again.";
+  return couldNot(action, e);
 }
 
 void _toast(BuildContext context, String text) =>
@@ -110,7 +112,8 @@ class _AlbumsTileState extends State<AlbumsTile> {
       final albums = await widget.chatService
           .albumsOf(widget.channelId, peer: widget.peer);
       if (mounted) setState(() => _albums = albums);
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Albums load', e, st);
       if (mounted && e is AuthClientException && e.statusCode == 403) {
         setState(() => _hidden = true);
       }
@@ -201,7 +204,8 @@ class _AlbumsScreenState extends State<AlbumsScreen> {
           _failed = false;
         });
       }
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Albums load', e, st);
       if (mounted) setState(() => _failed = true);
     }
   }
@@ -300,8 +304,8 @@ Future<Album?> newAlbum(
       title: picked.$1,
       date: picked.$2,
     );
-  } catch (e) {
-    if (context.mounted) _toast(context, _failure(e, 'make the album'));
+  } catch (e, st) {
+    if (context.mounted) _toast(context, _failure(e, 'make the album', st));
     return null;
   }
 }
@@ -479,7 +483,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
         _next = page.next;
         _failed = false;
       });
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Album load', e, st);
       if (!mounted) return;
       setState(() {
         _gone = e is AuthClientException &&
@@ -556,6 +561,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
     try {
       paths = await (widget.pickPhotos ?? _pick)(camera);
     } on PlatformException catch (e) {
+      logFailure('Album photo pick', e);
       if (mounted) _toast(context, 'Could not open the photos: ${e.code}');
       return;
     }
@@ -565,8 +571,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
       await _chat.addAlbumPhotos(album, paths, onAdded: (n) {
         if (mounted) setState(() => _adding = (n, paths.length));
       });
-    } catch (e) {
-      if (mounted) _toast(context, _failure(e, 'add the photos'));
+    } catch (e, st) {
+      if (mounted) _toast(context, _failure(e, 'add the photos', st));
     }
     if (!mounted) return;
     setState(() => _adding = null);
@@ -583,8 +589,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
     try {
       final edited = await _chat.editAlbum(album, title: title);
       if (mounted) setState(() => _album = edited);
-    } catch (e) {
-      if (mounted) _toast(context, _failure(e, 'rename the album'));
+    } catch (e, st) {
+      if (mounted) _toast(context, _failure(e, 'rename the album', st));
     }
   }
 
@@ -611,8 +617,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
     try {
       await _chat.deleteAlbum(_album!);
       if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) _toast(context, _failure(e, 'delete the album'));
+    } catch (e, st) {
+      if (mounted) _toast(context, _failure(e, 'delete the album', st));
     }
   }
 
@@ -627,8 +633,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
             ]);
       }
       return true;
-    } catch (e) {
-      if (mounted) _toast(context, _failure(e, 'remove the photo'));
+    } catch (e, st) {
+      if (mounted) _toast(context, _failure(e, 'remove the photo', st));
       return false;
     }
   }

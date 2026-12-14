@@ -429,7 +429,8 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
       // Signs out on success, which tears the routes down.
       await widget.authService.deleteAccount(_typed.text);
       if (mounted) Navigator.of(context).pop();
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Delete account', e, st);
       if (!mounted) return;
       setState(() {
         _busy = false;

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:fixnum/fixnum.dart' as fixnum;
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:test/test.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_transport/vartalap_transport.dart';
@@ -908,6 +909,41 @@ void _appBuildTests() {
       status = 426;
       await ours.get(server.uri);
       expect(appBuild.upgradeRequired, isTrue);
+    });
+
+    test('a failed request is printed with why; its caller still reads it',
+        () async {
+      const envelope = '{"error": {"code": "validation_failed",\n'
+          '"message": "\\"size\\" must be less than or equal to 26214400"}}';
+      final client = AppBuildClient(
+          AppBuild(80),
+          'api.example',
+          MockClient((req) async => switch (req.url.path) {
+                '/ok' => http.Response('{}', 200),
+                '/down' => throw http.ClientException(
+                    'Software caused connection abort', req.url),
+                _ => http.Response(envelope, 400),
+              }));
+      final lines = <String>[];
+      await runZoned(
+        () async {
+          final refused = await client.get(Uri.parse(
+              'https://api.example/v3.0/assets/upload/presigned_url?size=9'));
+          expect(refused.statusCode, 400);
+          expect(refused.body, envelope);
+          await expectLater(client.put(Uri.parse('https://r2.example/down')),
+              throwsA(isA<http.ClientException>()));
+          await client.get(Uri.parse('https://api.example/ok'));
+        },
+        zoneSpecification: ZoneSpecification(
+            print: (_, __, ___, line) => lines.add(line)),
+      );
+      expect(lines, [
+        'HTTP GET /v3.0/assets/upload/presigned_url -> 400 '
+            '{"error": {"code": "validation_failed", "message": '
+            '"\\"size\\" must be less than or equal to 26214400"}}',
+        startsWith('HTTP PUT /down failed: ClientException: Software caused'),
+      ]);
     });
   });
 }

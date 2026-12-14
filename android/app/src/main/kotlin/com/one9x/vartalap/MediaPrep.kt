@@ -57,12 +57,14 @@ object MediaPrep {
             }
         }
         Thread {
-            val answer = try {
-                work()
-            } catch (e: Throwable) { // OutOfMemoryError too: a huge photo goes as picked
-                null
+            try {
+                val answer = work()
+                main.post { result.success(answer) }
+            } catch (e: Throwable) {
+                // OutOfMemoryError too. Dart logs why and goes on as with
+                // null (a huge photo goes as picked).
+                main.post { result.error("media_failed", e.toString(), null) }
             }
-            main.post { result.success(answer) }
         }.start()
     }
 

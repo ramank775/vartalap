@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -93,12 +94,6 @@ class AssetClient {
     String? contentMd5,
     void Function(int sent, int total)? onProgress,
   }) async {
-    final request = http.StreamedRequest('PUT', Uri.parse(url))
-      ..contentLength = bytes.length
-      ..headers.addAll({
-        'Content-Type': contentType,
-        if (contentMd5 != null) 'Content-MD5': contentMd5,
-      });
     // Pulled a chunk at a time, so the count follows the socket.
     Stream<List<int>> chunks() async* {
       const size = 64 * 1024;
@@ -109,8 +104,34 @@ class AssetClient {
       }
     }
 
-    unawaited(
-        request.sink.addStream(chunks()).whenComplete(request.sink.close));
+    await _put(url, chunks(), bytes.length, contentType, contentMd5);
+  }
+
+  /// [putBytes] for a file on disk, read as the socket takes it: a video
+  /// is never whole in memory. Only for what goes unsealed (the Timeline,
+  /// albums); a chat attachment is sealed whole first.
+  Future<void> putFile({
+    required String url,
+    required String path,
+    required String contentType,
+  }) async {
+    final file = File(path);
+    await _put(url, file.openRead(), await file.length(), contentType, null);
+  }
+
+  Future<void> _put(String url, Stream<List<int>> body, int length,
+      String contentType, String? contentMd5) async {
+    final request = http.StreamedRequest('PUT', Uri.parse(url))
+      ..contentLength = length
+      ..headers.addAll({
+        'Content-Type': contentType,
+        if (contentMd5 != null) 'Content-MD5': contentMd5,
+      });
+    // A read that fails midway fails the request, not the app.
+    unawaited(request.sink
+        .addStream(body)
+        .catchError((Object e, StackTrace s) => request.sink.addError(e, s))
+        .whenComplete(request.sink.close));
     final resp = await http.Response.fromStream(await _client.send(request));
     _assertOk(resp, 'putBytes');
   }

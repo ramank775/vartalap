@@ -4,9 +4,11 @@ library vartalap.services.tester_log_test;
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/services/tester_log.dart';
+import 'package:vartalap_transport/vartalap_transport.dart';
 
 void main() {
   late Directory dir;
@@ -44,6 +46,47 @@ void main() {
     );
     expect(text, isNot(contains('9812345678')));
     expect(text, matches(RegExp(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d')));
+  });
+
+  test('links lose their query (a signature), files their names', () {
+    expect(
+      TesterLog.scrub('ClientException: abort, '
+          'uri=https://r2.example/m/f1.mp4?X-Amz-Signature=abc&X-Amz-Date=1, '
+          "path = '/data/user/0/app/assets/17/VID_20261213_1008.mp4', "
+          '/storage/emulated/0/DCIM/notes, https://api.example/data/x'),
+      'ClientException: abort, uri=https://r2.example/m/f1.mp4?…, '
+      "path = '<file.mp4>', <file>, https://api.example/data/x",
+    );
+  });
+
+  test('a caught failure says what was being done; only an unexpected one '
+      'says where it came from', () {
+    final lines = <String>[];
+    final saved = debugPrint;
+    debugPrint = (m, {wrapWidth}) => lines.add(m!);
+    addTearDown(() => debugPrint = saved);
+    final stack = StackTrace.current;
+
+    logFailure('Timeline post',
+        const AuthClientException('createPost', 403, 'NOT_CONNECTED', null),
+        stack);
+    logFailure('Timeline post', const SocketException('abort'), stack);
+    logFailure('Timeline post', StateError('Nobody to share this with'), stack);
+
+    expect(lines[0],
+        'Timeline post failed: AuthClientException(createPost): NOT_CONNECTED — ');
+    expect(lines[1], 'Timeline post failed: SocketException: abort');
+    expect(lines[2],
+        startsWith('Timeline post failed: Bad state: Nobody to share this with\n#0'));
+  });
+
+  test('"check your connection" only when it was the network', () {
+    expect(couldNot('post', const SocketException('abort')),
+        "Couldn't post. Check your connection and try again.");
+    expect(
+        couldNot('post',
+            const AuthClientException('presignUpload', 400, null, null)),
+        "Couldn't post. Try again.");
   });
 
   test('rolls over into two files at most; export is oldest first', () async {

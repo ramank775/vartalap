@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/utils/username.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 enum _Availability { idle, checking, available, taken, error }
 
@@ -77,7 +78,8 @@ class _ChooseUsernameScreenState extends State<ChooseUsernameScreen> {
         if (!mounted || _controller.text.trim().toLowerCase() != next) return;
         setState(() => _availability =
             result.available ? _Availability.available : _Availability.taken);
-      } catch (_) {
+      } catch (e, st) {
+        logFailure('Username check', e, st);
         if (!mounted || _controller.text.trim().toLowerCase() != next) return;
         setState(() => _availability = _Availability.error);
       }
@@ -107,7 +109,8 @@ class _ChooseUsernameScreenState extends State<ChooseUsernameScreen> {
       await widget.authService
           .setUsername(_controller.text.trim().toLowerCase());
       widget.onDone?.call();
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Set username', e, st);
       if (mounted) {
         setState(() {
           // A PATCH can still lose the uniqueness race (§4.5) after a

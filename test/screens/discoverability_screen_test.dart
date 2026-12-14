@@ -148,7 +148,7 @@ void main() {
     await pumpSignup(tester, auth, onDone: () => done++);
     await tester.tap(button('Continue'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Could not save'), findsOneWidget);
+    expect(find.textContaining("Couldn't save"), findsOneWidget);
     expect(done, 0);
   });
 

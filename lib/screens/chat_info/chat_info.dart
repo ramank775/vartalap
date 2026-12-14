@@ -36,6 +36,7 @@ import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap/widgets/chat_action_sheets.dart';
 import 'package:vartalap/widgets/name_dialog.dart';
 import 'package:vartalap_store/vartalap_store.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// Decision 9's succession rule, computed locally so the owner's Leave
 /// confirm can name the person: the longest-standing admin, else the
@@ -728,7 +729,8 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                   widget.channelId,
                   selfUserId: localUserId ?? '',
                 );
-              } catch (e) {
+              } catch (e, st) {
+                logFailure('Leave group', e, st);
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text('Could not leave group: $e')),
@@ -772,7 +774,8 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
               Navigator.of(ctx).pop();
               try {
                 await widget.chatService.deleteGroup(widget.channelId);
-              } catch (e) {
+              } catch (e, st) {
+                logFailure('Delete group', e, st);
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text('Could not delete group: $e')),

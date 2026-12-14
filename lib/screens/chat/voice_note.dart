@@ -14,6 +14,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/theme/theme.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 
 /// The longest voice note (decision 223, wave 2): 15 minutes of AAC at
@@ -120,9 +121,10 @@ class VoiceNoteView extends StatelessWidget {
       if (path == null) throw StateError('no bytes');
       await player.setFilePath(path);
       unawaited(player.play());
-    } catch (_) {
+    } catch (e, st) {
       // Interrupted by another note: that one owns the player now.
       if (_loaded.value != attachment.url) return;
+      logFailure('Audio play', e, st);
       _loaded.value = null;
       messenger.showSnackBar(
         SnackBar(

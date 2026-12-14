@@ -35,6 +35,7 @@ import 'package:vartalap/widgets/compact_tiles.dart';
 import 'package:vartalap/utils/username.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// What an invite says (the owner's words).
 const String kInviteText = "Let's chat on Vartalap, a private messenger. "
@@ -590,7 +591,8 @@ class _ContactsTabState extends State<_ContactsTab>
           ),
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Create chat', e, st);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Failed to create chat: $e')),

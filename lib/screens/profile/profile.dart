@@ -14,6 +14,7 @@ import 'package:vartalap/utils/username.dart';
 import 'package:vartalap/widgets/asset_image.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// AUTH_CONTRACT §4.5 — exactly 4 digits, or empty to clear.
 String? _validateUsernameKey(String value) {
@@ -374,7 +375,8 @@ class _InlineEditableRowState extends State<_InlineEditableRow> {
         setState(() {
           _availability = result;
         });
-      } catch (_) {
+      } catch (e, st) {
+        logFailure('Username check', e, st);
         if (!mounted || !_editing) return;
         if (_controller.text.trim() != candidate) return;
         setState(() => _availability = _RowAvailability.error);
@@ -408,14 +410,15 @@ class _InlineEditableRowState extends State<_InlineEditableRow> {
           _validationError = null;
         });
       }
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Profile save', e, st);
       // Stay in edit mode and say why: "username can only be changed
       // once every 90 days" must not look like a save.
       if (mounted) {
         setState(() => _validationError =
             e is AuthClientException && e.message != null
                 ? e.message
-                : "Couldn't save. Check your connection and try again.");
+                : couldNot('save', e));
       }
     } finally {
       if (mounted) setState(() => _saving = false);

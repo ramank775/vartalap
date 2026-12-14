@@ -12,6 +12,7 @@ import 'package:vartalap/utils/countries.dart';
 import 'package:vartalap/utils/phone_number.dart';
 import 'package:vartalap/widgets/app_logo.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 class LoginScreen extends StatefulWidget {
   final AuthService authService;
@@ -108,7 +109,8 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Code send', e, st);
       if (!mounted) return;
       setState(() => _loading = false);
       // decision 279: the server says which limit, in words for people

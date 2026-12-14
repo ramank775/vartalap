@@ -16,6 +16,7 @@ import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap/widgets/compact_tiles.dart';
 import 'package:vartalap_store/vartalap_store.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// The server's values and how the page says them, in the picker's
 /// order (WhatsApp's, plus its "Only share with…").
@@ -80,7 +81,8 @@ class _PresencePrivacyRowsState extends State<PresencePrivacyRows> {
           _picked = saved?.labels ?? const {};
         });
       }
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Privacy load', e, st);
       if (mounted) setState(() => _loadFailed = true);
     }
   }
@@ -162,12 +164,11 @@ class _PresencePrivacyRowsState extends State<PresencePrivacyRows> {
           _picked = labelIds ?? const {};
         });
       }
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Privacy change', e, st);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content:
-            Text("Couldn't change it. Check your connection and try again."),
-      ));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(couldNot('change it', e))));
     }
   }
 
