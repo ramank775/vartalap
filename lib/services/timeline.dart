@@ -159,25 +159,10 @@ mixin TimelineService {
   }
 
   /// A video and its first frame (decision 294), both as uploads; its
-  /// size and length come along so the feed can lay it out at once. One
-  /// too big to upload whole goes as the first part that fits.
+  /// size and length come along so the feed can lay it out at once. It is
+  /// compressed, and one too long goes as the first part that fits.
   Future<TimelinePhoto> _uploadVideo(String path) async {
-    var video = path;
-    final size = await File(path).length();
-    if (size > kVideoFitBytes) {
-      final info = await videoThumbnail(path);
-      final length = info?.durationMs ?? 0;
-      final fits = length * kVideoFitBytes ~/ size;
-      final cut = length > 0 ? await trimVideo(assets, path, 0, fits) : null;
-      final outcome = length == 0
-          ? 'its length could not be read'
-          : cut == null
-              ? 'it could not be cut'
-              : 'cut to $fits ms, ${await File(cut).length() >> 10} KB';
-      print('Timeline: a video of ${size >> 10} KB, $length ms, is too big '
-          'to post whole: $outcome');
-      video = cut ?? path;
-    }
+    final video = await videoToSend(assets, path, what: 'Timeline') ?? path;
     // The server refuses one past its limit, after the whole upload.
     if (await File(video).length() > AssetClient.maxUploadBytes) {
       throw const VideoTooBig();

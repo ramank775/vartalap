@@ -59,11 +59,11 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
   /// A video's first frame, as its bubble will show it (decision 240),
   /// and its length. ponytail: made again on send; pass it along if that
   /// ever shows.
-  final _thumbs = <String, Future<({int durationMs, Uint8List jpeg})?>>{};
-  Future<({int durationMs, Uint8List jpeg})?> _thumb(String video) =>
-      _thumbs[video] ??= videoThumbnail(video)
-          .then((t) =>
-              t == null ? null : (durationMs: t.durationMs, jpeg: t.jpeg));
+  final _thumbs = <String,
+      Future<({Uint8List jpeg, int width, int height, int durationMs})?>>{};
+  Future<({Uint8List jpeg, int width, int height, int durationMs})?> _thumb(
+          String video) =>
+      _thumbs[video] ??= videoThumbnail(video);
 
   final _edits = <String, PhotoEdit>{};
   final _trims = <String, (int, int)>{};
@@ -169,7 +169,8 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
                             ),
                           ),
                           if ((snap.data?.durationMs ?? 0) > 0)
-                            _trimBar(path, snap.data!.durationMs),
+                            _trimBar(path, snap.data!.durationMs,
+                                snap.data!.width, snap.data!.height),
                         ],
                       ),
                     )
@@ -248,12 +249,13 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
   }
 
   /// WhatsApp's trim bar, as a range under the video: what part of it
-  /// goes, and about how big that is. A video over the limit can only be
-  /// trimmed to a part that fits, starting with the first such part.
-  Widget _trimBar(String path, int length) {
+  /// goes, and about how big that is once compressed ([videoToSend]). A
+  /// video too long to fit even compressed can only be trimmed to a part
+  /// that fits, starting with the first such part.
+  Widget _trimBar(String path, int length, int width, int height) {
     final size = File(path).lengthSync();
-    final longest =
-        size <= kVideoFitBytes ? length : length * kVideoFitBytes ~/ size;
+    final asIs = sendVideoAsIs(size, length, width, height);
+    final longest = asIs || length < kVideoLongestMs ? length : kVideoLongestMs;
     _fits[path] = (length, longest);
     final (start, end) = _trims[path] ?? (0, math.min(length, longest));
     final style = const TextStyle(color: Colors.white70, fontSize: 13);
@@ -278,7 +280,9 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
           Text(
             '${mmss(Duration(milliseconds: start))} – '
             '${mmss(Duration(milliseconds: end))} · about '
-            '${humanFileSize(size * (end - start) ~/ length)}',
+            '${humanFileSize(asIs
+                ? size * (end - start) ~/ length
+                : videoBytes(videoBitrate(end - start), end - start))}',
             style: style,
           ),
           if (longest < length)
@@ -395,9 +399,10 @@ typedef PreparedFile = ({
 /// temp folder (the upload may not run for hours). [media] (camera,
 /// gallery, a shared photo or video): a photo is sized for sending, HD
 /// on request (decision 130) and cut and turned as [edit] says, a video
-/// is cut to [trim] (decision 290) and gets its first frame. Anything
-/// else goes byte for byte. Sizes let the bubble keep its shape before
-/// the bytes land; an audio file's length shows before it plays.
+/// is compressed ([videoToSend]), cut to [trim] (decision 290), and gets
+/// its first frame. Anything else goes byte for byte. Sizes let the
+/// bubble keep its shape before the bytes land; an audio file's length
+/// shows before it plays.
 Future<PreparedFile> prepareAttachment(AssetCache assets, String sourcePath,
     {required bool media,
     bool hd = false,
@@ -408,8 +413,8 @@ Future<PreparedFile> prepareAttachment(AssetCache assets, String sourcePath,
   final ready = photo
       ? await preparePhoto(assets, sourcePath, hd: hd, edit: edit)
       : null;
-  final cut = media && trim != null && mime.startsWith('video/')
-      ? await trimVideo(assets, sourcePath, trim.$1, trim.$2)
+  final cut = media && mime.startsWith('video/')
+      ? await videoToSend(assets, sourcePath, trim: trim)
       : null;
   final path = ready?.path ?? cut ?? await assets.importPicked(sourcePath);
   var (width, height, durationMs) = (ready?.width ?? 0, ready?.height ?? 0, 0);

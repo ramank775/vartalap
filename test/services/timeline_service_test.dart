@@ -241,7 +241,7 @@ void main() {
 
     expect(server.requests, isEmpty, reason: 'no upload, no post');
     expect(lines, [
-      'Timeline: a video of 25600 KB, 0 ms, is too big to post whole: '
+      'Timeline: a video of 25600 KB, 0x0, ? Mbps, 0 ms: '
           'its length could not be read',
     ]);
   });
