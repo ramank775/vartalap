@@ -174,6 +174,22 @@ void main() {
       expect(ticks, greaterThan(0));
     });
 
+    test('sharing again in a chat replaces the share running there',
+        () async {
+      await live.share(dm, const Duration(hours: 1));
+      await live.share(_group, const Duration(hours: 1));
+      final first = (await live.shares(channelId: dm)).single.messageId;
+      await live.share(dm, const Duration(minutes: 15));
+      final now = await live.shares(channelId: dm);
+      expect(now.single.messageId, isNot(first), reason: 'one pin per person');
+      expect(await live.shares(channelId: _group), hasLength(1));
+      final [stop] = [
+        for (final o in await queued())
+          if (o.type == pb.ChatPayloadType.TYPE_LIVE_LOCATION_STOP) o
+      ];
+      expect(stop.messageId, uuidBytes(first));
+    });
+
     test('a share the service cannot start is stopped again', () async {
       platform.answer = 'refused';
       await live.share(dm, const Duration(minutes: 15));
@@ -192,7 +208,7 @@ void main() {
       await live.share(dm, const Duration(hours: 1));
       await live.share(_group, const Duration(minutes: 15));
       await live.onFix(const GeoPoint(1, 2, accuracyM: 5), clock.nowMs());
-      await live.onFix(const GeoPoint(3, 4), clock.nowMs() + 1);
+      await live.onFix(const GeoPoint(3, 4), clock.nowMs() + 10000);
       final updates = (await queued())
           .where((o) => o.type == pb.ChatPayloadType.TYPE_LIVE_LOCATION_UPDATE)
           .toList();
@@ -206,6 +222,59 @@ void main() {
       expect(status['title'], 'Sharing live location');
       expect(status['text'], 'In 2 chats');
       expect(status['until'], clock.nowMs() + 3600000);
+    });
+
+    test(
+        "a position from the service's engine reaches the app's screens, "
+        'which watch another engine', () async {
+      await live.onFix(const GeoPoint(1, 2), clock.nowMs());
+      expect(platform.changes, 0, reason: 'nothing shared, nothing changed');
+      await live.share(dm, const Duration(hours: 1));
+      await live.onFix(const GeoPoint(3, 4), clock.nowMs() + 10000);
+      expect(platform.changes, 1,
+          reason: "the sharer's own bubble and map move too");
+    });
+
+    test(
+        'while moving a position goes out every 10 m, at most one per 5 s; '
+        'GPS jitter is no move; still for 2 min, the service goes cheap '
+        'and one position per 10 min says it is still on', () async {
+      await live.share(dm, const Duration(hours: 8));
+      final t0 = clock.nowMs();
+      Future<int?> sentAt() async =>
+          (await live.shares()).single.share.atMs;
+      Future<void> fix(double northM, int afterMs, {double acc = 5}) =>
+          live.onFix(GeoPoint(12.97 + northM / 111195, 77.59, accuracyM: acc),
+              t0 + afterMs);
+      Future<bool> moving() async => (await live.status())!['moving'] as bool;
+
+      await fix(0, 0);
+      expect(await sentAt(), t0, reason: 'the first goes at once');
+      await fix(4, 10000);
+      expect(await sentAt(), t0, reason: '4 m: GPS jitter, not a move');
+      await fix(14, 20000);
+      expect(await sentAt(), t0 + 20000, reason: 'moved 14 m');
+      await fix(40, 22000);
+      expect(await sentAt(), t0 + 20000, reason: 'only 2 s later');
+      await fix(40, 30000);
+      expect(await sentAt(), t0 + 30000);
+      await fix(80, 40000, acc: 60);
+      expect(await sentAt(), t0 + 30000,
+          reason: '40 m, but the fix is only good to 60 m');
+      expect(await moving(), isTrue);
+
+      await fix(40, 30000 + 110000);
+      expect(await moving(), isTrue);
+      await fix(40, 30000 + 120000);
+      expect(await moving(), isFalse,
+          reason: '2 minutes without a move: the cheap request');
+      expect(await sentAt(), t0 + 30000, reason: 'nothing new to say');
+      await fix(40, 30000 + 600000);
+      expect(await sentAt(), t0 + 630000,
+          reason: 'still: one per 10 minutes says it is still on');
+      await fix(100, 700000, acc: 30);
+      expect(await moving(), isTrue, reason: 'moved 60 m: GPS again');
+      expect(await sentAt(), t0 + 700000);
     });
 
     test('a share whose time is up gets no positions and drops out', () async {

@@ -18,6 +18,14 @@ String personSeed(BuildContext context, String userId) {
   return me == null ? userId : dmChannelId(me, userId);
 }
 
+/// What [userId]'s initials are made from: [label], except for the
+/// signed-in user, labelled "You", whose initials come from their own name.
+String initialsName(BuildContext context, String userId, String label) {
+  final auth = AppServicesProvider.maybeOf(context)?.authService;
+  if (auth == null || userId != auth.currentUserId) return label;
+  return auth.displayName ?? auth.username ?? label;
+}
+
 /// One avatar for people and groups alike.
 ///
 /// Photo when [avatarUrl] is set, otherwise the generated fallback:

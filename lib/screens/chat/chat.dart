@@ -254,6 +254,10 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   late Map<String, String> _memberNames =
       widget.chatService.shownPeople(widget.channelId)?.names ?? const {};
 
+  /// Their photos (a stored avatar pointer), ours too: live location's
+  /// pins.
+  Map<String, String?> _photos = const {};
+
   /// Group only: who is in it now (the header's names, and whether we
   /// may still send), and its live row (a rename or a new photo from
   /// someone else lands while the chat is open). Re-read on every
@@ -490,12 +494,18 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     // still labels their old messages and the "left" line.
     final contacts = await widget.chatService.discoverContacts();
     final channel = await widget.chatService.fetchChannel(widget.channelId);
+    final ownPhoto = await widget.chatService.ownAvatarUrl();
     if (!mounted) return;
     setState(() {
       _memberNames = {
         for (final c in contacts) c.userId: c.displayLabel,
         for (final m in members)
           m.userId: m.contact?.displayLabel ?? 'Unknown',
+      };
+      _photos = {
+        for (final c in contacts) c.userId: c.avatarUrl,
+        for (final m in members) m.userId: m.contact?.avatarUrl,
+        widget.authService.currentUserId ?? '': ownPhoto,
       };
       _members = members;
       _channel = channel;
@@ -2060,6 +2070,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                     nameOf: (id) => id == currentUserId
                         ? 'You'
                         : _memberNames[id] ?? widget.channelName,
+                    photoOf: (id) => _photos[id],
                   ),
                   ));
                   }
@@ -2915,6 +2926,7 @@ class _MessageBubble extends StatelessWidget {
   /// answers carry.
   final ValueChanged<bool>? onRsvp;
   final String Function(String userId)? nameOf;
+  final String? Function(String userId)? photoOf;
 
   /// A location request's Share (live or not).
   final ValueChanged<bool>? onShareLocation;
@@ -2942,6 +2954,7 @@ class _MessageBubble extends StatelessWidget {
     this.onEditedTap,
     this.onRsvp,
     this.nameOf,
+    this.photoOf,
     this.onShareLocation,
   });
 
@@ -3197,6 +3210,7 @@ class _MessageBubble extends StatelessWidget {
                       selfUserId: localUserId,
                       onRsvp: onRsvp,
                       nameOf: nameOf,
+                      photoOf: photoOf,
                       authorUserId: message.authorUserId,
                       onShareLocation: onShareLocation,
                     ),

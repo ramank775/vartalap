@@ -10,15 +10,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart' show MapController;
+import 'package:flutter_map/flutter_map.dart' show CameraFit, MapController;
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:vartalap/screens/chat/rich_messages.dart';
 import 'package:vartalap/services/live_location.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/utils/rich_message.dart';
+import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap/widgets/location_map.dart';
-import 'package:vartalap_store/vartalap_store.dart';
 
 String _time(BuildContext context, int ms) =>
     TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(ms))
@@ -351,11 +351,12 @@ class _SendLocationScreenState extends State<SendLocationScreen> {
   }
 }
 
-/// WhatsApp asks before a share stops.
+/// WhatsApp asks before a share stops. [messageIds]: this phone's shares
+/// to stop, one but for a chat shared in twice.
 Future<void> confirmStopSharing(
   BuildContext context,
   LiveLocation live,
-  String messageId,
+  Iterable<String> messageIds,
 ) async {
   final stop = await showDialog<bool>(
     context: context,
@@ -373,20 +374,35 @@ Future<void> confirmStopSharing(
       ],
     ),
   );
-  if (stop == true) await live.stop(messageId);
+  if (stop != true) return;
+  for (final id in messageIds) {
+    await live.stop(id);
+  }
 }
 
-/// Where a share's sharer is, kept up to date as positions arrive: a map
-/// whose pin moves (the view follows it), big text, and one big button to
-/// the phone's maps app.
+/// What the chat's live location map keeps in view as positions arrive.
+enum _View { everyone, selected, free }
+
+/// The chat's live location map, WhatsApp's way: everyone sharing in the
+/// chat (this phone too), each as their photo on the map, kept up to date
+/// as positions arrive; below, a row per person (Asha, Live until 10:42,
+/// Updated 2 min ago) that centres the map on them, then Open in Maps
+/// and, while this phone shares here, Stop sharing. Opened from the
+/// bubble of [messageId], which stays on the map even once it ended.
 class LiveLocationScreen extends StatefulWidget {
   final String messageId;
   final LiveLocation live;
+
+  /// Names and photos as the chat has them; "You" for this phone.
+  final String Function(String userId)? nameOf;
+  final String? Function(String userId)? photoOf;
 
   const LiveLocationScreen({
     super.key,
     required this.messageId,
     required this.live,
+    this.nameOf,
+    this.photoOf,
   });
 
   @override
@@ -394,8 +410,15 @@ class LiveLocationScreen extends StatefulWidget {
 }
 
 class _LiveLocationScreenState extends State<LiveLocationScreen> {
-  MessageRow? _row;
+  /// The chat's running shares, oldest first, and the bubble's own.
+  List<LiveShareRow> _shares = const [];
   bool _loaded = false;
+  bool _mapReady = false;
+
+  /// The person Open in Maps opens: the bubble's at first, then a tapped
+  /// row's.
+  late String _selected = widget.messageId;
+  _View _view = _View.everyone;
   StreamSubscription<Set<String>>? _changes;
   Timer? _clock;
   final _map = MapController();
@@ -412,24 +435,6 @@ class _LiveLocationScreenState extends State<LiveLocationScreen> {
     _load();
   }
 
-  Future<void> _load() async {
-    final row = await widget.live.store.fetchMessage(widget.messageId);
-    if (!mounted) return;
-    final was = LiveShare.parse(_row?.body)?.point;
-    final now = LiveShare.parse(row?.body)?.point;
-    setState(() {
-      _row = row;
-      _loaded = true;
-    });
-    // Follow the sharer, at the zoom the viewer chose. Only a map already
-    // on screen ([was]) can move.
-    if (was != null &&
-        now != null &&
-        (was.lat != now.lat || was.lng != now.lng)) {
-      _map.move(LatLng(now.lat, now.lng), _map.camera.zoom);
-    }
-  }
-
   @override
   void dispose() {
     _changes?.cancel();
@@ -438,18 +443,99 @@ class _LiveLocationScreenState extends State<LiveLocationScreen> {
     super.dispose();
   }
 
+  String get _self => widget.live.selfUserId;
+
+  String _name(String userId) =>
+      userId == _self ? 'You' : widget.nameOf?.call(userId) ?? 'Contact';
+
+  Future<void> _load() async {
+    final live = widget.live;
+    final row = await live.store.fetchMessage(widget.messageId);
+    final tapped = LiveShare.parse(row?.body);
+    final shares =
+        row == null ? <LiveShareRow>[] : await live.sharesIn(row.channelId);
+    // An ended share stays on the map for its bubble, unless its sharer
+    // shares here again.
+    if (row != null &&
+        tapped != null &&
+        !shares.any((s) => s.author == row.authorUserId)) {
+      shares.insert(0, (
+        messageId: row.messageId,
+        channelId: row.channelId,
+        author: row.authorUserId,
+        share: tapped,
+      ));
+    }
+    if (!mounted) return;
+    setState(() {
+      // You first, as WhatsApp lists it.
+      _shares = [
+        ...shares.where((s) => s.author == _self),
+        ...shares.where((s) => s.author != _self),
+      ];
+      _loaded = true;
+      if (!shares.any((s) => s.messageId == _selected) && shares.isNotEmpty) {
+        _selected = _shares.first.messageId;
+      }
+    });
+    _keepInView();
+  }
+
+  List<LiveShareRow> get _onMap =>
+      [for (final s in _shares) if (s.share.point != null) s];
+
+  /// Positions came: the map follows what the viewer chose.
+  void _keepInView() {
+    if (!_mapReady) return;
+    final on = _onMap;
+    if (on.isEmpty) return;
+    LatLng at(LiveShareRow s) => LatLng(s.share.point!.lat, s.share.point!.lng);
+    switch (_view) {
+      case _View.everyone when on.length > 1:
+        _map.fitCamera(CameraFit.coordinates(
+          coordinates: [for (final s in on) at(s)],
+          padding: kPinsPadding,
+          maxZoom: 16,
+        ));
+      case _View.everyone || _View.selected:
+        final s = on.where((s) => s.messageId == _selected).firstOrNull ??
+            on.first;
+        _map.move(at(s), _view == _View.everyone ? 16 : _map.camera.zoom);
+      case _View.free:
+        break;
+    }
+  }
+
+  void _showEveryone() {
+    setState(() => _view = _View.everyone);
+    _keepInView();
+  }
+
+  void _select(String messageId) {
+    setState(() {
+      _selected = messageId;
+      _view = _View.selected;
+    });
+    _keepInView();
+  }
+
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final row = _row;
-    final share = LiveShare.parse(row?.body);
     final now = DateTime.now().millisecondsSinceEpoch;
-    final mine = row?.authorUserId == widget.live.selfUserId;
-    final p = share?.point;
+    final on = _onMap;
+    final selected =
+        _shares.where((s) => s.messageId == _selected).firstOrNull;
+    final mine = [
+      for (final s in _shares)
+        if (s.author == _self && s.share.liveAt(now)) s.messageId
+    ];
+    final focus = on.where((s) => s.messageId == _selected).firstOrNull ??
+        on.firstOrNull;
     return Scaffold(
       appBar: AppBar(title: const Text('Live location')),
-      body: share == null
+      body: _shares.isEmpty
           ? Center(
               child: _loaded
                   ? const Text('This live location is no longer in the chat')
@@ -458,41 +544,94 @@ class _LiveLocationScreenState extends State<LiveLocationScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: p != null
-                      ? LocationMap(
-                          point: p, interactive: true, controller: _map)
-                      : Icon(
-                          share.liveAt(now)
-                              ? Icons.share_location
-                              : Icons.location_off_outlined,
-                          size: 72,
-                          color: scheme.primary,
+                  child: focus == null
+                      ? Icon(Icons.share_location,
+                          size: 72, color: scheme.primary)
+                      : Stack(
+                          children: [
+                            LocationMap(
+                              point: focus.share.point!,
+                              pins: [
+                                for (final s in on)
+                                  (
+                                    point: s.share.point!,
+                                    pin: PersonPin(
+                                      userId: s.author,
+                                      name: _name(s.author),
+                                      photo: widget.photoOf?.call(s.author),
+                                    ),
+                                  ),
+                              ],
+                              interactive: true,
+                              showAll: true,
+                              controller: _map,
+                              onReady: () => _mapReady = true,
+                              onUserMove: () => _view = _View.free,
+                            ),
+                            Positioned(
+                              top: kSpaceMd,
+                              right: kSpaceMd,
+                              child: FloatingActionButton.small(
+                                heroTag: null,
+                                tooltip: on.length > 1
+                                    ? 'Show everyone'
+                                    : 'Centre the map',
+                                onPressed: _showEveryone,
+                                child: Icon(on.length > 1
+                                    ? Icons.zoom_out_map
+                                    : Icons.center_focus_strong),
+                              ),
+                            ),
+                          ],
                         ),
+                ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.3),
+                  // A few people at most: every row built, scrolling.
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(vertical: kSpaceXs),
+                    child: Column(children: [
+                      for (final s in _shares)
+                        ListTile(
+                          selected:
+                              _shares.length > 1 && s.messageId == _selected,
+                          selectedTileColor:
+                              scheme.primary.withValues(alpha: 0.08),
+                          leading: Avator(
+                            text: initialsName(
+                                context, s.author, _name(s.author)),
+                            width: 48,
+                            height: 48,
+                            avatarUrl: widget.photoOf?.call(s.author),
+                            seed: personSeed(context, s.author),
+                          ),
+                          title: Text(_name(s.author),
+                              style: text.titleLarge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
+                          // Two lines: at this size one would break
+                          // anywhere.
+                          subtitle: Text(
+                              '${liveUntilLabel(context, s.share, now)}\n'
+                              '${liveUpdatedLabel(context, s.share.atMs, now)}',
+                              style: text.titleMedium
+                                  ?.copyWith(color: scheme.onSurfaceVariant)),
+                          onTap: () => _select(s.messageId),
+                        ),
+                    ]),
+                  ),
                 ),
                 SafeArea(
                   top: false,
                   child: Padding(
-                    padding: const EdgeInsets.all(kSpaceMd),
+                    padding: const EdgeInsets.fromLTRB(
+                        kSpaceMd, 0, kSpaceMd, kSpaceMd),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(liveUntilLabel(context, share, now),
-                            style: text.titleLarge,
-                            textAlign: TextAlign.center),
-                        const SizedBox(height: kSpaceXs),
-                        Text(liveUpdatedLabel(context, share.atMs, now),
-                            style: text.titleMedium,
-                            textAlign: TextAlign.center),
-                        if (p != null) ...[
-                          if (p.accuracyM != null)
-                            Text(
-                              'Accurate to ${p.accuracyM!.round()} m',
-                              style: text.bodyLarge
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                              textAlign: TextAlign.center,
-                            ),
-                          const SizedBox(height: kSpaceMd),
+                        if (selected?.share.point case final p?)
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
                                 minimumSize: const Size.fromHeight(56)),
@@ -500,16 +639,15 @@ class _LiveLocationScreenState extends State<LiveLocationScreen> {
                             icon: const Icon(Icons.map_outlined),
                             label: const Text('Open in Maps'),
                           ),
-                        ],
-                        if (mine && share.liveAt(now)) ...[
-                          const SizedBox(height: kSpaceMd),
+                        if (mine.isNotEmpty) ...[
+                          const SizedBox(height: kSpaceSm),
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(56),
+                              minimumSize: const Size.fromHeight(48),
                               foregroundColor: scheme.error,
                             ),
-                            onPressed: () => confirmStopSharing(
-                                context, widget.live, widget.messageId),
+                            onPressed: () =>
+                                confirmStopSharing(context, widget.live, mine),
                             icon: const Icon(Icons.stop_circle_outlined),
                             label: const Text('Stop sharing'),
                           ),
