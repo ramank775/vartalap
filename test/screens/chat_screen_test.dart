@@ -1929,6 +1929,24 @@ void main() {
           reason: 'sent together, by when each was sent, not when it landed');
     });
 
+    testWidgets('the tiles are in the order sent, not the order they landed',
+        (tester) async {
+      tall(tester);
+      final ids = <String>[];
+      await pumpChat(tester, seed: () async {
+        // Picked and sent a second apart; the first landed last.
+        for (var k = 0; k < 4; k++) {
+          ids.add(await _media(store, peerUserId, t0 + (3 - k) * 10 * sec,
+              sentMs: t0 + k * sec));
+        }
+      });
+      final tiles = tester.widgetList(find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == '_AttachmentView'));
+      String idOf(Widget w) =>
+          ((w as dynamic).attachment.url as String).split('/').last;
+      expect([for (final w in tiles) idOf(w)], ids);
+    });
+
     testWidgets(
         'a long-press selects the whole club: a reaction goes on '
         'each, Delete for me takes them all', (tester) async {

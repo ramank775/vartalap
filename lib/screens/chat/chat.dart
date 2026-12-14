@@ -2058,7 +2058,9 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                     club: club == null
                         ? null
                         : [
-                            for (final m in club.reversed)
+                            // in the order picked, not the order uploads landed
+                            for (final m in [...club]
+                              ..sort((a, b) => _sentMs(a).compareTo(_sentMs(b))))
                               (
                                 m,
                                 switch (_failedOps[m.messageId]) {
@@ -4002,6 +4004,10 @@ Widget _onPhoto(Widget child) => DecoratedBox(
       ),
     );
 
+/// When [m] was sent: its id's minting time, the same on both phones and
+/// not moved by a slow upload (the server's time is when it landed).
+int _sentMs(MessageRow m) => uuid7Ms(m.messageId) ?? m.displayTimestampMs;
+
 /// Photos and videos sent together, clubbed into one bubble as WhatsApp
 /// does: runs of four or more in [messages] (newest first, as the chat
 /// lists them), each run newest first. A run is one sender's photos and
@@ -4009,9 +4015,7 @@ Widget _onPhoto(Widget child) => DecoratedBox(
 /// minute of the next and on the same day, so a date chip never splits a
 /// bubble. Display only, over what both phones store: both club alike.
 List<List<MessageRow>> _mediaClubs(List<MessageRow> messages) {
-  // When it was sent: its id's minting time, the same on both phones and
-  // not moved by a slow upload (the server's time is when it landed).
-  int sent(MessageRow m) => uuid7Ms(m.messageId) ?? m.displayTimestampMs;
+  const sent = _sentMs;
   bool together(MessageRow a, MessageRow b) =>
       a.authorUserId == b.authorUserId &&
       (sent(a) - sent(b)).abs() <= 60000 &&
