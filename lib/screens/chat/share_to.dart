@@ -125,8 +125,9 @@ bool isSharedMedia(String path) {
 
 /// WhatsApp's share-to: says what was left out, then "Send to…" (up to
 /// [ChatService.maxForwardChats] chats), then the send preview for files
-/// (back there returns to the picker). One chat opens with any shared text
-/// in its composer; several get it as a message and the chat list shows.
+/// (back there returns to the picker). Text shared with files is their
+/// caption there (WhatsApp); text alone opens one chat with it in its
+/// composer, or goes to several as a message and the chat list shows.
 /// The files are sent after the screen moves on, through the attach
 /// sheet's [sendFiles]. [share]'s copies are deleted at the end, whatever
 /// happens.
@@ -168,6 +169,7 @@ Future<void> sendShared(
           offerHd: share.paths
               .map(mimeForPath)
               .any((m) => m.startsWith('image/') && m != 'image/gif'),
+          caption: share.text,
         ),
       ));
       if (choice != null) break;
@@ -183,7 +185,9 @@ Future<void> sendShared(
           channelKind: one.group ? 'group' : 'dm',
           chatService: chatService,
           authService: authService,
-          initialText: share.text.isEmpty ? null : share.text,
+          initialText: share.text.isEmpty || share.paths.isNotEmpty
+              ? null
+              : share.text,
         ),
       )));
     }
@@ -195,8 +199,9 @@ Future<void> sendShared(
   }
 }
 
-/// The files, then any text: text goes as a message only to several
-/// chats (one chat has it in its composer).
+/// The files (any shared text went with them as their caption), or the
+/// text alone as a message to several chats (one chat has it in its
+/// composer).
 Future<void> _send(
   ChatService chat,
   String self,
@@ -211,7 +216,7 @@ Future<void> _send(
       channelIds: [for (final t in targets) t.channelId],
       choice: choice,
       say: say);
-  if (targets.length > 1 && share.text.isNotEmpty) {
+  if (targets.length > 1 && share.paths.isEmpty && share.text.isNotEmpty) {
     for (final t in targets) {
       await chat.sendMessage(
           channelId: t.channelId, body: share.text, authorUserId: self);

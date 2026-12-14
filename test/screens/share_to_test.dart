@@ -221,8 +221,9 @@ void main() {
     }
 
     testWidgets(
-        'photos and a PDF to one chat: preview, caption on the first, the '
-        'photo sized as media, the PDF byte for byte, then the chat opens',
+        'photos and a PDF to one chat: preview, the shared text their '
+        'caption on the first, the photo sized as media, the PDF byte for '
+        'byte, then the chat opens with nothing left in its composer',
         (tester) async {
       // The Android side of preparePhoto (MediaPrep.kt).
       const media = MethodChannel('vartalap/media');
@@ -233,7 +234,8 @@ void main() {
         return [640, 480];
       });
       addTearDown(() => messenger.setMockMethodCallHandler(media, null));
-      final share = shared(names: ['beach.jpg', 'report.pdf']);
+      final share =
+          shared(names: ['beach.jpg', 'report.pdf'], text: 'Goa trip');
       await start(tester, share);
 
       await pick(tester, ['Family']);
@@ -243,7 +245,8 @@ void main() {
       expect(find.text('report.pdf'), findsOneWidget, reason: 'its card');
       expect(find.byTooltip('Standard quality'), findsOneWidget,
           reason: 'a photo is among them: HD is on offer');
-      await tester.enterText(find.byType(TextField), 'Goa trip');
+      expect(find.widgetWithText(TextField, 'Goa trip'), findsOneWidget,
+          reason: 'shared text with files is their caption (WhatsApp)');
       await tester.tap(find.bySemanticsLabel('Send'));
       // Each file is synced to disk before it is queued (decision 306):
       // real I/O, so wait for both rather than a fixed time.
@@ -256,7 +259,10 @@ void main() {
       expect(find.byType(ChatScreen), findsOneWidget);
       expect([for (final m in sent) m.contentType],
           ['image/jpeg', 'application/pdf']);
-      expect([for (final m in sent) m.body], ['Goa trip', null]);
+      expect([for (final m in sent) m.body], ['Goa trip', null],
+          reason: 'sent once, as the caption, not again as a message');
+      expect(find.widgetWithText(TextField, 'Goa trip'), findsNothing,
+          reason: 'not left in the composer either');
       final photo = attachment(sent[0]);
       expect((photo.width, photo.height), (640, 480),
           reason: 'sized by preparePhoto, as from the gallery');

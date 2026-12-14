@@ -2082,6 +2082,9 @@ void main() {
         return [4, 3];
       });
       await pumpChat(tester, kind: 'group', seed: joinGroup);
+      // Typed first: it goes along as the caption (WhatsApp).
+      await tester.enterText(find.byType(TextField), 'Goa');
+      await tester.pump();
 
       await tester.tap(find.byTooltip('Attach'));
       await tester.pump();
@@ -2093,7 +2096,8 @@ void main() {
       expect(asked?['allowMultiple'], isTrue);
       expect(asked?['limit'], kMaxShareFiles);
 
-      await tester.enterText(find.byType(TextField), 'Goa');
+      expect(find.widgetWithText(TextField, 'Goa'), findsOneWidget,
+          reason: "the preview's caption, from the composer");
       await tester.tap(find.bySemanticsLabel('Send'));
       // Each file is synced to disk before it is queued: real I/O.
       var sent = <MessageRow>[];
@@ -2111,6 +2115,9 @@ void main() {
           pb.ChatPayload.fromBuffer(m.attachments!).attachments.single.filename
       ], names);
       expect([for (final m in sent) m.body], ['Goa', null, null, null, null]);
+      await tester.pump(const Duration(seconds: 1)); // the preview's exit
+      expect(find.widgetWithText(TextField, 'Goa'), findsNothing,
+          reason: 'the composer is empty: its text went as the caption');
       expect(sentBeforeLast, 0, reason: 'every file ready before any goes');
 
       await settle(tester);
