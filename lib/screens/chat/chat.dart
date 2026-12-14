@@ -52,6 +52,7 @@ import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap/widgets/chat_action_sheets.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// In `MaterialApp.navigatorObservers`, so a chat hears when the screen
 /// over it closes and the user is looking at it again.
@@ -716,7 +717,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     if (exit != true) return;
     try {
       await widget.chatService.leaveGroup(widget.channelId, selfUserId: me);
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Exit group', e, st);
       _toast("Couldn't exit the group. Try again.");
       return;
     }
@@ -1464,6 +1466,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
         if (sourcePath == null) return;
       }
     } on PlatformException catch (e) {
+      logFailure('Attach pick', e);
       _toast('Could not open the picker: ${e.code}');
       return;
     }
@@ -1504,8 +1507,10 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       _toBottom();
       if (mounted) setState(() => _replyTo = null);
     } on ArgumentError catch (e) {
+      logFailure('Attach', e);
       _toast('${e.message}');
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Attach', e, st);
       _toast('Could not attach that file.');
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -1561,6 +1566,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       if (contact == null) return;
       await _sendRich(FlutterContacts.vCard.export(contact), kContactType);
     } on PlatformException catch (e) {
+      logFailure('Contact pick', e);
       _toast('Could not open contacts: ${e.code}');
     }
   }
@@ -1595,7 +1601,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     final ContactRow? user;
     try {
       user = await widget.chatService.findUserByPhone(phones, name: name);
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Contact lookup', e, st);
       _toast("Couldn't check right now. Try again later.");
       return;
     }
@@ -1654,7 +1661,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
         ),
         path: path,
       );
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Voice recording start', e, st);
       recorder?.dispose().ignore();
       _toast("Couldn't start recording.");
       return;
@@ -1712,7 +1720,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       );
       _toBottom();
       if (mounted) setState(() => _replyTo = null);
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Voice message send', e, st);
       _toast("Couldn't send the voice message.");
     } finally {
       await recorder.dispose();
@@ -1781,6 +1790,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
         );
       }
     } on ArgumentError catch (e) {
+      logFailure('Send', e);
       _toast('${e.message}');
     } finally {
       if (mounted) setState(() => _sending = false);

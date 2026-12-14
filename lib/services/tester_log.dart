@@ -15,6 +15,7 @@ import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:vartalap/services/crash_reports.dart';
@@ -123,8 +124,18 @@ class TesterLog {
     } catch (_) {}
   }
 
-  /// Phone numbers and keys out of [line].
+  /// Phone numbers, keys, link queries (a signed upload's signature) and
+  /// file names out of [line]; a file keeps its extension.
   static String scrub(String line) => line
+      .replaceAllMapped(RegExp(r'(https?://[^\s?#]+)\?[^\s,)]+'),
+          (m) => '${m[1]}?…')
+      .replaceAllMapped(
+          RegExp(r'''(?<![\w/.:-])/(?:data|storage|sdcard|private|var)/'''
+              r'''[^\s'",)]+'''), (m) {
+        final name = m[0]!.split('/').last;
+        final dot = name.lastIndexOf('.');
+        return '<file${dot > 0 ? name.substring(dot) : ''}>';
+      })
       .replaceAll(RegExp(r'\+\d{8,15}'), '+…')
       .replaceAll(RegExp(r'\b[6-9]\d{9}\b'), '…')
       .replaceAll(RegExp(r'accesskey\.\S+'), 'accesskey.…')
@@ -161,3 +172,29 @@ class TesterLog {
     }
   }
 }
+
+/// A failure the app caught (and told the person about), in the log: what
+/// was being done and the error. One that is neither the network nor the
+/// server saying no also says where it came from.
+void logFailure(String what, Object error, [StackTrace? stack]) {
+  final plain = isNetworkError(error) || error is AuthClientException;
+  final where = plain || stack == null
+      ? ''
+      : '\n${stack.toString().split('\n').take(6).join('\n')}';
+  debugPrint('$what failed: $error$where');
+}
+
+/// No answer came (offline, a dropped connection, a timeout), as against
+/// the server answering no.
+bool isNetworkError(Object e) =>
+    e is SocketException ||
+    e is HttpException ||
+    e is TlsException ||
+    e is http.ClientException ||
+    e is TimeoutException;
+
+/// "Couldn't [action]." with "Check your connection" only when it was the
+/// network: a refusal said so sent people looking at their Wi-Fi.
+String couldNot(String action, Object e) => isNetworkError(e)
+    ? "Couldn't $action. Check your connection and try again."
+    : "Couldn't $action. Try again.";

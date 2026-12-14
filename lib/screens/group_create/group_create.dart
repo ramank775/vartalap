@@ -11,6 +11,7 @@ import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap_store/vartalap_store.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 class GroupCreateScreen extends StatelessWidget {
   final ChatService chatService;
@@ -301,7 +302,8 @@ class _GroupNameScreenState extends State<_GroupNameScreen> {
         ),
         (route) => route.isFirst,
       );
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Create group', e, st);
       if (!mounted) return;
       setState(() => _creating = false);
       messenger.showSnackBar(

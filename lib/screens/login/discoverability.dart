@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/device_contacts.dart';
 import 'package:vartalap/theme/theme.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// An address-book entry the chosen list is picked from.
 typedef PickableContact = ({String name, List<String> phones});
@@ -111,11 +112,9 @@ class _DiscoverabilityScreenState extends State<DiscoverabilityScreen> {
       if (!mounted) return;
       widget.onDone?.call();
       if (fromSettings) Navigator.of(context).pop();
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = 'Could not save. Check your connection '
-            'and try again.');
-      }
+    } catch (e, st) {
+      logFailure('Discoverability save', e, st);
+      if (mounted) setState(() => _error = couldNot('save', e));
     } finally {
       if (mounted) setState(() => _saving = false);
     }

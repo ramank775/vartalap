@@ -19,6 +19,7 @@ import 'package:vartalap/services/asset_cache.dart'
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap_store/vartalap_store.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_transport/vartalap_transport.dart'
     show AuthClientException;
 
@@ -184,6 +185,7 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
         _photos.addAll(paths.take(room));
       });
     } on PlatformException catch (e) {
+      logFailure('Timeline pick', e);
       _toast('Could not open the gallery: ${e.code}');
     }
   }
@@ -241,11 +243,14 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
         font: widget.photo ? null : kPostFonts[_font].$2,
       );
       if (mounted) Navigator.of(context).pop(true);
-    } catch (e) {
+    } catch (e, st) {
       // Not queued (the timeline is online only): say so, keep the post.
+      logFailure('Timeline post', e, st);
       _toast(e is AuthClientException && e.isRateLimited
           ? "You've posted a lot today. Try again later."
-          : "Couldn't post. Check your connection and try again.");
+          : e is VideoTooBig
+              ? 'This video is too big to post. Try a shorter one.'
+              : couldNot('post', e));
       if (mounted) setState(() => _posting = false);
     }
   }

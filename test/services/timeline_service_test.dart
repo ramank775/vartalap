@@ -5,6 +5,7 @@
 /// as seen.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -216,6 +217,33 @@ void main() {
         chat.postToTimeline(body: 'hi', labelIds: {close.labelId}),
         throwsStateError);
     expect(server.requests, isEmpty);
+  });
+
+  test('a video still too big once cut is refused before any upload, '
+      'and the log says why', () async {
+    // no platform side: the video can be neither read nor cut
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final (chat, _, server) = await _rig();
+    final dir = await Directory.systemTemp.createTemp('vartalap_tl');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final video = File('${dir.path}/v.mp4');
+    video.openSync(mode: FileMode.write)
+      ..truncateSync(AssetClient.maxUploadBytes + 1)
+      ..closeSync();
+
+    final lines = <String>[];
+    await runZoned(
+      () => expectLater(chat.postToTimeline(photoPaths: [video.path]),
+          throwsA(isA<VideoTooBig>())),
+      zoneSpecification:
+          ZoneSpecification(print: (_, __, ___, line) => lines.add(line)),
+    );
+
+    expect(server.requests, isEmpty, reason: 'no upload, no post');
+    expect(lines, [
+      'Timeline: a video of 25600 KB, 0 ms, is too big to post whole: '
+          'its length could not be read',
+    ]);
   });
 
   test('ours and theirs merge newest first; what was shown is seen', () async {

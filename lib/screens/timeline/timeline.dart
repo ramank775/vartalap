@@ -29,6 +29,7 @@ import 'package:vartalap/widgets/asset_image.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:video_player/video_player.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// The reactions on offer, WhatsApp's row.
 const List<String> kPostReactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
@@ -79,7 +80,8 @@ class _TimelineScreenState extends State<TimelineScreen> {
         _people = {for (final c in contacts) c.userId: c};
         _failed = false;
       });
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Timeline load', e, st);
       if (mounted) setState(() => _failed = true);
     }
   }
@@ -107,8 +109,9 @@ class _TimelineScreenState extends State<TimelineScreen> {
             for (final p in _posts!)
               p.postId == post.postId ? p.withMyReaction(emoji) : p
           ]);
-    } catch (_) {
-      _toast("Couldn't send your reaction. Check your connection.");
+    } catch (e, st) {
+      logFailure('Timeline reaction', e, st);
+      _toast(couldNot('send your reaction', e));
     }
   }
 
@@ -117,8 +120,9 @@ class _TimelineScreenState extends State<TimelineScreen> {
       await widget.chatService.deletePost(post);
       setState(
           () => _posts = [..._posts!.where((p) => p.postId != post.postId)]);
-    } catch (_) {
-      _toast("Couldn't delete the post. Check your connection.");
+    } catch (e, st) {
+      logFailure('Timeline delete', e, st);
+      _toast(couldNot('delete the post', e));
     }
   }
 
@@ -817,7 +821,8 @@ class _PostVideoState extends State<_PostVideo> {
       if (!mounted) return await player.dispose();
       await player.play();
       setState(() => _player = player);
-    } catch (_) {
+    } catch (e, st) {
+      logFailure('Timeline video play', e, st);
       await player.dispose();
       if (mounted) setState(() => _failed = true);
     }

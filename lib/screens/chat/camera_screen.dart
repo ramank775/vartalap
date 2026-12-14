@@ -10,6 +10,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/screens/chat/voice_note.dart' show mmss;
 
 Future<XFile?> _gallery() => ImagePicker().pickMedia();
@@ -85,7 +86,8 @@ class _CameraScreenState extends State<CameraScreen>
         _camera = camera;
         _error = null;
       });
-    } on CameraException {
+    } on CameraException catch (e) {
+      logFailure('Camera open', e);
       if (mounted) {
         setState(() => _error =
             "Couldn't open the camera. Allow Vartalap to use it in Settings.");
@@ -146,7 +148,8 @@ class _CameraScreenState extends State<CameraScreen>
         final video = await camera.stopVideoRecording();
         if (mounted) Navigator.of(context).pop(video);
       }
-    } on CameraException {
+    } on CameraException catch (e) {
+      logFailure('Camera capture', e);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text("Couldn't use the camera")));

@@ -18,7 +18,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, debugPrint;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -226,7 +226,8 @@ Future<({String path, int width, int height})?> preparePhoto(
     if (size != null && size.length == 2) {
       return (path: out, width: size[0], height: size[1]);
     }
-  } on Exception {
+  } on Exception catch (e) {
+    if (e is PlatformException) debugPrint('Photo prep failed: ${e.message}');
     // Sent as picked.
   }
   return null;
@@ -254,7 +255,8 @@ Future<String?> trimVideo(
     final size = await _media.invokeMethod<int>('trimVideo',
         {'path': video, 'out': out, 'startMs': startMs, 'endMs': endMs});
     if (size != null && size > 0) return out;
-  } on Exception {
+  } on Exception catch (e) {
+    if (e is PlatformException) debugPrint('Video cut failed: ${e.message}');
     // left as picked
   }
   final file = File(out);
@@ -278,7 +280,10 @@ Future<({Uint8List jpeg, int width, int height, int durationMs})?>
       height: info['height'] ?? 0,
       durationMs: info['durationMs'] ?? 0,
     );
-  } on Exception {
+  } on Exception catch (e) {
+    if (e is PlatformException) {
+      debugPrint('Video thumbnail failed: ${e.message}');
+    }
     return null;
   } finally {
     if (await out.exists()) await out.delete();
@@ -319,6 +324,10 @@ Future<bool?> _intoGallery(
         false;
   } on MissingPluginException {
     return null;
+  } on PlatformException catch (e) {
+    // one that fails leaves the rest of the chat's media to go on
+    debugPrint('Save to gallery failed: ${e.message}');
+    return false;
   }
 }
 

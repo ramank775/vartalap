@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 class VerifyOtpScreen extends StatefulWidget {
   final AuthService authService;
@@ -73,7 +74,8 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Code sent to ${widget.phone}')),
       );
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Code resend', e, st);
       // decision 279: the server says which limit, in words for people
       _showError(e is AuthClientException && e.isRateLimited
           ? [e.message ?? 'Too many attempts. Please try again later.']
@@ -93,7 +95,8 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
       return;
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Code check', e, st);
       _showError(['Incorrect or expired OTP. Try again.', e.toString()]);
     } finally {
       if (mounted) setState(() => _working = false);

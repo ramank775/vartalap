@@ -9,6 +9,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 const _v2DbName = 'Chat';
 const _sidecars = ['', '-journal', '-wal', '-shm'];
@@ -76,7 +77,8 @@ Future<void> saveV2Chats(BuildContext context) async {
       messenger
           .showSnackBar(const SnackBar(content: Text('Saved your v2 chats')));
     }
-  } catch (e) {
+  } catch (e, st) {
+    logFailure('Save v2 chats', e, st);
     messenger.showSnackBar(
         SnackBar(content: Text('Could not save your v2 chats: $e')));
   }

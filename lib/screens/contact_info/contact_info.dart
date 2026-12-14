@@ -21,6 +21,7 @@ import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap/widgets/name_dialog.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// A scanned profile QR or an opened `vartalap://u/` link (decision
 /// 152): look the handle up and show who it is.
@@ -130,7 +131,8 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
           ),
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      logFailure('Open chat', e, st);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not open the chat: $e')),

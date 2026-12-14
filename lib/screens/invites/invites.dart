@@ -13,6 +13,7 @@ import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// The invites to [self], oldest first.
 Stream<List<InviteRow>> incomingInvites(ChatService chat, String? self) =>
@@ -438,6 +439,7 @@ Future<bool> showReportDialog(
 
 /// One plain sentence for whatever went wrong.
 void showInviteError(BuildContext context, Object error) {
+  logFailure('Invite', error);
   final text = switch (error) {
     AuthClientException(errorCode: 'invite_limit') =>
       'You have too many invites waiting for an answer. Cancel one, or '
@@ -446,8 +448,8 @@ void showInviteError(BuildContext context, Object error) {
       'You have sent too many reports today. Please try again tomorrow.',
     AuthClientException(statusCode: 404) =>
       'This invite is no longer available.',
-    AuthClientException() => 'Something went wrong. Please try again.',
-    _ => 'No internet connection. Please try again.',
+    _ when isNetworkError(error) => 'No internet connection. Please try again.',
+    _ => 'Something went wrong. Please try again.',
   };
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 }
