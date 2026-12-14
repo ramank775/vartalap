@@ -2047,9 +2047,18 @@ void main() {
         asked = call.arguments as Map;
         return call.method == 'pickMedia' ? picked : null;
       });
-      // The Android side of preparePhoto (MediaPrep.kt).
+      // The Android side of preparePhoto (MediaPrep.kt). As the last is
+      // made ready, nothing has gone yet: all go out together, so a slow
+      // one (a video compressing) can't split the club.
+      var prepared = 0;
+      int? sentBeforeLast;
       messenger.setMockMethodCallHandler(media, (call) async {
         if (call.method != 'photo') return null;
+        if (++prepared == names.length) {
+          sentBeforeLast = (await store.fetchChannelMessages(channelId))
+              .where((m) => m.attachments != null)
+              .length;
+        }
         File((call.arguments as Map)['out'] as String)
             .writeAsBytesSync(onePixelPng);
         return [4, 3];
@@ -2084,6 +2093,7 @@ void main() {
           pb.ChatPayload.fromBuffer(m.attachments!).attachments.single.filename
       ], names);
       expect([for (final m in sent) m.body], ['Goa', null, null, null, null]);
+      expect(sentBeforeLast, 0, reason: 'every file ready before any goes');
 
       await settle(tester);
       expect(rows([for (final m in sent) m.messageId]),

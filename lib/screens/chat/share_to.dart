@@ -235,14 +235,30 @@ Future<void> sendFiles(
   bool media = true,
   String? replyToMessageId,
 }) async {
-  for (final (i, source) in paths.indexed) {
+  void failed(String source, Object e, [StackTrace? st]) {
+    logFailure('Send file', e, st);
+    say(e is ArgumentError
+        ? '${source.split('/').last}: ${e.message}'
+        : "Couldn't send ${source.split('/').last}");
+  }
+
+  // Every file is made ready first (a video compresses for a while), then
+  // all go out back to back: sent together, they club (chat.dart's _mediaClubs).
+  final ready = <(String, PreparedFile)>[];
+  for (final source in paths) {
     try {
-      final file = await prepareAttachment(chat.assets, source,
+      ready.add((source, await prepareAttachment(chat.assets, source,
           media: media && isSharedMedia(source),
           hd: choice?.hd ?? false,
           edit: choice?.edits[source],
-          trim: choice?.trims[source]);
-      final caption = i == 0 ? choice?.caption ?? '' : '';
+          trim: choice?.trims[source])));
+    } catch (e, st) {
+      failed(source, e, st);
+    }
+  }
+  for (final (i, (source, file)) in ready.indexed) {
+    final caption = i == 0 ? choice?.caption ?? '' : '';
+    try {
       for (final id in channelIds) {
         await chat.sendAttachment(
           channelId: id,
@@ -256,12 +272,8 @@ Future<void> sendFiles(
           thumbnail: file.thumbnail,
         );
       }
-    } on ArgumentError catch (e) {
-      logFailure('Send file', e);
-      say('${source.split('/').last}: ${e.message}');
     } catch (e, st) {
-      logFailure('Send file', e, st);
-      say("Couldn't send ${source.split('/').last}");
+      failed(source, e, st);
     }
   }
 }
