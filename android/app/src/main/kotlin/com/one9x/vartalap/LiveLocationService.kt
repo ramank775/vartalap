@@ -16,7 +16,6 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationListenerCompat
@@ -37,11 +36,14 @@ import java.util.Date
  * what the notification shows; null there means nothing is shared any
  * more, and the service stops.
  *
- * Battery: the provider is asked for at most one fix a minute and only
- * after 50 m of movement (the platform's fused provider at balanced
- * power on Android 12+, GPS and network before), and while the phone
- * stays put one fix every 10 minutes tells the people watching that it
- * is still on.
+ * Cadence (decision 318): while the phone moves the provider is asked
+ * for a GPS fix every 10 s; once the Dart side says it has not moved for
+ * 2 minutes ("moving" in its status), the cheap request takes over
+ * (balanced power, mostly network location: at most one a minute, only
+ * after 50 m) until a fix shows it moving again. The Dart side decides
+ * which fixes go out. With no fix for 10 minutes the service asks for
+ * one, which tells the people watching it is still on. The platform's
+ * fused provider on Android 12+, GPS and network before.
  */
 class LiveLocationService : Service(), LocationListenerCompat {
     companion object {
@@ -51,8 +53,9 @@ class LiveLocationService : Service(), LocationListenerCompat {
         private const val REFUSED_ID = 7002
         private const val ACTION_STOP = "com.one9x.vartalap.LIVE_LOCATION_STOP"
         private const val ACTION_SHOW = "com.one9x.vartalap.LIVE_LOCATION_SHOW"
-        private const val INTERVAL_MS = 60_000L
-        private const val MIN_DISTANCE_M = 50f
+        private const val MOVING_MS = 10_000L
+        private const val STILL_INTERVAL_MS = 60_000L
+        private const val STILL_DISTANCE_M = 50f
         private const val STILL_MS = 10 * 60_000L
 
         /** One process: every engine reaches the running service here. */
@@ -180,17 +183,19 @@ class LiveLocationService : Service(), LocationListenerCompat {
 
     /** A fix that came before the Dart side was up. */
     private var pending: Map<String, Any>? = null
-    private var last: Location? = null
-    private var lastSentAt = 0L
+
+    /** Which request runs: GPS every 10 s, or the cheap one. */
+    private var moving = true
 
     private var title = "Sharing live location"
     private var text = ""
     private var until = 0L
     private var remote = false
 
+    /** No fix for [STILL_MS]: ask for one. */
     private val still = object : Runnable {
         override fun run() {
-            if (SystemClock.elapsedRealtime() - lastSentAt >= STILL_MS - 1_000) currentFix()
+            currentFix()
             handler.postDelayed(this, STILL_MS)
         }
     }
@@ -302,11 +307,21 @@ class LiveLocationService : Service(), LocationListenerCompat {
             finish()
             return
         }
+        val shown = listOf(title, text, until, remote)
         title = status["title"] as? String ?: title
         text = status["text"] as? String ?: ""
         until = (status["until"] as? Number)?.toLong() ?: 0L
         remote = status["remote"] == true
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        val nowMoving = status["moving"] != false
+        if (nowMoving != moving) {
+            moving = nowMoving
+            stopUpdates()
+            startUpdates(fixNow = false)
+        }
+        // Every fix answers with the status: post only what changed.
+        if (listOf(title, text, until, remote) != shown) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        }
         handler.removeCallbacks(expiry)
         handler.postDelayed(expiry, maxOf(1_000L, until - System.currentTimeMillis() + 1_000L))
     }
@@ -376,12 +391,18 @@ class LiveLocationService : Service(), LocationListenerCompat {
         else listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { lm.allProviders.contains(it) }
 
-    private fun startUpdates() {
+    private fun startUpdates(fixNow: Boolean = true) {
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
-        val request = LocationRequestCompat.Builder(INTERVAL_MS)
-            .setMinUpdateDistanceMeters(MIN_DISTANCE_M)
-            .setQuality(LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
-            .build()
+        val request = if (moving) {
+            LocationRequestCompat.Builder(MOVING_MS)
+                .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
+                .build()
+        } else {
+            LocationRequestCompat.Builder(STILL_INTERVAL_MS)
+                .setMinUpdateDistanceMeters(STILL_DISTANCE_M)
+                .setQuality(LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
+                .build()
+        }
         providers(lm).forEach {
             try {
                 LocationManagerCompat.requestLocationUpdates(
@@ -391,7 +412,7 @@ class LiveLocationService : Service(), LocationListenerCompat {
             } catch (e: IllegalArgumentException) {
             }
         }
-        currentFix()
+        if (fixNow) currentFix()
         handler.postDelayed(still, STILL_MS)
     }
 
@@ -407,29 +428,21 @@ class LiveLocationService : Service(), LocationListenerCompat {
         try {
             LocationManagerCompat.getCurrentLocation(
                 lm, provider, CancellationSignal(), ContextCompat.getMainExecutor(this)
-            ) { it?.let { loc -> consider(loc, force = true) } }
+            ) { it?.let { loc -> onLocationChanged(loc) } }
         } catch (e: SecurityException) {
         }
     }
 
-    override fun onLocationChanged(location: Location) = consider(location, force = false)
-
-    private fun consider(loc: Location, force: Boolean) {
+    /** Every fix goes to the Dart side, which decides what is sent. */
+    override fun onLocationChanged(location: Location) {
         if (stopping) return
-        val prev = last
-        // GPS and network both report (before Android 12): a fix within
-        // 30 s of the last one sent goes only if it moved 50 m.
-        if (!force && prev != null &&
-            SystemClock.elapsedRealtime() - lastSentAt < 30_000 &&
-            loc.distanceTo(prev) < MIN_DISTANCE_M
-        ) return
-        last = loc
-        lastSentAt = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(still)
+        handler.postDelayed(still, STILL_MS)
         val fix = mapOf<String, Any>(
-            "lat" to loc.latitude,
-            "lng" to loc.longitude,
-            "accuracy" to loc.accuracy.toDouble(),
-            "at" to loc.time
+            "lat" to location.latitude,
+            "lng" to location.longitude,
+            "accuracy" to location.accuracy.toDouble(),
+            "at" to location.time
         )
         if (dartReady) call("fix", fix) else pending = fix
     }

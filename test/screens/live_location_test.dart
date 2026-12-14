@@ -148,7 +148,7 @@ void main() {
       await tester.pumpWidget(
           card(s.share.encode(), mine: true, messageId: s.messageId));
       expect(find.textContaining('Updated'), findsNothing,
-          reason: "the sharer's own position is the service's");
+          reason: "WhatsApp's own bubble says only until when");
 
       await tester.tap(find.text('Stop sharing'));
       await tester.pumpAndSettle();
@@ -191,8 +191,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await settle(tester);
       expect(find.text('Open in Maps'), findsOneWidget);
-      expect(find.text('Updated just now'), findsOneWidget);
-      expect(find.textContaining('Accurate to 20 m'), findsOneWidget);
+      expect(find.textContaining('Updated just now'), findsOneWidget);
       expect(find.text('Stop sharing'), findsNothing);
 
       // A newer position moves the pin, and the map follows it.
@@ -226,6 +225,152 @@ void main() {
       expect(
           MapCamera.of(tester.element(find.byType(MarkerLayer))).center,
           const LatLng(12.95, 77.65));
+    });
+  });
+
+  group("the chat's map", () {
+    const group = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000';
+    const asha = 'ccccccccc';
+    final names = {_peer: 'Rahul', asha: 'Asha'};
+
+    /// [from]'s running share in the group, at [lat].
+    Future<String> theirs(WidgetTester tester, String from, double lat,
+            String id) =>
+        q(tester, () async {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          await store.applyInboundMessage(
+            localUserId: _self,
+            channelId: group,
+            opId: id.replaceRange(35, 36, 'f'),
+            messageId: id,
+            senderUserId: from,
+            body: LiveShare(
+                    untilMs: now + 3600000,
+                    point: GeoPoint(lat, 77.6),
+                    atMs: now - 2 * 60000 - 5000)
+                .encode(),
+            contentType: kLiveLocationType,
+            attachments: null,
+            forwardSource: null,
+            replyToMessageId: null,
+            clientTimestampMs: now,
+            serverTimestampMs: now,
+            nowMs: now,
+          );
+          return id;
+        });
+
+    testWidgets(
+        'everyone sharing, you first, each as their photo; a row centres '
+        'on them; Show everyone fits them all; Stop sharing stops ours',
+        (tester) async {
+      await open(tester);
+      await q(
+          tester,
+          () => store.insertChannel(
+              channelId: group,
+              kind: 'group',
+              ownerUserId: _self,
+              createdAt: 1,
+              name: 'Family'));
+      final rahul = await theirs(
+          tester, _peer, 12.90, '0190aaaa-bbbb-7ccc-8ddd-000000000011');
+      await theirs(tester, asha, 12.95, '0190aaaa-bbbb-7ccc-8ddd-000000000021');
+      await q(
+          tester,
+          () => live.share(group, const Duration(minutes: 15),
+              point: const GeoPoint(12.92, 77.6)));
+      final mine = (await q(tester, live.shares)).single.messageId;
+
+      // A phone's screen: 360 x 760.
+      tester.view.physicalSize = const Size(1080, 2280);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+          home: LiveLocationScreen(
+              messageId: rahul,
+              live: live,
+              nameOf: (id) => names[id] ?? '?',
+              photoOf: (_) => null)));
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester);
+
+      final pins = tester.widgetList<PersonPin>(find.byType(PersonPin));
+      expect(pins.map((p) => p.name).toSet(), {'You', 'Rahul', 'Asha'});
+      double top(String name) =>
+          tester.getTopLeft(find.widgetWithText(ListTile, name)).dy;
+      expect(top('You'), lessThan(top('Rahul')), reason: 'you first');
+      expect(top('Rahul'), lessThan(top('Asha')));
+      expect(find.textContaining('Live until '), findsNWidgets(3));
+      expect(find.textContaining('Updated 2 min ago'), findsNWidgets(2));
+      expect(find.textContaining('Updated just now'), findsOneWidget);
+
+      MapCamera camera() =>
+          MapCamera.of(tester.element(find.byType(MarkerLayer)));
+      bool everyoneInView() => [12.90, 12.92, 12.95]
+          .every((lat) => camera().visibleBounds.contains(LatLng(lat, 77.6)));
+      expect(everyoneInView(), isTrue, reason: 'it opens on everyone');
+
+      // Three people's rows scroll under the map.
+      await tester.ensureVisible(find.widgetWithText(ListTile, 'Asha'));
+      await tester.tap(find.widgetWithText(ListTile, 'Asha'));
+      await settle(tester);
+      expect(camera().center, const LatLng(12.95, 77.6));
+
+      await tester.tap(find.byTooltip('Show everyone'));
+      await settle(tester);
+      expect(everyoneInView(), isTrue);
+
+      await tester.tap(find.text('Stop sharing'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stop'));
+      await settle(tester);
+      final ended = LiveShare.parse(
+          (await q(tester, () => store.fetchMessage(mine)))!.body)!;
+      expect(ended.endedMs, isNotNull);
+      expect(find.text('Stop sharing'), findsNothing);
+    });
+
+    testWidgets("the bubble's pin is its sharer's photo, and it moves",
+        (tester) async {
+      await open(tester);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      Widget bubble(double lat) => MaterialApp(
+            home: Scaffold(
+              body: RichMessageView(
+                contentType: kLiveLocationType,
+                body: LiveShare(
+                        untilMs: now + 3600000,
+                        point: GeoPoint(lat, 77.6),
+                        atMs: now)
+                    .encode(),
+                tint: Colors.black,
+                messageId: 'm1',
+                authorUserId: _peer,
+                nameOf: (id) => names[id] ?? '?',
+                photoOf: (_) => null,
+              ),
+            ),
+          );
+      await tester.pumpWidget(bubble(12.9));
+      expect(tester.widget<PersonPin>(find.byType(PersonPin)).name, 'Rahul');
+      expect(find.text('R'), findsOneWidget, reason: 'initials, no photo');
+      LatLng pin() => tester
+          .widget<MarkerLayer>(find.byType(MarkerLayer))
+          .markers
+          .single
+          .point;
+      expect(pin(), const LatLng(12.9, 77.6));
+      final map = tester.state(find.byType(FlutterMap));
+      await tester.pumpWidget(bubble(12.91));
+      expect(pin(), const LatLng(12.91, 77.6));
+      expect(tester.state(find.byType(FlutterMap)), same(map),
+          reason: 'the same map moves: a new one shows blank tiles first');
+      expect(
+          MapCamera.of(tester.element(find.byType(MarkerLayer))).center,
+          const LatLng(12.91, 77.6),
+          reason: 'the bubble map follows');
     });
   });
 

@@ -22,6 +22,7 @@ import 'dart:math' as math;
 import 'package:fixnum/fixnum.dart' as fixnum;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart' show Distance, LatLng;
 import 'package:vartalap/utils/rich_message.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_store/vartalap_store.dart';
@@ -169,7 +170,24 @@ class LiveLocationPlatform {
 }
 
 /// A running share of this phone's (or another sharer's, [LiveLocation.shares]).
-typedef LiveShareRow = ({String messageId, String channelId, LiveShare share});
+typedef LiveShareRow = ({
+  String messageId,
+  String channelId,
+  String author,
+  LiveShare share,
+});
+
+/// How often a position goes out (decision 318). The service asks for a
+/// GPS fix every 10 s while the phone moves; a fix goes out once it moved
+/// [kMoveM] (or more than its own accuracy, so GPS jitter in one spot is
+/// not a move), at most one per [kMinGap]. After [kStillAfter] without a
+/// move the service drops to the cheap request (network location, one a
+/// minute after 50 m) until it moves again, and one fix per
+/// [kStillEvery] tells the people watching it is still on.
+const kMoveM = 10.0;
+const kMinGap = Duration(seconds: 5);
+const kStillAfter = Duration(minutes: 2);
+const kStillEvery = Duration(minutes: 10);
 
 class LiveLocation {
   /// The signed-in account's, set by `AppServices.openAccount`: widgets
@@ -264,17 +282,30 @@ class LiveLocation {
 
   /// Running shares of [author] (this phone by default), in [channelId]
   /// only when given.
-  Future<List<LiveShareRow>> shares({String? channelId, String? author}) async {
+  Future<List<LiveShareRow>> shares({String? channelId, String? author}) =>
+      _running(channelId: channelId, author: author ?? selfUserId);
+
+  /// Every running share in [channelId], anyone's, oldest first: the
+  /// chat's map.
+  Future<List<LiveShareRow>> sharesIn(String channelId) =>
+      _running(channelId: channelId);
+
+  Future<List<LiveShareRow>> _running({
+    String? channelId,
+    String? author,
+  }) async {
     final rows = await store.db.query(
       'messages',
-      columns: const ['message_id', 'channel_id', 'body'],
-      where: 'author_user_id = ? AND content_type = ? AND tombstoned = 0'
+      columns: const ['message_id', 'channel_id', 'author_user_id', 'body'],
+      where: 'content_type = ? AND tombstoned = 0'
+          '${author == null ? '' : ' AND author_user_id = ?'}'
           '${channelId == null ? '' : ' AND channel_id = ?'}',
       whereArgs: [
-        author ?? selfUserId,
         kLiveLocationType,
+        if (author != null) author,
         if (channelId != null) channelId,
       ],
+      orderBy: 'rowid',
     );
     final now = clock.nowMs();
     return [
@@ -284,6 +315,7 @@ class LiveLocation {
           (
             messageId: r['message_id'] as String,
             channelId: r['channel_id'] as String,
+            author: r['author_user_id'] as String,
             share: s,
           ),
     ];
@@ -291,9 +323,11 @@ class LiveLocation {
 
   /// Start sharing in [channelId] for [duration]: the share's message
   /// goes out now, with [point] when the position is known, and the
-  /// service sends the rest. [by]: the contact who turned it on from their
-  /// phone. Returns the platform's answer ([LiveLocationPlatform.start]);
-  /// a share that could not start is stopped again.
+  /// service sends the rest. A share already running there stops, as on
+  /// WhatsApp: one pin per person. [by]: the contact who turned it on
+  /// from their phone. Returns the platform's answer
+  /// ([LiveLocationPlatform.start]); a share that could not start is
+  /// stopped again.
   Future<String> share(
     String channelId,
     Duration duration, {
@@ -302,6 +336,9 @@ class LiveLocation {
     String? refusedTitle,
     String? title,
   }) async {
+    for (final s in await shares(channelId: channelId)) {
+      await _end(s.messageId);
+    }
     final now = clock.nowMs();
     final id = _ids.next(nowMs: now);
     final body = LiveShare(
@@ -393,10 +430,34 @@ class LiveLocation {
   /// where it has been.
   final Map<String, String> _unsent = {};
 
-  /// A new position from the service: into every running share, here and
-  /// on the wire.
+  /// The last position sent, when it was taken, and when the phone last
+  /// moved ([onFix]); the service's own engine keeps them.
+  GeoPoint? _sent;
+  int _sentAt = 0;
+  int _movedAt = 0;
+  bool _moving = true;
+
+  /// A fix from the service: into every running share, here and on the
+  /// wire, when it is worth sending (the cadence above). The app's
+  /// screens hear of it ([LiveLocationPlatform.changed]): this runs in the
+  /// service's engine, whose [ChatStore.tableChanges] no screen watches.
   Future<void> onFix(GeoPoint point, int atMs) async {
-    for (final s in await shares()) {
+    final last = _sent;
+    final moved = last == null ||
+        const Distance()(LatLng(last.lat, last.lng),
+                LatLng(point.lat, point.lng)) >=
+            math.max(kMoveM, point.accuracyM ?? 0);
+    if (moved) _movedAt = atMs;
+    _moving = atMs - _movedAt < kStillAfter.inMilliseconds;
+    final since = atMs - _sentAt;
+    if (since < kMinGap.inMilliseconds ||
+        !moved && since < kStillEvery.inMilliseconds) {
+      return;
+    }
+    _sent = point;
+    _sentAt = atMs;
+    final running = await shares();
+    for (final s in running) {
       await _setBody(s.messageId, s.share.moved(point, atMs));
       final stale = _unsent.remove(s.messageId);
       if (stale != null) {
@@ -422,6 +483,7 @@ class LiveLocation {
       await store.enqueueOutboundOp(op);
     }
     tick();
+    if (running.isNotEmpty) await platform.changed();
   }
 
   /// What the service's notification says, or null once nothing is
@@ -439,6 +501,8 @@ class LiveLocation {
           : 'In ${all.length} chats',
       'until': all.map((s) => s.share.untilMs).reduce(math.max),
       'remote': remote != null,
+      // The service's request: GPS every 10 s, or the cheap one.
+      'moving': _moving,
     };
   }
 

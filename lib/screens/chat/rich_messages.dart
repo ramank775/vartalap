@@ -68,6 +68,9 @@ class RichMessageView extends StatelessWidget {
   final ValueChanged<bool>? onRsvp;
   final String Function(String userId)? nameOf;
 
+  /// Whose photo a live location's pin shows (a stored avatar pointer).
+  final String? Function(String userId)? photoOf;
+
   /// A location request's sender, and its Share (live or not), which
   /// opens this phone's own share screens; null where we cannot send.
   final String? authorUserId;
@@ -86,6 +89,7 @@ class RichMessageView extends StatelessWidget {
     this.selfUserId,
     this.onRsvp,
     this.nameOf,
+    this.photoOf,
     this.authorUserId,
     this.onShareLocation,
   });
@@ -101,7 +105,10 @@ class RichMessageView extends StatelessWidget {
             tint: tint,
             footer: footer,
             messageId: messageId,
-            mine: mine),
+            mine: mine,
+            authorUserId: authorUserId,
+            nameOf: nameOf,
+            photoOf: photoOf),
         kLocationRequestType || kLiveLocationRequestType =>
           _LocationRequestCard(
             live: contentType == kLiveLocationRequestType,
@@ -243,12 +250,19 @@ class _Card extends StatelessWidget {
                             minimumSize: const Size.fromHeight(40),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             shape: const RoundedRectangleBorder(),
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 4),
                             textStyle: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          child: Text(label),
+                          // One line, as the row is 40 px: a long label
+                          // or a big font shrinks rather than wraps.
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(label, maxLines: 1),
+                          ),
                         ),
                       ),
                     ],
@@ -521,16 +535,22 @@ Future<void> openInMaps(GeoPoint p) async {
   ).catchError((_) => false);
 }
 
-/// A live location share (SYNC_PROTOCOL §21): until when, how fresh the
-/// position is, View (the position, kept up to date) and, for its
-/// sharer, Stop sharing. Re-reads the clock every 30 s so "Updated 2 min
-/// ago" and the end stay true without a new message.
+/// A live location share (SYNC_PROTOCOL §21): the map with the sharer's
+/// photo on it, until when, how fresh the position is, View (the chat's
+/// live location map) and, for its sharer, Stop sharing. A new position
+/// redraws it; the clock is re-read every 30 s so "Updated 2 min ago"
+/// and the end stay true without one.
 class LiveLocationCard extends StatefulWidget {
   final String body;
   final Color tint;
   final Widget? footer;
   final String? messageId;
   final bool mine;
+
+  /// The sharer, and the chat's names and photos for the pins.
+  final String? authorUserId;
+  final String Function(String userId)? nameOf;
+  final String? Function(String userId)? photoOf;
 
   const LiveLocationCard({
     super.key,
@@ -539,6 +559,9 @@ class LiveLocationCard extends StatefulWidget {
     this.footer,
     this.messageId,
     this.mine = false,
+    this.authorUserId,
+    this.nameOf,
+    this.photoOf,
   });
 
   @override
@@ -582,12 +605,30 @@ class _LiveLocationCardState extends State<LiveLocationCard> {
     final id = widget.messageId;
     final service = LiveLocation.instance;
     void view() => Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => LiveLocationScreen(messageId: id!, live: service!)));
+        builder: (_) => LiveLocationScreen(
+            messageId: id!,
+            live: service!,
+            nameOf: widget.nameOf,
+            photoOf: widget.photoOf)));
     final canView =
         id != null && service != null && (live || share.point != null);
     final p = share.point;
+    final author = widget.authorUserId;
+    final nameOf = widget.nameOf;
     return _Card(
-      top: p == null ? null : MapThumbnail(point: p, ended: !live),
+      top: p == null
+          ? null
+          : MapThumbnail(
+              point: p,
+              ended: !live,
+              pin: author == null || nameOf == null
+                  ? null
+                  : PersonPin(
+                      userId: author,
+                      name: nameOf(author),
+                      photo: widget.photoOf?.call(author),
+                    ),
+            ),
       leading: _tile(
           live ? Icons.share_location : Icons.location_off_outlined, tint),
       tint: tint,
@@ -596,8 +637,8 @@ class _LiveLocationCardState extends State<LiveLocationCard> {
       lines: [
         _title('Live location', tint),
         _line(liveUntilLabel(context, share, now), tint),
-        // A sharer's own position is the service's to update, in its own
-        // engine: only the people watching get "Updated …".
+        // WhatsApp's own bubble says only until when; the people
+        // watching also see how fresh the position is.
         if (live && !widget.mine)
           _line(liveUpdatedLabel(context, share.atMs, now), tint),
         if (share.by != null && share.by == service?.selfUserId)
@@ -606,7 +647,7 @@ class _LiveLocationCardState extends State<LiveLocationCard> {
       actions: [
         if (canView) ('View', view),
         if (live && widget.mine && id != null && service != null)
-          ('Stop sharing', () => confirmStopSharing(context, service, id)),
+          ('Stop sharing', () => confirmStopSharing(context, service, [id])),
       ],
     );
   }

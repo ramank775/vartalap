@@ -2068,9 +2068,13 @@ dropped.
 
 ### 21.3 Sender rules
 
-- Positions come at most once a minute and only after 50 m of movement,
-  plus one every 10 minutes while the phone stays put (so viewers see it
-  is still on). A position still unsent when the next is taken (no
+- While the phone moves, a position goes out once it has moved 10 m (and
+  more than the fix's own accuracy), at most one every 5 s, from a GPS
+  fix asked for every 10 s. After 2 minutes without a move the phone
+  drops to network location (at most one a minute, only after 50 m)
+  until it moves again, and one position every 10 minutes while it
+  stays put tells viewers it is still on (decision 318; receivers take
+  any cadence). A position still unsent when the next is taken (no
   network) is dropped for it.
 - A remote start the phone cannot carry out (no "all the time" location
   access, location off, or Android refusing a background start) is
