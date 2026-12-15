@@ -549,6 +549,24 @@ class AppServices {
 int freshSyncPointer(DateTime? signedInAt) =>
     signedInAt == null ? 0 : signedInAt.millisecondsSinceEpoch - 60000;
 
+/// Fires each time the phone's traffic moves to another network: Wi-Fi to
+/// mobile data, back from none. Not for the first report (where it
+/// already is), nor for a VPN or Bluetooth coming and going beside it.
+/// ponytail: one Wi-Fi to another reports no change; the ping catches it.
+Stream<void> networkSwitches(Stream<List<ConnectivityResult>> reports) {
+  Set<ConnectivityResult>? last;
+  return reports.where((report) {
+    final now = report.toSet()
+      ..removeAll(const [ConnectivityResult.vpn, ConnectivityResult.bluetooth]);
+    if (now.isEmpty) return false;
+    final before = last;
+    last = now;
+    return before != null &&
+        !setEquals(before, now) &&
+        !now.contains(ConnectivityResult.none);
+  });
+}
+
 /// SYNC_PROTOCOL §10.6 pull loop. Pull a page of what the server holds
 /// for us from the account's pointer on ([InboundReceiver.syncPointer],
 /// inclusive), feed each frame into the same fanout stream as live
@@ -671,7 +689,13 @@ Future<AppServices> initializeApp({
   // the app's own for this device (the server keeps one per device),
   // each replacing the other about once a second.
   TesterLog.instance?.watch(wsTransport, restTransport);
-  if (!background) await wsTransport.start();
+  // Not waited for: the first screen came only once this connect was
+  // over, up to 20 s on a network that drops packets.
+  if (!background) {
+    unawaited(wsTransport.start());
+    networkSwitches(Connectivity().onConnectivityChanged)
+        .listen((_) => unawaited(wsTransport.networkChanged()));
+  }
   try {
     await Workmanager().initialize(backgroundJob);
   } catch (e) {
@@ -770,11 +794,6 @@ Future<AppServices> initializeApp({
   try {
     if (restoredUserId != null) {
       await services.openAccount(restoredUserId, adoptGroups: !background);
-      // Best-effort initial pull — picks up anything the server queued
-      // between the last connection and now (e.g. seed-peer DM created
-      // at OTP-verify on a fresh install). Server never auto-pushes. A
-      // wake's engine leaves it to the wake's own pull.
-      if (!background) unawaited(services.pullPendingSync());
       // Shares still running get their service back (a restart, or
       // Android stopped it).
       if (!background) unawaited(LiveLocation.instance?.resume());
@@ -988,6 +1007,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         unawaited(widget.services.pullPendingSync());
       }
     });
+    // And once now: the socket may have come up before this listened, its
+    // frames held until a pull; with no socket, https still brings what
+    // the server queued.
+    unawaited(widget.services.pullPendingSync());
 
     // Refresh accesskey on AUTH_FAILURE / WS_REAUTH_REQUIRED. Both
     // streams just say "something failed auth" — AuthService coalesces

@@ -865,6 +865,45 @@ void _appBuildTests() {
     expect(server.attempts, 4, reason: 'an up socket is left alone');
   });
 
+  test('on another network, the old socket is dropped for a new one at once',
+      () async {
+    final server = _WsEchoServer();
+    await server.start();
+    addTearDown(server.stop);
+    final transport = WsTransport(endpoint: server.uri, auth: _FakeAuth('a'));
+    addTearDown(transport.dispose);
+    final states = <TransportState>[];
+    transport.state.listen(states.add);
+
+    await transport.start();
+    await transport.networkChanged();
+    expect(transport.currentState, TransportState.connected);
+    expect(server.upgrades, 2);
+
+    // a connect still hanging on the old network is given up too
+    await transport.stop();
+    final hanging = transport.start();
+    expect(transport.currentState, TransportState.connecting);
+    await transport.networkChanged();
+    await hanging;
+    expect(transport.currentState, TransportState.connected);
+    states.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(states, isEmpty, reason: 'the abandoned one changes nothing');
+  });
+
+  test('stopped while connecting, it stays stopped', () async {
+    final server = _WsEchoServer();
+    await server.start();
+    addTearDown(server.stop);
+    final transport = WsTransport(endpoint: server.uri, auth: _FakeAuth('a'));
+    addTearDown(transport.dispose);
+    final connecting = transport.start();
+    await transport.stop();
+    await connecting;
+    expect(transport.currentState, TransportState.disconnected);
+  });
+
   test('the handshake carries the device attestation JWT (decision 297)',
       () async {
     final server = _WsEchoServer();

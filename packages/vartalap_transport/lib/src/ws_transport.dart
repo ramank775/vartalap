@@ -70,6 +70,10 @@ class WsTransport implements Transport {
   int _reconnectAttempt = 0;
   Timer? _reconnectTimer;
 
+  /// The connect in flight, by number: one that finishes after a newer
+  /// one began, or after [stop], is closed instead of used.
+  int _attempt = 0;
+
   /// Why the upgrade keeps failing: the last error (the cause, unwrapped
   /// from web_socket_channel's exception), how many failed in a row and
   /// since when. Set before the `disconnected` it causes, so a
@@ -155,12 +159,23 @@ class WsTransport implements Transport {
     await _connect();
   }
 
+  /// The phone is on another network (Wi-Fi to mobile data, back from
+  /// none): a socket, or a connect, from before is dead even while it
+  /// looks up. The ping would take 30 to 60 s to say so, a connect 20 s.
+  Future<void> networkChanged() async {
+    if (_disposed) return;
+    unawaited(_closeChannel());
+    _onDisconnected();
+    await retryNow();
+  }
+
   /// Close the socket and stop reconnecting, leaving the transport
   /// reusable — [start] re-opens it and the `pushes` / `acks` streams
   /// stay live so a bound InboundReceiver survives. Models the app
   /// losing the network or being backgrounded, where [dispose] (which
   /// is terminal) would be wrong.
   Future<void> stop() async {
+    _attempt++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _reconnectAttempt = 0;
@@ -202,6 +217,7 @@ class WsTransport implements Transport {
     }
 
     _setState(TransportState.connecting);
+    final attempt = ++_attempt;
 
     try {
       // §5.10: the server pings every 30 s, which only tells the
@@ -219,7 +235,7 @@ class WsTransport implements Transport {
       );
       // web_socket_channel v3: `ready` completes once the upgrade succeeds.
       await socket.ready;
-      if (_disposed) {
+      if (_disposed || attempt != _attempt) {
         await socket.sink.close();
         return;
       }
@@ -245,6 +261,7 @@ class WsTransport implements Transport {
         cancelOnError: true,
       );
     } catch (e) {
+      if (attempt != _attempt) return;
       // Upgrade failed (401, DNS, refused, etc.). Schedule reconnect.
       // ignore: avoid_print
       print('WsTransport: connect failed: $e');
