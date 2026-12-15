@@ -1122,6 +1122,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       // the user may have changed it in Settings meanwhile
       unawaited(refreshBackgroundAccess());
       unawaited(services.notifications.cancelWake());
+      // not after the backoff the background's cut network built up
+      unawaited(services.wsTransport.retryNow());
       // the socket sends again
       unawaited(Workmanager()
           .cancelByUniqueName(AppServices._sendJob)

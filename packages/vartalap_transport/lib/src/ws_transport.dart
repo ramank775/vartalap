@@ -140,6 +140,21 @@ class WsTransport implements Transport {
     await _connect();
   }
 
+  /// The app is back on screen: if the socket is down, connect now on a
+  /// clean slate. Android cuts a backgrounded app's network a few
+  /// seconds after it leaves, so the retries meanwhile all fail
+  /// ("Failed host lookup") and back off to 30 s. Without this the user
+  /// came back to "Can't find Vartalap's server" and waited out that
+  /// timer. Those failures say nothing about this network, so they go.
+  Future<void> retryNow() async {
+    if (_disposed || _state != TransportState.disconnected) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempt = 0;
+    failure = null;
+    await _connect();
+  }
+
   /// Close the socket and stop reconnecting, leaving the transport
   /// reusable — [start] re-opens it and the `pushes` / `acks` streams
   /// stay live so a bound InboundReceiver survives. Models the app

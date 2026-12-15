@@ -842,6 +842,29 @@ void _appBuildTests() {
     expect(transport.failure, isNull);
   });
 
+  test('back on screen, a down socket retries now and forgets the failures '
+      'from the background', () async {
+    final server = _WsEchoServer()..refuseWith = 403;
+    await server.start();
+    addTearDown(server.stop);
+    final transport = WsTransport(endpoint: server.uri, auth: _FakeAuth('a'));
+    addTearDown(transport.dispose);
+
+    await transport.start();
+    await transport.start();
+    expect(transport.failure?.count, 2);
+    await transport.retryNow();
+    expect(transport.failure?.count, 1, reason: 'a clean slate');
+
+    server.refuseWith = null;
+    await transport.retryNow();
+    expect(transport.currentState, TransportState.connected,
+        reason: 'now, not after the backoff timer');
+    expect(transport.failure, isNull);
+    await transport.retryNow();
+    expect(server.attempts, 4, reason: 'an up socket is left alone');
+  });
+
   test('the handshake carries the device attestation JWT (decision 297)',
       () async {
     final server = _WsEchoServer();
