@@ -892,6 +892,27 @@ void _appBuildTests() {
     expect(states, isEmpty, reason: 'the abandoned one changes nothing');
   });
 
+  test('back on screen, a connect stuck since before is begun again', () async {
+    // takes the connection and never answers
+    final mute = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(mute.close);
+    var connections = 0;
+    mute.listen((_) => connections++);
+    final transport = WsTransport(
+        endpoint: Uri.parse('ws://127.0.0.1:${mute.port}/wss'),
+        auth: _FakeAuth('a'));
+    addTearDown(transport.dispose);
+    unawaited(transport.start());
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    unawaited(transport.retryNow());
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(connections, 1, reason: 'one just begun is left alone');
+    await Future<void>.delayed(const Duration(seconds: 3));
+    unawaited(transport.retryNow());
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(connections, 2);
+  });
+
   test('stopped while connecting, it stays stopped', () async {
     final server = _WsEchoServer();
     await server.start();

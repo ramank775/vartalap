@@ -30,6 +30,10 @@ class RestTransport implements Transport {
   final _ackCtrl = StreamController<AckFrame>.broadcast();
   final _stateCtrl = StreamController<TransportState>.broadcast();
 
+  /// How long [pullPendingSync] waits with nothing arriving. Not for the
+  /// whole page: a full one over 2G takes longer, and would never land.
+  final Duration silence;
+
   bool _disposed = false;
   StreamSubscription<bool>? _connectivitySub;
 
@@ -48,6 +52,7 @@ class RestTransport implements Transport {
     required this.auth,
     http.Client? httpClient,
     Stream<bool>? connectivityStream,
+    this.silence = const Duration(seconds: 10),
   })  : _client = httpClient ?? http.Client(),
         _ownsClient = httpClient == null {
     _connectivitySub = connectivityStream?.listen(_onConnectivityChanged);
@@ -247,13 +252,18 @@ class RestTransport implements Transport {
     final token = auth.currentAccesskey;
     if (token == null) return null;
     final uri = baseUrl.resolve('/v3.0/sync/pending?since=$since');
-    http.Response resp;
+    final http.Response resp;
     try {
-      resp = await _client.get(uri, headers: {
-        'Authorization': 'Bearer $token',
-        'Accept': 'application/x-protobuf',
-        ...attestationHeader(auth),
-      });
+      final request = http.Request('GET', uri)
+        ..headers.addAll({
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/x-protobuf',
+          ...attestationHeader(auth),
+        });
+      final answer = await _client.send(request).timeout(silence);
+      resp = http.Response.bytes(
+          await http.ByteStream(answer.stream.timeout(silence)).toBytes(),
+          answer.statusCode);
     } catch (_) {
       return null;
     }

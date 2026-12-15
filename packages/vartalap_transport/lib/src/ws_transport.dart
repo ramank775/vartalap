@@ -73,6 +73,7 @@ class WsTransport implements Transport {
   /// The connect in flight, by number: one that finishes after a newer
   /// one began, or after [stop], is closed instead of used.
   int _attempt = 0;
+  final _connectingFor = Stopwatch();
 
   /// Why the upgrade keeps failing: the last error (the cause, unwrapped
   /// from web_socket_channel's exception), how many failed in a row and
@@ -150,7 +151,12 @@ class WsTransport implements Transport {
   /// ("Failed host lookup") and back off to 30 s. Without this the user
   /// came back to "Can't find Vartalap's server" and waited out that
   /// timer. Those failures say nothing about this network, so they go.
+  /// A connect stuck since before is begun again too: one takes 0.3 s.
   Future<void> retryNow() async {
+    if (_state == TransportState.connecting &&
+        _connectingFor.elapsed > const Duration(seconds: 3)) {
+      return networkChanged();
+    }
     if (_disposed || _state != TransportState.disconnected) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
@@ -161,7 +167,7 @@ class WsTransport implements Transport {
 
   /// The phone is on another network (Wi-Fi to mobile data, back from
   /// none): a socket, or a connect, from before is dead even while it
-  /// looks up. The ping would take 30 to 60 s to say so, a connect 20 s.
+  /// looks up. The ping would take 30 to 60 s to say so, a connect 10 s.
   Future<void> networkChanged() async {
     if (_disposed) return;
     unawaited(_closeChannel());
@@ -218,6 +224,9 @@ class WsTransport implements Transport {
 
     _setState(TransportState.connecting);
     final attempt = ++_attempt;
+    _connectingFor
+      ..reset()
+      ..start();
 
     try {
       // §5.10: the server pings every 30 s, which only tells the
@@ -230,8 +239,9 @@ class WsTransport implements Transport {
         headers: {...?appBuild?.headers, ...attestationHeader(auth)},
         pingInterval: const Duration(seconds: 30),
         // A network that drops packets would otherwise hold "Connecting…"
-        // for the OS's TCP timeout, about two minutes per attempt.
-        connectTimeout: const Duration(seconds: 20),
+        // for the OS's TCP timeout, about two minutes per attempt. Longer
+        // from the third on, for a link that is only that slow.
+        connectTimeout: Duration(seconds: _reconnectAttempt < 2 ? 10 : 20),
       );
       // web_socket_channel v3: `ready` completes once the upgrade succeeds.
       await socket.ready;

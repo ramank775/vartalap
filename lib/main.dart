@@ -13,6 +13,7 @@ library vartalap.main;
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show min;
 import 'dart:ui' show DartPluginRegistrant, IsolateNameServer;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -34,6 +35,7 @@ import 'package:vartalap/screens/contact_info/contact_info.dart';
 import 'package:vartalap/screens/home/home.dart';
 import 'package:vartalap/screens/invites/invites.dart';
 import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap/utils/coalesced.dart';
 import 'package:vartalap/utils/username_link.dart';
 import 'package:vartalap/screens/login/choose_username.dart';
 import 'package:vartalap/screens/login/discoverability.dart';
@@ -354,6 +356,7 @@ class AppServices {
     // Frames still arriving on this session's socket are this account's;
     // the next login starts it again.
     await wsTransport.stop();
+    _pullRetry?.cancel();
     final receiver = inboundReceiver;
     inboundReceiver = null;
     chatService.bindTypingSource(null);
@@ -390,10 +393,37 @@ class AppServices {
     await retryAccount();
   }
 
+  /// One push can ask for many: the push plugin hands each new background
+  /// engine its last 20 wakes again (seen: 7 pulls at once).
+  late final _pull = Coalesced(_pullOnce);
+  Timer? _pullRetry;
+  int _unanswered = 0;
+
+  /// Unanswered, it asks again while the socket is up: live messages
+  /// flow meanwhile. With no socket, the next connect pulls.
+  Future<int> _pullOnce() async {
+    var answered = true;
+    final pulled = await pullPendingPages(
+        restTransport, wsTransport, inboundReceiver,
+        onUnanswered: () => answered = false);
+    _pullRetry?.cancel();
+    if (answered) {
+      _unanswered = 0;
+    } else {
+      // 5, 10, 20, 40, then every 60 s
+      _pullRetry =
+          Timer(Duration(seconds: min(60, 5 << min(_unanswered++, 4))), () {
+        if (wsTransport.currentState == TransportState.connected) {
+          unawaited(pullPendingSync());
+        }
+      });
+    }
+    return pulled;
+  }
+
   /// Pull whatever the server holds for us ([pullPendingPages]).
   /// Returns how many frames the server handed over.
-  Future<int> pullPendingSync() =>
-      pullPendingPages(restTransport, wsTransport, inboundReceiver);
+  Future<int> pullPendingSync() => _pull();
 
   /// A background engine's sends: the delivery receipts for what it
   /// pulled, then the queue, until nothing is due or [within] runs out.
@@ -576,13 +606,17 @@ Stream<void> networkSwitches(Stream<List<ConnectivityResult>> reports) {
 /// buffer (live frames captured during the window flush in arrival
 /// order). Safe to call many times — [InboundReceiver] dedups by op_id;
 /// [WsTransport.endSyncBuffer] is idempotent. Returns how many frames
-/// the server handed over.
+/// the server handed over; [onUnanswered] when it did not answer.
 Future<int> pullPendingPages(
   RestTransport rest,
   WsTransport ws,
-  InboundReceiver? receiver,
-) async {
+  InboundReceiver? receiver, {
+  void Function()? onUnanswered,
+}) async {
   var pulled = 0;
+  // A socket that comes up meanwhile has its own pull to wait for: this
+  // one may have asked before what it must bring was there.
+  final connected = ws.currentState == TransportState.connected;
   try {
     if (receiver == null) return 0;
     // Live frames stop moving the pointer while this runs: until it
@@ -592,7 +626,10 @@ Future<int> pullPendingPages(
     while (true) {
       final since = receiver.syncPointer;
       final page = await rest.pullPendingSync(since: since);
-      if (page == null) break;
+      if (page == null) {
+        onUnanswered?.call();
+        break;
+      }
       pulled += page.envelopes.length;
       final ids = {for (final env in page.envelopes) env.opId}..remove('');
       final handled = <String>{};
@@ -620,7 +657,7 @@ Future<int> pullPendingPages(
     debugPrint('Sync: pulled $pulled frames, pointer $from -> '
         '${receiver.syncPointer}');
   } finally {
-    ws.endSyncBuffer();
+    if (connected) ws.endSyncBuffer();
   }
   return pulled;
 }
@@ -744,7 +781,8 @@ Future<AppServices> initializeApp({
   final accountOpened = Completer<void>();
   pushService.onWake = () async {
     TesterLog.instance?.add('push', 'wake');
-    if (!background) await wsTransport.start();
+    // alongside, not first: the pull has 5 s before its notification
+    if (!background) unawaited(wsTransport.start());
     await accountOpened.future;
     final pulled = await services.pullPendingSync();
     // A wake's own engine has no socket: the delivery receipts for what
@@ -1168,6 +1206,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     final ok = await widget.services.authService.refreshSession();
     if (ok && mounted) {
       widget.services.scheduler?.resumeAfterAuthRefresh();
+      // refused for its old key: not after the backoff
+      unawaited(widget.services.wsTransport.retryNow());
     }
   }
 
