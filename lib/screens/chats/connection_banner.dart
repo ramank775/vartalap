@@ -183,6 +183,7 @@ class ConnectionBanner extends StatelessWidget {
 
   /// What we need to know is asked here, never left in the mail for the
   /// user to fill in (decision 324); the network is read, not asked.
+  /// Nothing is required: skipped or tapped away, it goes all the same.
   Future<void> _report(BuildContext context, WsTransport ws,
       CrashReports reports, String failure) async {
     // read while the user answers; a slow platform never holds it up
@@ -206,14 +207,17 @@ class ConnectionBanner extends StatelessWidget {
               onPressed: () => Navigator.of(ctx).pop(place),
               child: Text(place),
             ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Skip'),
+          ),
         ],
       ),
     );
-    if (where == null) return;
     final network = (await reading).map((r) => r.name).join(', ');
     await reports.mailUs(
       "Vartalap can't connect (build ${reports.build.split('+').last})",
-      'Where: $where\n'
+      'Where: ${where ?? 'not answered'}\n'
       'Network: ${network.isEmpty ? 'unknown' : network}\n'
       '${DateTime.now().toUtc().toIso8601String()}: $failure'
       'Now: ${ws.currentState.name}\n',

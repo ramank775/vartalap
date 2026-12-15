@@ -638,16 +638,18 @@ class _HelpPageState extends State<_HelpPage> {
           const SnackBar(content: Text('Nothing logged yet')));
       return;
     }
-    // asked here, not left in the mail to fill in (decision 324)
+    // asked here, not left in the mail to fill in (decision 324); skipped
+    // or tapped away, the log goes all the same
     final what = await showDialog<String>(
-      context: context,
-      builder: (_) => const NameDialog(
-          title: 'What went wrong, and roughly when?',
-          action: 'Send',
-          lines: 4,
-          maxLength: 1000),
-    );
-    if (what == null) return;
+          context: context,
+          builder: (_) => const NameDialog(
+              title: 'What went wrong, and roughly when?',
+              action: 'Send',
+              cancel: 'Skip',
+              lines: 4,
+              maxLength: 1000),
+        ) ??
+        '';
     final sent = await reports.mailFile(
       'Vartalap tester logs (build ${reports.build.split('+').last})',
       what.isEmpty ? '' : '$what\n\n',
