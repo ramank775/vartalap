@@ -614,6 +614,11 @@ class _WsEchoServer {
   String? lastAppBuild;
   String? lastAttestation;
 
+  /// `ping`s received, and how long after each the `pong` goes out; null:
+  /// never, like a socket that still delivers but takes nothing.
+  int pings = 0;
+  Duration? pongAfter = Duration.zero;
+
   /// Answer every upgrade with this status instead of accepting it.
   int? refuseWith;
 
@@ -669,6 +674,10 @@ class _WsEchoServer {
     upgrades++;
     _activeSocket = sock;
     sock.listen((dynamic data) {
+      if (data == 'ping') {
+        pings++;
+        if (pongAfter case final after?) Timer(after, () => sock.add('pong'));
+      }
       if (data is! List<int>) return;
       final bytes = Uint8List.fromList(data);
       final wsEnv = pb.WsEnvelope.fromBuffer(bytes);
@@ -911,6 +920,67 @@ void _appBuildTests() {
     unawaited(transport.retryNow());
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(connections, 2);
+  });
+
+  group('checkAlive', () {
+    late _WsEchoServer server;
+    late WsTransport transport;
+    Future<void> wait(int ms) =>
+        Future<void>.delayed(Duration(milliseconds: ms));
+
+    setUp(() async {
+      server = _WsEchoServer();
+      await server.start();
+      transport = WsTransport(
+          endpoint: server.uri,
+          auth: _FakeAuth('a'),
+          pongWithin: const Duration(milliseconds: 200));
+      await transport.start();
+    });
+    tearDown(() async {
+      await transport.dispose();
+      await server.stop();
+    });
+
+    test('answered: the socket stays, and a burst is two pings', () async {
+      for (var i = 0; i < 20; i++) {
+        transport.checkAlive();
+      }
+      await wait(100);
+      expect(server.pings, 1);
+      await wait(500);
+      expect(server.pings, 2, reason: 'one more for what came meanwhile');
+      expect(server.upgrades, 1);
+    });
+
+    test('unanswered: a new socket, whatever the old one delivers', () async {
+      server.pongAfter = null;
+      transport.checkAlive();
+      await wait(100);
+      server.pushEnvelope(pb.Envelope(
+          opId: uuidBytes(_opId(1)), channelId: uuidBytes(_group)));
+      await wait(250);
+      expect(server.upgrades, 2);
+      expect(transport.currentState, TransportState.connected);
+    });
+
+    test('a slow link loses one socket, not one after another', () async {
+      server.pongAfter = const Duration(milliseconds: 350);
+      for (var i = 0; i < 30; i++) {
+        transport.checkAlive();
+        await wait(100);
+      }
+      expect(server.upgrades, 2);
+
+      server.pongAfter = Duration.zero; // quick again
+      await wait(700);
+      transport.checkAlive();
+      await wait(700);
+      server.pongAfter = null;
+      transport.checkAlive();
+      await wait(350);
+      expect(server.upgrades, 3, reason: 'and as strict as before');
+    });
   });
 
   test('stopped while connecting, it stays stopped', () async {

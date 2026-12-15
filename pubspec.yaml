@@ -37,6 +37,8 @@ dependencies:
   sqflite_common_ffi: ^2.3.0
   qr_flutter: ^4.1.0
   connectivity_plus: ^7.1.1
+  # Direct only to hear every network report, repeats too (main.dart).
+  connectivity_plus_platform_interface: ^2.1.0
   image_picker: ^1.2.4
   # Direct only to switch on the Android system photo picker (main.dart).
   image_picker_android: ^0.8.13+25
