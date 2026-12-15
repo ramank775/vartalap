@@ -92,6 +92,7 @@ class WsTransport implements Transport {
     this.appBuild,
     Random? random,
     this.ackSilence = const Duration(seconds: 10),
+    this.pongWithin = const Duration(seconds: 3),
   }) : _rng = random ?? Random();
 
   /// How long a sent op may go unacked before the socket is taken for
@@ -102,6 +103,22 @@ class WsTransport implements Transport {
   /// scheduler's ack timeout after 30 to 40. That was the slow ✓✓: the
   /// peer's delivery receipt sat on such a socket.
   final Duration ackSilence;
+
+  /// How long [checkAlive] gives the server to answer.
+  final Duration pongWithin;
+
+  /// Runs from a ping for [pongWithin], answered or not: no more than one
+  /// ping in that time, and one after it for what came up meanwhile.
+  Timer? _pongWait;
+  final _pinged = Stopwatch();
+  bool _ponged = false;
+  bool _pingAgain = false;
+
+  /// The last silence may have been a slow network, not a dead socket:
+  /// the next answer gets three times as long, until one is quick again.
+  /// Otherwise a weak signal, which reports changes all the time, would
+  /// have us drop one working socket after another.
+  bool _slowLink = false;
 
   /// Ops sent on this socket the server has not acked yet, and the
   /// timer that gives up on it ([ackSilence]).
@@ -175,6 +192,36 @@ class WsTransport implements Transport {
     await retryNow();
   }
 
+  /// The phone reported its network, the same kind as before: one Wi-Fi to
+  /// another reads like that. Ask the server to answer, and take the
+  /// socket for dead if it does not. Only the answer counts: a socket can
+  /// go on delivering to us while nothing we send arrives ([ackSilence]).
+  void checkAlive() {
+    final channel = _channel;
+    if (channel == null || _state != TransportState.connected) return;
+    if (_pongWait != null) {
+      _pingAgain = true;
+      return;
+    }
+    _ponged = _pingAgain = false;
+    _pinged
+      ..reset()
+      ..start();
+    channel.sink.add('ping');
+    _pongWait = Timer(_slowLink ? pongWithin * 3 : pongWithin, () {
+      _pongWait = null;
+      if (!_ponged) {
+        // ignore: avoid_print
+        print('WsTransport: no pong in ${_pinged.elapsedMilliseconds} ms, '
+            'reconnecting');
+        _slowLink = true;
+        unawaited(networkChanged());
+      } else if (_pingAgain) {
+        checkAlive();
+      }
+    });
+  }
+
   /// Close the socket and stop reconnecting, leaving the transport
   /// reusable — [start] re-opens it and the `pushes` / `acks` streams
   /// stay live so a bound InboundReceiver survives. Models the app
@@ -201,6 +248,7 @@ class WsTransport implements Transport {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _ackWatch?.cancel();
+    _pongWait?.cancel();
     await _closeChannel();
     await _ackCtrl.close();
     await _stateCtrl.close();
@@ -385,6 +433,10 @@ class WsTransport implements Transport {
   void _setState(TransportState next) {
     if (_state == next) return;
     _state = next;
+    if (next != TransportState.connected) {
+      _pongWait?.cancel();
+      _pongWait = null;
+    }
     if (!_stateCtrl.isClosed) _stateCtrl.add(next);
   }
 
@@ -468,6 +520,11 @@ class WsTransport implements Transport {
   // ---- Inbound --------------------------------------------------------
 
   void _onFrame(dynamic frame) {
+    if (frame == 'pong') {
+      _ponged = true;
+      if (_pinged.elapsed < pongWithin) _slowLink = false;
+      return;
+    }
     final bytes = _coerceBinary(frame);
     if (bytes == null) {
       // ignore: avoid_print

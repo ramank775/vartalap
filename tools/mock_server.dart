@@ -2734,6 +2734,7 @@ class MockServer {
 
     ws.listen(
       (dynamic data) {
+        if (data == 'ping') ws.add('pong');
         if (data is! List<int>) return;
         _handleWsFrame(session, Uint8List.fromList(data), ws);
       },

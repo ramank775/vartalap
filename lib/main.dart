@@ -17,6 +17,7 @@ import 'dart:math' show min;
 import 'dart:ui' show DartPluginRegistrant, IsolateNameServer;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:connectivity_plus_platform_interface/connectivity_plus_platform_interface.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -582,7 +583,7 @@ int freshSyncPointer(DateTime? signedInAt) =>
 /// Fires each time the phone's traffic moves to another network: Wi-Fi to
 /// mobile data, back from none. Not for the first report (where it
 /// already is), nor for a VPN or Bluetooth coming and going beside it.
-/// ponytail: one Wi-Fi to another reports no change; the ping catches it.
+/// One Wi-Fi to another reads as no change: [WsTransport.checkAlive] has it.
 Stream<void> networkSwitches(Stream<List<ConnectivityResult>> reports) {
   Set<ConnectivityResult>? last;
   return reports.where((report) {
@@ -732,6 +733,13 @@ Future<AppServices> initializeApp({
     unawaited(wsTransport.start());
     networkSwitches(Connectivity().onConnectivityChanged)
         .listen((_) => unawaited(wsTransport.networkChanged()));
+    // Every report, also one of the same kind, which `Connectivity()`
+    // leaves out: one Wi-Fi to another is only that.
+    ConnectivityPlatform.instance.onConnectivityChanged.listen((report) {
+      TesterLog.instance
+          ?.add('network', 'report: ${report.map((r) => r.name).join(', ')}');
+      wsTransport.checkAlive();
+    });
   }
   try {
     await Workmanager().initialize(backgroundJob);
