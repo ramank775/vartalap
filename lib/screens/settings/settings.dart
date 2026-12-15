@@ -33,6 +33,7 @@ import 'package:vartalap/widgets/Inherited/app_services.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/avator.dart';
 import 'package:vartalap/widgets/compact_tiles.dart';
+import 'package:vartalap/widgets/name_dialog.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 
@@ -637,9 +638,19 @@ class _HelpPageState extends State<_HelpPage> {
           const SnackBar(content: Text('Nothing logged yet')));
       return;
     }
+    // asked here, not left in the mail to fill in (decision 324)
+    final what = await showDialog<String>(
+      context: context,
+      builder: (_) => const NameDialog(
+          title: 'What went wrong, and roughly when?',
+          action: 'Send',
+          lines: 4,
+          maxLength: 1000),
+    );
+    if (what == null) return;
     final sent = await reports.mailFile(
       'Vartalap tester logs (build ${reports.build.split('+').last})',
-      'What went wrong, and roughly when?\n\n\n',
+      what.isEmpty ? '' : '$what\n\n',
       file,
     );
     if (!sent) {

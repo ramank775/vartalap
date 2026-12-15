@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/chats/connection_banner.dart';
+import 'package:vartalap/services/crash_reports.dart';
+import 'package:vartalap_transport/vartalap_transport.dart';
 
 void main() {
   test('each way the socket fails reads as its cause', () {
@@ -27,5 +30,42 @@ void main() {
     final technical =
         describeConnectError(StateError('accesskey.eyJhbGc secret')).technical;
     expect(technical, isNot(contains('eyJhbGc')));
+  });
+
+  testWidgets('Report asks where in the app and puts the answer in the mail',
+      (tester) async {
+    final mails = <Map<String, String>>[];
+    CrashReports.instance =
+        CrashReports(Directory.systemTemp, build: '3.2.0+101')
+          ..device = (() async => <String, String>{})
+          ..handOff = (method, mail) async {
+            mails.add(mail);
+            return true;
+          };
+    addTearDown(() => CrashReports.instance = null);
+    final ws = WsTransport(
+      endpoint: Uri.parse('wss://example.invalid/wss'),
+      auth: AuthClient(baseUrl: Uri.parse('https://example.invalid')),
+    )..failure = (
+        error: const SocketException("Failed host lookup: 'example.invalid'"),
+        count: 3,
+        since: DateTime.utc(2026, 12, 15),
+      );
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: ConnectionBanner(ws: ws, rest: null))));
+
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hotel'));
+    await tester.pump(const Duration(seconds: 3)); // the network read's cap
+
+    final body = mails.single['body']!;
+    expect(body, contains('Where: Hotel'));
+    expect(body, contains('Network: '));
+    expect(body, contains('3 failed attempts since 2026-12-15'));
+    expect(body, isNot(contains('Where were you')),
+        reason: 'nothing left in the mail to fill in');
   });
 }

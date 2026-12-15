@@ -1,4 +1,5 @@
-/// One text field in a dialog: a group's name, a contact's saved name.
+/// One text field in a dialog: a group's name, a contact's saved name,
+/// what went wrong for a report.
 /// Pops the trimmed text, or null on Cancel.
 library vartalap.widgets.name_dialog;
 
@@ -12,12 +13,20 @@ class NameDialog extends StatefulWidget {
   final int maxLength;
   final String? hint;
 
+  /// The confirming button.
+  final String action;
+
+  /// More than one: a description in sentences, not a name.
+  final int lines;
+
   const NameDialog({
     super.key,
     required this.title,
     this.initial = '',
     this.maxLength = 100,
     this.hint,
+    this.action = 'Save',
+    this.lines = 1,
   });
 
   @override
@@ -40,7 +49,10 @@ class _NameDialogState extends State<NameDialog> {
           controller: _controller,
           autofocus: true,
           maxLength: widget.maxLength,
-          textCapitalization: TextCapitalization.words,
+          maxLines: widget.lines,
+          textCapitalization: widget.lines > 1
+              ? TextCapitalization.sentences
+              : TextCapitalization.words,
           decoration: InputDecoration(hintText: widget.hint),
           onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
         ),
@@ -51,7 +63,7 @@ class _NameDialogState extends State<NameDialog> {
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
-            child: const Text('Save'),
+            child: Text(widget.action),
           ),
         ],
       );
