@@ -8,6 +8,7 @@ library vartalap.screens.chats.connection_banner;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:vartalap/services/crash_reports.dart';
 import 'package:vartalap/theme/theme.dart';
@@ -155,19 +156,16 @@ class ConnectionBanner extends StatelessWidget {
             TextButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
-                reports.mailUs(
-                  "Vartalap can't connect "
-                      '(build ${reports.build.split('+').last})',
-                  'Where were you (home, office, hotel, café…), and on '
-                      'Wi-Fi or mobile data?\n\n\n'
-                      '---\n'
-                      '${DateTime.now().toUtc().toIso8601String()}: '
-                      '${failure.count} failed attempts since '
-                      '${failure.since.toUtc().toIso8601String()}\n'
-                      'Server: ${ws.endpoint.host}\n'
-                      '${problem.title}\n'
-                      '${problem.technical}\n',
-                );
+                unawaited(_report(
+                  context,
+                  ws,
+                  reports,
+                  '${failure.count} failed attempts since '
+                  '${failure.since.toUtc().toIso8601String()}\n'
+                  'Server: ${ws.endpoint.host}\n'
+                  '${problem.title}\n'
+                  '${problem.technical}\n',
+                ));
               },
               child: const Text('Report'),
             ),
@@ -180,6 +178,45 @@ class ConnectionBanner extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// What we need to know is asked here, never left in the mail for the
+  /// user to fill in (decision 324); the network is read, not asked.
+  Future<void> _report(BuildContext context, WsTransport ws,
+      CrashReports reports, String failure) async {
+    // read while the user answers; a slow platform never holds it up
+    final reading = Connectivity()
+        .checkConnectivity()
+        .timeout(const Duration(seconds: 2))
+        .catchError((Object _) => <ConnectivityResult>[]);
+    final where = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Where are you?'),
+        children: [
+          for (final place in const [
+            'Home',
+            'Office',
+            'Hotel',
+            'Café or other public place',
+            'Somewhere else',
+          ])
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(ctx).pop(place),
+              child: Text(place),
+            ),
+        ],
+      ),
+    );
+    if (where == null) return;
+    final network = (await reading).map((r) => r.name).join(', ');
+    await reports.mailUs(
+      "Vartalap can't connect (build ${reports.build.split('+').last})",
+      'Where: $where\n'
+      'Network: ${network.isEmpty ? 'unknown' : network}\n'
+      '${DateTime.now().toUtc().toIso8601String()}: $failure'
+      'Now: ${ws.currentState.name}\n',
     );
   }
 }
