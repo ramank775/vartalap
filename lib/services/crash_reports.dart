@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 /// Where crash, error and connection reports go (owner, 2026-11-29).
 const kCrashReportsTo = 'reports-vartalap@one9x.org';
@@ -237,17 +238,28 @@ class CrashReports {
       'subject': subject,
       'body': '$text---\n${deviceLine(device)}, build $build',
       'file': file.path,
-    }, attached: true);
+    });
   }
 
-  Future<bool> _send(Map<String, String> mail, {bool attached = false}) async {
-    final kind = attached ? 'File' : '';
-    try {
-      return await handOff('email$kind', mail) ||
-          await handOff('share$kind', mail);
-    } catch (_) {
-      return false;
+  /// Every report leaves through here. A tester's carries the log too
+  /// (decision 325); with no app to take the file, it goes without.
+  Future<bool> _send(Map<String, String> mail) async {
+    final tester = TesterLog.instance;
+    final log = mail.containsKey('file') || !(tester?.enabled.value ?? false)
+        ? null
+        : tester!.export();
+    Future<bool> go(Map<String, String> m) async {
+      final kind = m.containsKey('file') ? 'File' : '';
+      try {
+        return await handOff('email$kind', m) ||
+            await handOff('share$kind', m);
+      } catch (_) {
+        return false;
+      }
     }
+
+    return (log != null && await go({...mail, 'file': log.path})) ||
+        await go(mail);
   }
 
   static String deviceLine(Map<String, String> device) =>

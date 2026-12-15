@@ -13,8 +13,9 @@ class NameDialog extends StatefulWidget {
   final int maxLength;
   final String? hint;
 
-  /// The confirming button.
+  /// The confirming button, and the one that pops null.
   final String action;
+  final String cancel;
 
   /// More than one: a description in sentences, not a name.
   final int lines;
@@ -26,6 +27,7 @@ class NameDialog extends StatefulWidget {
     this.maxLength = 100,
     this.hint,
     this.action = 'Save',
+    this.cancel = 'Cancel',
     this.lines = 1,
   });
 
@@ -59,7 +61,7 @@ class _NameDialogState extends State<NameDialog> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
+            child: Text(widget.cancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(_controller.text.trim()),

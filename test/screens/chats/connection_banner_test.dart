@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/chats/connection_banner.dart';
 import 'package:vartalap/services/crash_reports.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 void main() {
@@ -67,5 +68,47 @@ void main() {
     expect(body, contains('3 failed attempts since 2026-12-15'));
     expect(body, isNot(contains('Where were you')),
         reason: 'nothing left in the mail to fill in');
+  });
+
+  testWidgets("a skipped question still sends, with a tester's log attached",
+      (tester) async {
+    final sent = <(String, Map<String, String>)>[];
+    final dir = Directory.systemTemp.createTempSync('banner_test');
+    CrashReports.instance = CrashReports(dir, build: '3.2.0+101')
+      ..device = (() async => <String, String>{})
+      ..handOff = (method, mail) async {
+        sent.add((method, mail));
+        return true;
+      };
+    TesterLog.instance = TesterLog(dir)
+      ..enabled.value = true
+      ..add('ws', 'disconnected');
+    addTearDown(() {
+      CrashReports.instance = null;
+      TesterLog.instance = null;
+      dir.deleteSync(recursive: true);
+    });
+    final ws = WsTransport(
+      endpoint: Uri.parse('wss://example.invalid/wss'),
+      auth: AuthClient(baseUrl: Uri.parse('https://example.invalid')),
+    )..failure = (
+        error: const SocketException("Failed host lookup: 'example.invalid'"),
+        count: 3,
+        since: DateTime.utc(2026, 12, 15),
+      );
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: ConnectionBanner(ws: ws, rest: null))));
+
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(5, 5)); // beside the question
+    await tester.pump(const Duration(seconds: 3));
+
+    final (method, mail) = sent.single;
+    expect(method, 'emailFile');
+    expect(mail['body'], contains('Where: not answered'));
+    expect(File(mail['file']!).readAsStringSync(), contains('disconnected'));
   });
 }
