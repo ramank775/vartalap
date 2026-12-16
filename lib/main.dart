@@ -1017,15 +1017,12 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       // AUTH_CONTRACT §2.4: push/vapid and push/topic are behind the
       // USERNAME_REQUIRED gate like every other authenticated route, so
       // the endpoint can only be registered once the handle lands.
-      if (u != null) {
-        unawaited(widget.services.pushService.refresh());
+      // Signing in to an account that has one says so before the account
+      // is open: authStateChange below has that one.
+      if (u != null && widget.services.store != null) {
         unawaited(widget.services.publishKeys());
         unawaited(widget.services.mirrorServer(ifMissing: true));
-        unawaited(syncDeviceContacts(widget.services.chatService)
-            .catchError((Object _) {}));
-        unawaited(widget.services.authService
-            .attestOnLaunch()
-            .catchError((Object _) {}));
+        _onSignedIn();
       }
     });
     _authSub = widget.services.authService.authStateChange.listen((loggedIn) {
@@ -1049,9 +1046,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           // so a new session must re-post the endpoint it holds — once
           // the §2.4 username gate is open (the usernameChange listener
           // above covers the signup case).
-          if (widget.services.authService.username != null) {
-            unawaited(widget.services.pushService.refresh());
-          }
+          if (widget.services.authService.username != null) _onSignedIn();
         }
       }
       setState(() => _isLogin = loggedIn);
@@ -1082,6 +1077,19 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         widget.services.wsTransport.reauthRequired.listen((_) {
       _refreshAuthOnDemand();
     });
+  }
+
+  /// Signed in, with a username: what waits for both.
+  void _onSignedIn() {
+    final services = widget.services;
+    unawaited(services.pushService.refresh());
+    unawaited(
+        services.authService.attestOnLaunch().catchError((Object _) {}));
+    // No store: its encryption is locked ([CryptoLockedScreen]).
+    if (services.store != null) {
+      unawaited(syncDeviceContacts(services.chatService)
+          .catchError((Object _) {}));
+    }
   }
 
   /// The app was running: the link comes as a pushed route. Ours, so
