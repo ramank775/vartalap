@@ -340,6 +340,23 @@ class AppServices {
     }
   }
 
+  /// Our groups, invites, connections and blocks (decision 219) as the
+  /// server has them. Refused until there is a username (AUTH_CONTRACT
+  /// §2.4), so a signup asks once it lands. Until the first answer every
+  /// chat looks connected and offers a composer the server refuses, so
+  /// with [ifMissing] (a username, a socket up) it asks only for that one.
+  Future<void> mirrorServer({bool ifMissing = false}) async {
+    final receiver = inboundReceiver;
+    if (receiver == null || authService.username == null) return;
+    try {
+      if (ifMissing && await chatService.connectedUsers() != null) return;
+      unawaited(_adoptServerGroups(authClient, receiver));
+      await chatService.refreshConnections();
+    } catch (e) {
+      debugPrint('refreshConnections failed: $e');
+    }
+  }
+
   /// [AuthService.onLogout]: stop everything that writes to the account's
   /// database (the socket's frames, inbound applies, the scheduler,
   /// delivery receipts), then close it. The file stays for the next
@@ -552,14 +569,7 @@ class AppServices {
     await next.start();
     inboundReceiver = next;
     // A push wake has seconds to deliver; the foreground app catches up.
-    if (adoptGroups) {
-      unawaited(_adoptServerGroups(authClient, next));
-      // invites, connections and blocks (decision 219)
-      unawaited(chatService.refreshConnections().catchError((Object e) {
-        // ignore: avoid_print
-        print('refreshConnections failed: $e');
-      }));
-    }
+    if (adoptGroups) unawaited(mirrorServer());
     // A group invite just accepted: built like any group we were added to.
     chatService.adoptGroup = (channelId, json) =>
         next.adoptGroups({channelId: groupRosterFromJson(json)});
@@ -1010,6 +1020,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       if (u != null) {
         unawaited(widget.services.pushService.refresh());
         unawaited(widget.services.publishKeys());
+        unawaited(widget.services.mirrorServer(ifMissing: true));
         unawaited(syncDeviceContacts(widget.services.chatService)
             .catchError((Object _) {}));
         unawaited(widget.services.authService
@@ -1051,6 +1062,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     _wsStateSub = widget.services.wsTransport.state.listen((s) {
       if (s == TransportState.connected) {
         unawaited(widget.services.pullPendingSync());
+        unawaited(widget.services.mirrorServer(ifMissing: true));
       }
     });
     // And once now: the socket may have come up before this listened, its

@@ -15,6 +15,7 @@ import 'package:vartalap/services/push_service.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
+import '../../tools/mock_server.dart';
 import '../fake_unified_push.dart';
 
 const alice = 'a11ce0001';
@@ -78,11 +79,10 @@ void main() {
     final keepers = <String, Database>{};
     final opened = <String>[];
 
-    setUp(() {
-      final client = AuthClient(baseUrl: Uri.parse('http://127.0.0.1:9'))
-        ..setDeviceId('device-test');
+    AppServices build(Uri api) {
+      final client = AuthClient(baseUrl: api)..setDeviceId('device-test');
       storage = InMemorySecureStorage();
-      services = AppServices(
+      return AppServices(
         authClient: client,
         authService: AuthService(client: client, storage: storage),
         wsTransport:
@@ -103,7 +103,9 @@ void main() {
           return ChatStore.open(path: uri, selfUserId: userId);
         },
       );
-    });
+    }
+
+    setUp(() => services = build(Uri.parse('http://127.0.0.1:9')));
 
     tearDown(() async {
       await services.closeAccount();
@@ -135,6 +137,34 @@ void main() {
       await services.openAccount(alice, adoptGroups: false);
       expect(await contacts(), ['carol']);
       expect(opened, everyElement(accountDbPath(dir.path, alice)));
+    });
+
+    test('a signup learns who it is connected with once it has a username',
+        () async {
+      // The server refuses the question while the username is unset, which
+      // is when the account opens. Never asked again, every contact looked
+      // connected: a composer whose messages failed, until a restart.
+      final mock = await MockServer.start();
+      addTearDown(mock.stop);
+      services = build(mock.apiUrl);
+      final auth = services.authService..onLogin = services.openAccount;
+      await auth.sendOtp('+919000000009');
+      await auth.verifyOtp('+919000000009', devOtpCode);
+      int asked() => mock.requests
+          .where((r) => r.path == '/v3.0/channels/connections')
+          .length;
+      Future<PeerLink> link() => services.chatService.watchPeerLink(bob).first;
+      expect(auth.username, isNull);
+      expect((await link()).connected, isTrue, reason: 'nothing known yet');
+
+      await auth.setUsername('new_user');
+      await services.mirrorServer(ifMissing: true);
+      expect((await link()).connected, isFalse,
+          reason: 'the chat shows Send invite, not a composer');
+
+      final before = asked();
+      await services.mirrorServer(ifMissing: true);
+      expect(asked(), before, reason: 'a reconnect does not ask again');
     });
 
     test('the timed-message sweeper runs once an account is open', () async {
