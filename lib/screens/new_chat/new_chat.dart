@@ -98,8 +98,12 @@ Future<void> showInvite(BuildContext context, {String? name, String? phone}) {
       final apps = await intents
           .invokeListMethod<String>('whatsApps')
           .catchError((Object _) => null);
-      log('WhatsApp on this phone: ${apps?.join(', ') ?? 'unknown'}; '
-          'to ${numberShape(phone)}');
+      final found = apps == null
+          ? 'unknown'
+          : apps.isEmpty
+              ? 'none'
+              : apps.join(', ');
+      log('WhatsApp on this phone: $found; to ${numberShape(phone)}');
     }
     for (final uri in whatsAppInviteUris(phone)) {
       // Never a browser: without WhatsApp that would only hand a web page
