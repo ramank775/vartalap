@@ -136,6 +136,8 @@ class TesterLog {
         final dot = name.lastIndexOf('.');
         return '<file${dot > 0 ? name.substring(dot) : ''}>';
       })
+      .replaceAllMapped(
+          RegExp(r'(wa\.me/|phone=|smsto:|sms:)\+?\d+'), (m) => '${m[1]}…')
       .replaceAll(RegExp(r'\+\d{8,15}'), '+…')
       .replaceAll(RegExp(r'\b[6-9]\d{9}\b'), '…')
       .replaceAll(RegExp(r'accesskey\.\S+'), 'accesskey.…')

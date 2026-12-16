@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Settings
+import android.provider.Telephony
 import android.telephony.TelephonyManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -212,9 +213,25 @@ class MainActivity: FlutterActivity() {
                         .putExtra(Intent.EXTRA_EMAIL, arrayOf(call.argument<String>("to")))
                         .putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
                         .putExtra(Intent.EXTRA_TEXT, call.argument<String>("body"))
+                    // An invite (lib/screens/new_chat/new_chat.dart), in
+                    // the default SMS app only: WhatsApp offers itself for
+                    // smsto: too.
+                    "sms" -> Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", call.argument<String>("phone"), null))
+                        .setPackage(Telephony.Sms.getDefaultSmsPackage(this))
+                        .putExtra("sms_body", call.argument<String>("body"))
+                    // What an invite over WhatsApp can open, for the tester
+                    // log: "com.whatsapp 2.26.1".
+                    "whatsApps" -> {
+                        val send = Intent(Intent.ACTION_VIEW, Uri.parse("whatsapp://send"))
+                        @Suppress("DEPRECATION")
+                        result.success(packageManager.queryIntentActivities(send, 0)
+                            .map { it.activityInfo.packageName }.distinct()
+                            .map { "$it ${packageManager.getPackageInfo(it, 0).versionName}" })
+                        return@setMethodCallHandler
+                    }
                     "share" -> Intent.createChooser(
                         Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_EMAIL, arrayOf(call.argument<String>("to")))
+                            .putExtra(Intent.EXTRA_EMAIL, listOfNotNull(call.argument<String>("to")).toTypedArray())
                             .putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
                             .putExtra(Intent.EXTRA_TEXT, call.argument<String>("body")),
                         null

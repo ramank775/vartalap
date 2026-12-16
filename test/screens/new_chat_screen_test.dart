@@ -1,9 +1,10 @@
 /// New chat › Contacts: the people on Vartalap, then WhatsApp's "Invite
-/// to Vartalap" (the address book's others), each opening the phone's own
-/// SMS app; one search over both.
+/// to Vartalap" (the address book's others), each invited over WhatsApp,
+/// SMS, a copy or any other app; one search over both.
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/screens/new_chat/new_chat.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
@@ -27,8 +29,18 @@ void main() {
   /// The `launch` calls url_launcher made.
   final launched = <String>[];
 
+  /// Whether an app takes them.
+  var launches = true;
+
+  /// What went to `MainActivity`'s intents, and the clipboard.
+  final intents = <MethodCall>[];
+  String? copied;
+
   setUp(() {
     launched.clear();
+    launches = true;
+    intents.clear();
+    copied = null;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     // contacts permission: granted
@@ -38,7 +50,18 @@ void main() {
     messenger.setMockMethodCallHandler(
         const MethodChannel('plugins.flutter.io/url_launcher'), (call) async {
       launched.add((call.arguments as Map)['url'] as String);
-      return true;
+      return launches;
+    });
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('vartalap/intents'), (call) async {
+      intents.add(call);
+      return call.method == 'whatsApps' ? ['com.whatsapp 2.26.1'] : true;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
     });
   });
 
@@ -81,18 +104,100 @@ void main() {
     expect(find.text(_asha), findsOneWidget, reason: 'as saved, under it');
   });
 
-  testWidgets('Invite opens the SMS app with the message filled in',
-      (tester) async {
-    await pump(tester);
+  Future<void> inviteBina(WidgetTester tester, String way) async {
     await tester.tap(find.widgetWithText(TextButton, 'Invite').first);
     await tester.pumpAndSettle();
+    expect(find.text('Invite Bina Aunty'), findsOneWidget);
+    await tester.tap(find.text(way));
+    await tester.pumpAndSettle();
+    expect(find.text('Invite Bina Aunty'), findsNothing, reason: 'closed');
+  }
+
+  testWidgets('Invite over WhatsApp opens the chat with that number',
+      (tester) async {
+    await pump(tester);
+    await inviteBina(tester, 'WhatsApp');
     final uri = Uri.parse(launched.single);
-    expect(uri.scheme, 'sms');
-    expect(uri.path, _bina);
-    expect(uri.queryParameters['body'], kInviteText);
-    expect(launched.single, isNot(contains('+Vartalap')),
+    expect((uri.host, uri.path), ('wa.me', '/919800000002'),
+        reason: 'digits only: WhatsApp does not know a number with a +');
+    expect(uri.queryParameters, {'text': kInviteText});
+    expect(launched.single, isNot(contains('+')),
         reason: 'spaces as %20, not +');
     expect(kInviteText, contains('https://vartalap.one9x.org'));
+  });
+
+  testWidgets('no WhatsApp: its own link is tried too, then it says so',
+      (tester) async {
+    launches = false;
+    await pump(tester);
+    await inviteBina(tester, 'WhatsApp');
+    expect(launched, hasLength(2));
+    final uri = Uri.parse(launched.last);
+    expect(uri.scheme, 'whatsapp');
+    expect(uri.queryParameters, {'phone': '919800000002', 'text': kInviteText});
+    expect(find.text("WhatsApp isn't on this phone"), findsOneWidget);
+  });
+
+  testWidgets('tester mode: the log says how an invite went, without the '
+      'number', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('invite_log');
+    TesterLog.instance = TesterLog(dir)..enabled.value = true;
+    addTearDown(() {
+      TesterLog.instance = null;
+      dir.deleteSync(recursive: true);
+    });
+    launches = false;
+    await pump(tester);
+    await inviteBina(tester, 'WhatsApp');
+    await inviteBina(tester, 'Text message');
+    final lines = File('${dir.path}/log-0.txt').readAsStringSync();
+    expect(
+        [for (final l in lines.trim().split('\n')) l.split('] ').last],
+        [
+          'WhatsApp on this phone: com.whatsapp 2.26.1; to 91…, 12 digits',
+          'https://wa.me: no app took it',
+          'whatsapp://send: no app took it',
+          'sms: opened',
+        ]);
+    expect(lines, isNot(contains('9800000002')));
+    expect(lines, isNot(contains('Bina')));
+  });
+
+  testWidgets('Invite by text message goes to the SMS app, to that number',
+      (tester) async {
+    await pump(tester);
+    await inviteBina(tester, 'Text message');
+    expect(launched, isEmpty, reason: 'an sms: link offers WhatsApp too');
+    expect(intents.single.method, 'sms');
+    expect(intents.single.arguments, {'phone': _bina, 'body': kInviteText});
+  });
+
+  testWidgets(
+      'Invite a friend, from the list or the menu: copy the invite, or send '
+      'it in any app', (tester) async {
+    await pump(tester);
+    await tester.tap(find.text('Invite a friend'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy invite'));
+    await tester.pumpAndSettle();
+    expect(copied, kInviteText);
+    expect(find.text('Invite copied'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('More options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Invite a friend').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Other apps'));
+    await tester.pumpAndSettle();
+    expect(intents.single.method, 'share');
+    expect((intents.single.arguments as Map)['body'], kInviteText);
+
+    // with no one named, WhatsApp asks who
+    await tester.tap(find.text('Invite a friend'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WhatsApp'));
+    await tester.pumpAndSettle();
+    expect(launched.single, startsWith('https://wa.me/?text=Let'));
   });
 
   testWidgets(
