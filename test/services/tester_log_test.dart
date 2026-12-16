@@ -48,6 +48,14 @@ void main() {
     expect(text, matches(RegExp(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d')));
   });
 
+  test('an invite link loses its number', () {
+    expect(
+      TesterLog.scrub('wa.me/919812345678 whatsapp://send?phone=919812345678 '
+          'sms:+919812345678 smsto:0221234567'),
+      'wa.me/… whatsapp://send?phone=… sms:… smsto:…',
+    );
+  });
+
   test('links lose their query (a signature), files their names', () {
     expect(
       TesterLog.scrub('ClientException: abort, '
