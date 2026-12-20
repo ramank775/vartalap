@@ -170,7 +170,7 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final contact = _contact;
-    final label = contact.displayLabel;
+    final label = contact.shortLabel;
     final photo = contact.avatarUrl;
 
     return Scaffold(

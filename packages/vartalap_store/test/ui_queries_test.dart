@@ -71,7 +71,8 @@ void main() {
     await dm('c-b', ['u-asha', 'u-self']);
     await dm('c-notes', ['u-self']);
     await store.upsertContact(
-        userId: 'u-self', username: 'kiran', avatarUrl: 'me.jpg', nowMs: 1);
+        userId: 'u-self', username: 'kiran', displayName: 'Kiran',
+        avatarUrl: 'me.jpg', nowMs: 1);
     await store.upsertContact(
         userId: 'u-asha', contactBookName: 'Asha', avatarUrl: 'asha.jpg',
         nowMs: 1);
@@ -82,19 +83,19 @@ void main() {
       expect(byId[id]!.avatarUrl, 'asha.jpg', reason: id);
       expect((await store.fetchChannel(id))!.title, 'Asha');
     }
-    expect(byId['c-notes']!.title, '@kiran (You)');
+    expect(byId['c-notes']!.title, 'Kiran (You)');
     expect(
         {
           for (final e in await store.fetchMemberChannels(userId: 'u-self'))
             e.channelId: e.title
         },
-        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': '@kiran (You)'});
+        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': 'Kiran (You)'});
     expect(
         {
           for (final s in await store.fetchStarredMessages())
             s.channel.channelId: s.channel.title
         },
-        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': '@kiran (You)'});
+        {'c-a': 'Asha', 'c-b': 'Asha', 'c-notes': 'Kiran (You)'});
   });
 
   group('ChannelListEntry.title (AUTH_CONTRACT §2.4)', () {
@@ -167,20 +168,24 @@ void main() {
         return (await store.fetchChannelList()).single.title;
       }
 
-      expect(await titleFor('Kavya Menon'), 'Kavya Menon');
+      expect(await titleFor('Kavya Menon'), 'Kavya Menon (@kavya_m)');
       expect(await titleFor(null), '@kavya_m');
       expect(await titleFor(' \n '), '@kavya_m');
       expect(await titleFor('@mom'), '@kavya_m',
           reason: "a name must not pass for somebody else's handle");
     });
 
-    test('a name shown for trust carries its handle', () {
-      ContactRow row({String? saved, String? own}) => ContactRow(
-          userId: 'u', username: 'kavya_m', displayName: own,
-          contactBookName: saved, lastRefreshedMs: 0);
-      expect(row(own: 'Mom').labelWithHandle, 'Mom (@kavya_m)');
-      expect(row(saved: 'Kavya').labelWithHandle, 'Kavya (@kavya_m)');
-      expect(row().labelWithHandle, '@kavya_m');
+    test('a saved name stands alone; their own carries the handle', () {
+      (String, String) labels({String? saved, String? own}) {
+        final c = ContactRow(
+            userId: 'u', username: 'kavya_m', displayName: own,
+            contactBookName: saved, lastRefreshedMs: 0);
+        return (c.displayLabel, c.shortLabel);
+      }
+
+      expect(labels(own: 'Mom'), ('Mom (@kavya_m)', 'Mom'));
+      expect(labels(saved: 'Kavya', own: 'Mom'), ('Kavya', 'Kavya'));
+      expect(labels(), ('@kavya_m', '@kavya_m'));
     });
 
     test('an undiscovered peer falls back to the name, never the channel_id',
@@ -221,7 +226,8 @@ void main() {
       expect(c.displayLabel, 'Kavya from work');
       // Taken back off: their own name again.
       await store.setContactBookName('u-peer', '');
-      expect((await store.fetchChannelList()).single.title, 'Kavya M');
+      expect((await store.fetchChannelList()).single.title,
+          'Kavya M (@kavya_m)');
     });
 
     test("a DM shows the peer's photo, on every channel query", () async {

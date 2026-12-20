@@ -62,11 +62,12 @@ class _ChatsScreenState extends State<ChatsScreen> {
     // Re-read with every emission: a contact sync renames people
     // without touching the chat list, so a once-only read goes stale.
     final contacts = await widget.chatService.discoverContacts();
-    _senderLabels = {for (final c in contacts) c.userId: c.displayLabel};
+    // Short: a preview is one line, and the message has to fit on it.
+    _senderLabels = {for (final c in contacts) c.userId: c.shortLabel};
     return rows;
   });
 
-  /// author userId → [ContactRow.displayLabel], for the "Vikram:"
+  /// author userId → [ContactRow.shortLabel], for the "Vikram:"
   /// sender prefix on group rows. A channel row resolves its own title
   /// through [ChannelListEntry.title]; the *author* of its preview is
   /// a third party the row has no contact for, so it is resolved here

@@ -402,7 +402,7 @@ class _MemberBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = contact.displayLabel;
+    final name = contact.shortLabel;
     return SizedBox(
       width: 64,
       child: Column(
@@ -486,7 +486,7 @@ class _ContactTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final name = contact.displayLabel;
+    final name = contact.shortLabel;
     return ListTile(
       leading: Stack(
         clipBehavior: Clip.none,

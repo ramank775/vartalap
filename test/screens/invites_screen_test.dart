@@ -71,11 +71,10 @@ void main() {
     await tester.pumpWidget(_app(InvitesScreen(
         chatService: chat, authService: _FakeAuthService())));
     await tester.pumpAndSettle();
-    // The name is whatever they typed, so their handle goes with it.
-    expect(find.text('Ravi (@ravi)'), findsOneWidget);
+    expect(find.text('Ravi'), findsOneWidget);
     expect(find.text('Wants to chat with you'), findsOneWidget);
     expect(find.text('Family'), findsOneWidget);
-    expect(find.text('Ravi (@ravi) invited you to this group'), findsOneWidget);
+    expect(find.text('Ravi invited you to this group'), findsOneWidget);
 
     await tester.tap(find.text('Decline').first);
     await tester.pumpAndSettle();

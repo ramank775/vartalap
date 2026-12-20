@@ -42,7 +42,7 @@ revision).
   `..`/`__`, no `www.` prefix or domain-suffix ending), plus a
   reserved-word list, new `409 USERNAME_RESERVED` (§2.4, §4.5,
   §11.2). Display rule drops phone entirely: contact-book name →
-  `displayName` → `@username`, never a number (§2.4). New
+  `displayName (@username)` → `@username`, never a number (§2.4). New
   `GET /v3.0/users/by-username/{username}` lookup (§7.6) and an
   optional 4-digit **username key** (§4.5) gating it —
   missing/wrong key returns the same `404 USER_NOT_FOUND` as a
@@ -297,10 +297,10 @@ list, fanout sender), it MUST resolve in this order:
    contact-book name. A name the viewer gave this person inside the
    app fills the same slot. This is the primary identifier — the
    user has chosen what to call this person.
-2. **`displayName`.** The name this person gave themselves. It is
-   free text and proves nothing: skip one that starts with `@`, and
-   show the `@username` beside it wherever the viewer decides whether
-   to trust them (invites, member lists).
+2. **`displayName (@username)`.** The name this person gave
+   themselves. It is free text and proves nothing, so the handle goes
+   with it (or on its own line), and one that starts with `@` is
+   skipped. A one-line message preview may drop the handle.
 3. **`@username`.** For anyone who set no name. Display as
    `@username` (the leading `@` is a UI convention to disambiguate
    from arbitrary display strings). There is no further fallback:

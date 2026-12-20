@@ -194,6 +194,9 @@ class MessageNotifications {
       final quiet = _onScreen();
       final now = DateTime.now().millisecondsSinceEpoch;
       final contacts = await _contacts(store);
+      final names = {
+        for (final c in contacts.values) c.userId: c.displayLabel,
+      };
       var chats = 0, messages = 0, posted = false;
       var shown = 0, onScreen = 0, muted = 0;
       for (final chat in await store.fetchChannelList()) {
@@ -232,7 +235,7 @@ class MessageNotifications {
         next[kInvitesNotification] = mark;
         final seen = notified[kInvitesNotification];
         if (!quiet && (seen == null || seen.compareTo(mark) < 0)) {
-          await _showInvites(invites, contacts);
+          await _showInvites(invites, names);
         }
       }
       // Only chats with unread lines keep a watermark: reading a chat
@@ -498,10 +501,10 @@ class MessageNotifications {
 
   Future<void> _showInvites(
     List<InviteRow> invites,
-    Map<String, ContactRow> contacts,
+    Map<String, String> names,
   ) {
     final newest = invites.last;
-    final from = contacts[newest.fromUser]?.labelWithHandle ?? 'Someone';
+    final from = names[newest.fromUser] ?? 'Someone';
     final one = invites.length == 1;
     return _plugin.show(
       id: _invitesId,
