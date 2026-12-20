@@ -1029,12 +1029,7 @@ class _ContactTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = contact.displayLabel;
-    // "Name (@username)"; just "@username" when that is all there is.
-    final title = self
-        ? '$name (You)'
-        : contact.username != null && !name.startsWith('@')
-            ? '$name (@${contact.username})'
-            : name;
+    final title = self ? '$name (You)' : contact.labelWithHandle;
     final phone = self ? 'Message yourself' : this.phone;
     return ListTile(
       leading: Avator(

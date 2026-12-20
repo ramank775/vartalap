@@ -386,33 +386,37 @@ class ContactRow {
   /// for a channel row). The order is the contract's:
   ///
   /// 1. contact-book name — the viewer chose what to call this person;
-  /// 2. `@username` — the required public identifier;
-  /// 3. the server-side displayName — only reachable for a contact we
-  ///    learned about through a `ProfileEdited` fanout before their
-  ///    handle ever landed;
-  /// 4. a generic placeholder.
+  /// 2. the rest of the chain, [ownLabel].
   ///
   /// A phone number is never in this chain, in any form (§2.5) — the
   /// client does not hold another user's number at all.
-  /// WhatsApp's "~Name" under someone you haven't saved: the name they
-  /// gave themselves. Null once your contact book names them.
-  String? get tildeName =>
-      contactBookName == null && (displayName?.isNotEmpty ?? false)
-          ? '~$displayName'
-          : null;
+  String get displayLabel => contactBookName?.isNotEmpty ?? false
+      ? contactBookName!
+      : ownLabel;
 
-  String get displayLabel {
-    if (contactBookName != null && contactBookName!.isNotEmpty) {
-      return contactBookName!;
-    }
-    if (username != null && username!.isNotEmpty) {
-      return '@$username';
-    }
-    if (displayName != null && displayName!.isNotEmpty) {
-      return displayName!;
-    }
-    return 'Unknown';
+  /// What they go by when the viewer has not named them: the name they
+  /// gave themselves, else `@username`, else a placeholder.
+  ///
+  /// Their name is free text, so one that starts with "@" is skipped:
+  /// it would pass for somebody else's handle.
+  String get ownLabel {
+    final own = (displayName ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (own.isNotEmpty && !own.startsWith('@')) return own;
+    return username?.isNotEmpty ?? false ? '@$username' : 'Unknown';
   }
+
+  /// "Name (@username)", or just "@username" when that is all there is.
+  /// For where a name alone could be anyone's: invites, member lists.
+  String get labelWithHandle {
+    final label = displayLabel;
+    return (username?.isEmpty ?? true) || label.startsWith('@')
+        ? label
+        : '$label (@$username)';
+  }
+
+  /// Whether a name given in Vartalap (decision 153) would stick: the
+  /// phone's address book writes over it for a number it has a name for.
+  bool get canRename => phoneHash == null || contactBookName == null;
 }
 
 /// Denormalized chat-list row — SPIKE_A_SCHEMA.md §13.1.

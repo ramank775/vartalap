@@ -4,6 +4,30 @@
 library vartalap.widgets.name_dialog;
 
 import 'package:flutter/material.dart';
+import 'package:vartalap/services/chat_service.dart';
+import 'package:vartalap_store/vartalap_store.dart';
+
+/// Asks what to call [contact] and keeps it in Vartalap (decision 153).
+/// Left empty, they go by their own name again. False on Cancel.
+Future<bool> editContactName(
+  BuildContext context,
+  ChatService chatService,
+  ContactRow contact,
+) async {
+  final saved = contact.contactBookName;
+  final name = await showDialog<String>(
+    context: context,
+    builder: (_) => NameDialog(
+      title: saved == null ? 'Save contact' : 'Edit name',
+      initial: saved ?? contact.displayName ?? '',
+      maxLength: 50,
+      hint: contact.ownLabel,
+    ),
+  );
+  if (name == null) return false;
+  await chatService.saveContactName(contact.userId, name);
+  return true;
+}
 
 /// Owns its controller, so the closing animation never sees it
 /// disposed (the dialog outlives the `showDialog` future).

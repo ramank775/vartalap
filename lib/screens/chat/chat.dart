@@ -2229,7 +2229,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
             InviteBar(
               link: link,
               peerUserId: _peerUserId!,
-              peerName: _title,
+              peerName: _channel?.peerContact?.labelWithHandle ?? _title,
               chatService: widget.chatService,
               authService: widget.authService,
             )

@@ -1338,6 +1338,7 @@ class ChatService with TimelineService, AlbumService {
   }
 
   /// Save contact (decision 153) — a name kept on this phone only.
+  /// Empty goes back to the name they gave themselves.
   Future<void> saveContactName(String userId, String name) =>
       _store.setContactBookName(userId, name);
 
