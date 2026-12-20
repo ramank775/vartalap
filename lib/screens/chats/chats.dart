@@ -27,6 +27,7 @@ import 'package:vartalap/screens/invites/invites.dart';
 import 'package:vartalap/screens/settings/settings.dart';
 import 'package:vartalap/screens/starred/starred.dart';
 import 'package:vartalap/screens/battery/background_access.dart';
+import 'package:vartalap/screens/settings/backup.dart';
 import 'package:vartalap/screens/chats/connection_banner.dart';
 import 'package:vartalap/screens/update/app_update.dart';
 import 'package:vartalap/services/auth_service.dart';
@@ -167,6 +168,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   rest: AppServicesProvider.maybeOf(context)?.restTransport),
               BackgroundAccessBanner(
                   push: AppServicesProvider.maybeOf(context)?.pushService),
+              BackupBanner(backup: AppServicesProvider.maybeOf(context)?.backup),
               // decision 219: whoever wants to chat, above the chats.
               // Hidden, not removed, while selecting or searching: built
               // again it started its query over and popped back in a

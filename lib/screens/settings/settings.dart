@@ -14,6 +14,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/config/config_store.dart';
+import 'package:vartalap/screens/settings/backup.dart';
+import 'package:vartalap/services/chat_backup.dart';
 import 'package:vartalap/screens/chat/import_chat.dart' show showImportHelp;
 import 'package:vartalap/screens/battery/background_access.dart';
 import 'package:vartalap/screens/login/discoverability.dart';
@@ -164,8 +166,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _Row(
             icon: Icons.chat_outlined,
             title: 'Chats',
-            subtitle: 'Theme, import a WhatsApp chat',
-            onTap: () => _open(const _ChatsPage()),
+            subtitle: 'Theme, chat backup, import a WhatsApp chat',
+            onTap: () => _open(_ChatsPage(
+                backup: AppServicesProvider.maybeOf(context)?.backup)),
           ),
           if (push != null)
             ValueListenableBuilder<PushState>(
@@ -489,7 +492,8 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
 // ---------------------------------------------------------------------------
 
 class _ChatsPage extends StatefulWidget {
-  const _ChatsPage();
+  final ChatBackup? backup;
+  const _ChatsPage({required this.backup});
 
   @override
   State<_ChatsPage> createState() => _ChatsPageState();
@@ -587,6 +591,22 @@ class _ChatsPageState extends State<_ChatsPage> {
             value: _mediaVisible,
             onChanged: _setMediaVisible,
           ),
+          if (widget.backup case final backup?)
+            ValueListenableBuilder<BackupConfig?>(
+              valueListenable: backup.config,
+              builder: (context, config, _) => ListTile(
+                leading: Icon(Icons.cloud_upload_outlined,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant),
+                title: const Text('Chat backup'),
+                subtitle: Text(config == null
+                    ? 'Off. Your chats are only on this phone'
+                    : config.failed != null
+                        ? 'The last one failed'
+                        : 'On'),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => BackupPage(backup: backup))),
+              ),
+            ),
           ListTile(
             leading: Icon(Icons.forum_outlined,
                 color: Theme.of(context).colorScheme.onSurfaceVariant),
