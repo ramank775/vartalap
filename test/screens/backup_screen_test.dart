@@ -46,10 +46,30 @@ void main() {
     expect(find.text('The two are not the same'), findsOneWidget);
     await type('correct horse', TextInputAction.done);
 
-    expect(backup.did, ['turnOn correct horse', 'run']);
+    expect(find.textContaining('5.0 MB of them are on this phone.'),
+        findsOneWidget);
+    await tester.tap(find.text('Include them'));
+    await tester.pumpAndSettle();
+    expect(backup.did, ['turnOn correct horse with media', 'run']);
     expect(find.textContaining('Last backup'), findsOneWidget);
     expect(find.text('Drive · Vartalap chats'), findsOneWidget);
     expect(find.text('Your chats are backed up'), findsOneWidget);
+  });
+
+  testWidgets('backing out of the photos question turns nothing on',
+      (tester) async {
+    backup.picks = place;
+    await show(tester, BackupPage(backup: backup));
+    await tester.tap(find.text('Turn on backup'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'correct horse');
+    await tester.enterText(find.byType(TextField).last, 'correct horse');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(Offset.zero); // outside the dialog
+    await tester.pumpAndSettle();
+    expect(backup.did, isEmpty);
+    expect(find.text('Turn on backup'), findsOneWidget);
   });
 
   testWidgets('a place it cannot come back to is refused', (tester) async {
@@ -73,8 +93,8 @@ void main() {
     backup.config.value =
         const BackupConfig(uri: 'content://a', name: 'old', failed: 'gone');
     await show(tester, BackupPage(backup: backup));
-    expect(find.textContaining('Choose where to keep it again'),
-        findsOneWidget);
+    expect(
+        find.textContaining('Choose where to keep it again'), findsOneWidget);
 
     await show(tester, Scaffold(body: BackupBanner(backup: backup)));
     expect(find.text('Your chats are not being backed up'), findsOneWidget);
@@ -128,7 +148,7 @@ class _Backup implements ChatBackup {
   @override
   Future<void> turnOn(String password, BackupPlace place,
       {bool media = false}) async {
-    did.add('turnOn $password');
+    did.add('turnOn $password${media ? ' with media' : ''}');
     config.value =
         BackupConfig(uri: place.uri, name: place.name, place: place.place);
   }
