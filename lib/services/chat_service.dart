@@ -593,7 +593,11 @@ class ChatService with TimelineService, AlbumService {
   }) =>
       _store
           .watchChannelMessages(channelId, limit: limit, window: window)
-          .map((rows) => _shownPages[channelId] = rows);
+          .map((rows) {
+            // a page far back is not what the chat opens at
+            if ((window?.skip ?? 0) == 0) _shownPages[channelId] = rows;
+            return rows;
+          });
 
   /// §5.3 optimistic send.
   ///
@@ -1500,8 +1504,27 @@ class ChatService with TimelineService, AlbumService {
   ///
   /// Safe for both DM and group channels. Used by "Clear history" in
   /// chat info and in the chat-list selection bar.
-  Future<void> clearMessages(String channelId) =>
-      _store.clearChannelMessages(channelId);
+  Future<void> clearMessages(String channelId) async {
+    await _store.clearChannelMessages(channelId);
+    await _deleteImported(channelId);
+  }
+
+  /// Decision 342: a cleared or deleted chat's imported photos and files go
+  /// with it; an import can be gigabytes.
+  ///
+  /// ponytail: Delete for me leaves the file of a single message until the
+  /// chat is cleared, as it does a downloaded one's.
+  Future<void> _deleteImported(String channelId) async {
+    final self = _authClient.currentUserId;
+    if (self != null) await AssetCache.deleteImported(self, channelId);
+  }
+
+  /// See [ChatStore.importMessages]; `importWhatsAppChat` is the caller.
+  Future<int> importMessages(String channelId, List<MessageRow> rows) =>
+      _store.importMessages(channelId, rows);
+
+  Future<Set<String>> importedWithMedia(String channelId) =>
+      _store.importedWithMedia(channelId);
 
   /// Leave a group (decision 9/80): `DELETE /v3.0/channels/{id}/members/
   /// {selfUserId}`, for owners too — the server promotes the
@@ -1895,7 +1918,11 @@ class ChatService with TimelineService, AlbumService {
     final messages = channelId == null
         ? const <MessageRow>[]
         : (await _store.fetchChannelMessages(channelId, limit: 50))
-            .where((m) => m.contentType != kGroupEventType && !m.tombstoned)
+            // imported ones are not from here, and were never theirs to see
+            .where((m) =>
+                m.contentType != kGroupEventType &&
+                !m.tombstoned &&
+                !m.imported)
             .take(5)
             .toList();
     // "Report and block" blocks even when the report cannot go (a 429
@@ -1935,13 +1962,12 @@ class ChatService with TimelineService, AlbumService {
   Future<List<MessageRow>> searchInChannel({
     required String channelId,
     required String query,
-    int limit = 200,
   }) =>
-      _store.searchChannelMessages(
-        channelId: channelId,
-        query: query,
-        limit: limit,
-      );
+      _store.searchChannelMessages(channelId: channelId, query: query);
+
+  /// See [ChatStore.messageIndex].
+  Future<int?> messageIndex(String messageId) =>
+      _store.messageIndex(messageId);
 
   /// Substring search over every chat. Powers the home screen's search.
   Future<List<MessageRow>> searchMessages(String query) =>
@@ -2075,7 +2101,9 @@ class ChatService with TimelineService, AlbumService {
   /// [kDeleteForEveryoneWindow] ago by this phone's clock. Receivers judge
   /// the delete by the same two times (SYNC_PROTOCOL §20.1).
   bool canDeleteForEveryone(MessageRow m, String? selfUserId) {
-    if (m.authorUserId != selfUserId || m.tombstoned) return false;
+    if (m.authorUserId != selfUserId || m.tombstoned || m.imported) {
+      return false;
+    }
     final sent = m.serverTimestampMs;
     return sent == null ||
         _clock.nowMs() - sent < kDeleteForEveryoneWindow.inMilliseconds;
@@ -2257,8 +2285,10 @@ class ChatService with TimelineService, AlbumService {
   /// and drops the row from Chats; membership is untouched, the group
   /// keeps showing under Groups, and the next message brings the chat
   /// back. See [leaveGroup] for the server-op counterpart.
-  Future<void> deleteChat(String channelId) =>
-      _store.deleteChatLocal(channelId);
+  Future<void> deleteChat(String channelId) async {
+    await _store.deleteChatLocal(channelId);
+    await _deleteImported(channelId);
+  }
 
   /// One channel plus its local settings — powers the group-info
   /// header. Null when the channel is not in the local store.

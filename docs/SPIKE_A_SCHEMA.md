@@ -240,6 +240,7 @@ Column values:
 | `delivered` | **v3.1 only.** Recipient's client confirmed receipt back to the sender. For the sender's view of their own locally-authored messages only; in groups, this is per-recipient (see §5.2). Not populated in v3.0. | v3.1 delivery-receipt wire (TBD). |
 | `read` | Dual use: (a) v3.1 sender-side — recipient confirmed read-at-or-past this message (sender's view of their own messages, per-recipient in groups); (b) any version — local user opened the chat and scrolled past an inbound message. | (a) v3.1 read-receipt wire. (b) Local UI on channel-open. |
 | `rejected` | Scheduler Flow B received `ACK_PERMANENT` for the outbound op. Projection is rolled back (body restored if was an edit, tombstone removed if was a delete). Row stays with `message_state='rejected'` so the UI can show a "failed to send" affordance and the user can retry. Retry creates a new op_id. | Scheduler Flow B. |
+| `imported` | From another app's chat export (decision 342). Never on the wire: no tick, no receipt, no reply, edit or reaction, left out of own-message recovery (SYNC_PROTOCOL §28) and reports. Final: no receipt moves a row out of it. Its `message_id` is a version 8 UUID made from the message itself, so importing the same chat again adds nothing twice. | `ChatStore.importMessages`. |
 
 **v3.1 states are reserved in the enum now** but no code path
 populates them in v3.0. Rendering code MAY display them (e.g., a

@@ -386,7 +386,10 @@ class AppServices {
     scheduler = null;
     await crypto?.crypto.close();
     await store.close();
-    if (erase) await deleteAccountDb(dbDir, userId);
+    if (erase) {
+      await deleteAccountDb(dbDir, userId);
+      await AssetCache.deleteImported(userId);
+    }
   }
 
   /// [CryptoLockedScreen]'s Try again.

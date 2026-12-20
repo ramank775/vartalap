@@ -76,6 +76,28 @@ class AssetCache {
   static Future<Directory> Function() dirProvider = () async =>
       Directory('${(await getApplicationDocumentsDirectory()).path}/assets');
 
+  /// Decision 342: where the files of chats imported into [userId]'s
+  /// account are kept, a folder for each chat ([channelId]), so that they
+  /// go with the chat or the account. Unlike a download, no one else has
+  /// them.
+  static Future<Directory> importedDir(String userId,
+          [String? channelId]) async =>
+      Directory([
+        (await dirProvider()).path,
+        'imported',
+        userId,
+        if (channelId != null) channelId,
+      ].join('/'));
+
+  /// Deletes [importedDir]; fine when nothing was imported.
+  static Future<void> deleteImported(String userId, [String? channelId]) async {
+    try {
+      await (await importedDir(userId, channelId)).delete(recursive: true);
+    } on FileSystemException {
+      // nothing there
+    }
+  }
+
   final AssetClient client;
 
   /// How far each upload under way has got, 0 to 1, by the local path
@@ -94,12 +116,28 @@ class AssetCache {
     uploads.value = done == null ? next : {...next, path: done};
   }
 
+  /// Bytes in memory, the last used at the end: past [memLimit] the ones
+  /// not looked at for longest go, and are read from disk when they are
+  /// next. Scrolling an imported chat back through years of photos kept
+  /// every one of them.
   final Map<String, Uint8List> _mem = {};
+  int _memBytes = 0;
+  final int memLimit;
+
+  Uint8List _keep(String uri, Uint8List bytes) {
+    _memBytes += bytes.length - (_mem.remove(uri)?.length ?? 0);
+    _mem[uri] = bytes;
+    while (_memBytes > memLimit && _mem.length > 1) {
+      _memBytes -= _mem.remove(_mem.keys.first)!.length;
+    }
+    return bytes;
+  }
+
   final Map<String, Future<Uint8List?>> _inflight = {};
   final Map<String, Future<String>> _fetching = {};
   Future<Directory>? _dir;
 
-  AssetCache({required this.client});
+  AssetCache({required this.client, this.memLimit = 64 << 20});
 
   Future<Directory> get dir async =>
       _dir ??= dirProvider().then((d) async => d.create(recursive: true));
@@ -108,11 +146,15 @@ class AssetCache {
   /// deleted local file, no network). Never throws: every caller is a
   /// widget that must render something regardless.
   /// [uri]'s bytes if already in memory, without waiting a frame.
-  Uint8List? peek(String uri) => _mem[uri];
+  Uint8List? peek(String uri) {
+    final hit = _mem.remove(uri);
+    if (hit != null) _mem[uri] = hit;
+    return hit;
+  }
 
   Future<Uint8List?> bytes(String uri) {
     if (uri.isEmpty) return Future.value(null);
-    final cached = _mem[uri];
+    final cached = peek(uri);
     if (cached != null) return Future.value(cached);
     return _inflight[uri] ??= _load(uri).whenComplete(() {
       _inflight.remove(uri);
@@ -124,13 +166,13 @@ class AssetCache {
       if (uri.startsWith('/')) {
         final f = File(uri);
         if (!await f.exists()) return null;
-        return _mem[uri] = await f.readAsBytes();
+        return _keep(uri, await f.readAsBytes());
       }
       if (!uri.startsWith('http')) {
         // A fileId: on disk first (an image's bytes are wanted in memory)
-        return _mem[uri] = await File(await _fetch(uri)).readAsBytes();
+        return _keep(uri, await File(await _fetch(uri)).readAsBytes());
       }
-      return _mem[uri] = await client.download(uri);
+      return _keep(uri, await client.download(uri));
     } catch (_) {
       // Missing file, 404, expired signature, offline. The widget shows
       // its placeholder and a later rebuild retries.
@@ -211,7 +253,7 @@ class AssetCache {
   /// without re-reading the bytes we already hold.
   void rekey(String from, String to) {
     final bytes = _mem[from];
-    if (bytes != null) _mem[to] = bytes;
+    if (bytes != null) _keep(to, bytes);
   }
 }
 

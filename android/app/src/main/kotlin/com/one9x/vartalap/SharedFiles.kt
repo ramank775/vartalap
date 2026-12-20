@@ -66,37 +66,55 @@ object SharedFiles {
         return true
     }
 
+    /**
+     * A WhatsApp chat export is answered as one ([WhatsAppExport]), unless
+     * the user said to send it as the file it is ("asFiles").
+     */
     fun take(context: Context, call: MethodCall, result: MethodChannel.Result) {
-        val intent = pending ?: return result.success(null)
-        pending = null
+        val asFiles = call.argument<Boolean>("asFiles") == true
+        val intent = if (asFiles) WhatsAppExport.intent else pending.also { pending = null }
+        if (intent == null) return result.success(null)
+        val uris = uris(intent)
         val maxBytes = call.argument<Number>("maxBytes")!!.toLong()
         val maxFiles = call.argument<Int>("maxFiles")!!
+        val app = context.applicationContext
         Thread {
-            val answer = copy(context.applicationContext, intent, maxBytes, maxFiles)
+            val dir = File(app.cacheDir, "share/${System.nanoTime()}")
+            val answer = (if (asFiles) null else WhatsAppExport.open(app, intent, uris, dir))
+                ?: copy(app, intent, uris, dir, maxBytes, maxFiles)
             main.post { result.success(answer) }
         }.start()
     }
 
-    private fun copy(context: Context, intent: Intent, maxBytes: Long, maxFiles: Int): Map<String, Any?> {
-        @Suppress("DEPRECATION")
-        val uris: List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
-            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty().filterNotNull()
-        } else {
-            listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-        }
+    @Suppress("DEPRECATION")
+    private fun uris(intent: Intent): List<Uri> = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+        intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty().filterNotNull()
+    } else {
+        listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+    }
+
+    /**
+     * [uri] opened for reading. Only another app's content: a crafted
+     * file:// or link to our own provider would have us send our own files
+     * away.
+     */
+    fun open(context: Context, uri: Uri): InputStream {
+        require(
+            uri.scheme == ContentResolver.SCHEME_CONTENT &&
+                uri.authority?.startsWith(context.packageName) != true
+        )
+        return context.contentResolver.openInputStream(uri)!!
+    }
+
+    private fun copy(
+        context: Context, intent: Intent, uris: List<Uri>, dir: File, maxBytes: Long, maxFiles: Int,
+    ): Map<String, Any?> {
         val resolver = context.contentResolver
-        val dir = File(context.cacheDir, "share/${System.nanoTime()}")
         val files = mutableListOf<String>()
         val tooBig = mutableListOf<String>()
         var unreadable = 0
         uris.take(maxFiles).forEachIndexed { i, uri ->
             try {
-                // Only another app's content: a crafted file:// or link to
-                // our own provider would have us send our own files away.
-                require(
-                    uri.scheme == ContentResolver.SCHEME_CONTENT &&
-                        uri.authority?.startsWith(context.packageName) != true
-                )
                 val mime = resolver.getType(uri) ?: intent.type
                 val name = withExtension(safeName(displayName(resolver, uri) ?: uri.lastPathSegment), mime)
                 // Its own folder: the name is what the other side sees.
@@ -104,7 +122,7 @@ object SharedFiles {
                 // A photo is made smaller before it is sent; the rest
                 // goes as it is, so it stops at the upload limit.
                 val limit = if (mime?.startsWith("image/") == true) Long.MAX_VALUE else maxBytes
-                val copied = resolver.openInputStream(uri)!!.use { input ->
+                val copied = open(context, uri).use { input ->
                     out.outputStream().use { copyAtMost(input, it, limit) }
                 }
                 if (copied > limit) {
@@ -127,13 +145,13 @@ object SharedFiles {
         )
     }
 
-    private fun displayName(resolver: ContentResolver, uri: Uri): String? =
+    fun displayName(resolver: ContentResolver, uri: Uri): String? =
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
 
     /** A bare basename: it cannot climb out of the folder it is written to. */
-    private fun safeName(name: String?): String {
+    fun safeName(name: String?): String {
         val base = name.orEmpty().substringAfterLast('/').substringAfterLast('\\').trim()
         return if (base.isEmpty() || base == "." || base == "..") "file" else base
     }
@@ -146,7 +164,7 @@ object SharedFiles {
     }
 
     /** Copies up to [limit] bytes; more than [limit] = it did not fit. */
-    private fun copyAtMost(input: InputStream, out: OutputStream, limit: Long): Long {
+    fun copyAtMost(input: InputStream, out: OutputStream, limit: Long): Long {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
         while (true) {

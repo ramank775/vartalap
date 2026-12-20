@@ -42,6 +42,27 @@ void main() {
 
   final video = Uint8List.fromList(List.generate(150000, (i) => i % 251));
 
+  test('memory holds what was looked at last, up to its limit', () async {
+    final cache = AssetCache(
+      client: AssetClient(
+        baseUrl: Uri.parse('https://api.invalid'),
+        auth: AuthClient(baseUrl: Uri.parse('https://api.invalid')),
+      ),
+      memLimit: 25,
+    );
+    String photo(String name) =>
+        (File('${dir.path}/$name')..writeAsBytesSync(List.filled(10, 1))).path;
+    final [a, b, c] = [photo('a'), photo('b'), photo('c')];
+    await cache.bytes(a);
+    await cache.bytes(b);
+    expect(cache.peek(a), isNotNull); // looked at again: b is now the oldest
+    await cache.bytes(c);
+    expect(cache.peek(b), isNull);
+    expect(cache.peek(a), isNotNull);
+    expect(cache.peek(c), isNotNull);
+    expect(await cache.bytes(b), hasLength(10), reason: 'read again');
+  });
+
   test('a sealed file lands in the cache opened; two asking share one '
       'download', () async {
     final (:key, :sealed) = sealAttachment(video);
