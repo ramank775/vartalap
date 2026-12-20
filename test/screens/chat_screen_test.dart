@@ -1745,6 +1745,12 @@ void main() {
         await settle(tester);
       }
       expect(onScreen().first, lessThan(970));
+      // The same hit again, from far off.
+      expect(find.textContaining('the needle').hitTestable(), findsNothing);
+      await tester.showKeyboard(searchField);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await jumped(tester, 'the needle');
+      expect(find.textContaining('the needle').hitTestable(), findsOneWidget);
 
       await tester.tap(find.byTooltip('Newest messages'));
       await settle(tester);

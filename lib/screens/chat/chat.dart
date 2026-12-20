@@ -128,6 +128,10 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// what is being read as it loads. Null: built up from the newest.
   String? _anchor;
 
+  /// Jumps landed so far: each starts its list over, at its message, also
+  /// when it is the message the last one went to.
+  int _jumps = 0;
+
   /// [_anchor] once a page holding it is here ([_jumpToMessage]).
   (String, Completer<void>)? _jumpingTo;
 
@@ -333,6 +337,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       if (_jumpingTo case (final id, final landed)
           when rows.any((m) => m.messageId == id)) {
         _anchor = id;
+        _jumps++;
         _jumpingTo = null;
         landed.complete();
       } else if (_leavingAnchor) {
@@ -2230,7 +2235,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                       )
                     else
                       CustomScrollView(
-                        key: ValueKey(_anchor), // a new jump starts over
+                        key: ValueKey(_jumps),
                         controller: _scroll,
                         reverse: true,
                         center: _olderKey,
