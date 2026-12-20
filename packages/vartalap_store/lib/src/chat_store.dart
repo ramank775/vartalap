@@ -9,6 +9,7 @@ import 'group_event.dart';
 import 'schema.dart';
 import 'types.dart';
 
+part 'backup_store.dart';
 part 'labels_store.dart';
 
 /// The `op_id_seen` dedup write, guarded on the channel still being

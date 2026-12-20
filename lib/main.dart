@@ -42,11 +42,13 @@ import 'package:vartalap/screens/login/choose_username.dart';
 import 'package:vartalap/screens/login/discoverability.dart';
 import 'package:vartalap/screens/login/introduction.dart';
 import 'package:vartalap/screens/login/push_onboarding.dart';
+import 'package:vartalap/screens/settings/backup.dart';
 import 'package:vartalap/screens/startup/crypto_locked.dart';
 import 'package:vartalap/screens/startup/destructive_reset_consent.dart';
 import 'package:vartalap/screens/update/app_update.dart';
 import 'package:vartalap/services/account_db.dart';
 import 'package:vartalap/services/auth_service.dart';
+import 'package:vartalap/services/chat_backup.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/crash_reports.dart';
 import 'package:vartalap/services/tester_log.dart';
@@ -210,6 +212,14 @@ class AppServices {
   // at logout. Null while no one is signed in.
   String? _userId;
   ChatStore? store;
+
+  /// The open account's chat backup (decision 344); null in a push wake's
+  /// engine.
+  ChatBackup? backup;
+
+  /// Just signed in, with nothing of the account on this phone: it may be
+  /// in a backup ([RestoreOfferScreen]). In memory only; Settings has it too.
+  bool offerRestore = false;
   E2eeRecordStore? cryptoRecords;
   MessageCrypto? crypto;
   SyncScheduler? scheduler;
@@ -259,7 +269,10 @@ class AppServices {
   Future<void> openAccount(String userId, {bool adoptGroups = true}) async {
     await closeAccount();
     cryptoLocked.value = null;
-    final store = await openDb(accountDbPath(dbDir, userId), userId);
+    final path = accountDbPath(dbDir, userId);
+    final isNew = !await File(path).exists();
+    final store = await openDb(path, userId);
+    offerRestore = adoptGroups && isNew;
     try {
       cryptoRecords = await authService.openCryptoRecords(store.db, userId);
     } catch (e) {
@@ -323,7 +336,16 @@ class AppServices {
     await rebuildInboundReceiverForUser(userId, adoptGroups: adoptGroups);
     // A push wake has seconds; the foreground publishes.
     if (adoptGroups) unawaited(publishKeys());
-    if (adoptGroups) unawaited(_relinkSentOnce(userId));
+    if (adoptGroups) {
+      unawaited(_relinkSentOnce(userId));
+      final backup = this.backup = ChatBackup(
+        userId: userId,
+        store: store,
+        serverGroups: () => _adoptServerGroups(authClient, inboundReceiver),
+      );
+      await backup.load();
+      backUpSoon();
+    }
   }
 
   /// [ensureKeysPublished] for the open account. Best effort: the next
@@ -385,13 +407,28 @@ class AppServices {
     await receiver?.stop();
     await scheduler?.stop();
     scheduler = null;
+    _backupTimer?.cancel();
+    final backup = this.backup;
+    this.backup = null;
     await crypto?.crypto.close();
     await store.close();
     if (erase) {
       await deleteAccountDb(dbDir, userId);
       await AssetCache.deleteImported(userId);
+      await backup?.turnOff().catchError((Object _) {});
     }
   }
+
+  /// The backup that is due ([ChatBackup.runIfDue]), once the app has
+  /// settled: reading all the chats would slow its first seconds down.
+  void backUpSoon() {
+    _backupTimer?.cancel();
+    _backupTimer = backup?.config.value == null
+        ? null
+        : Timer(const Duration(seconds: 30), () => backup?.runIfDue());
+  }
+
+  Timer? _backupTimer;
 
   /// Files sent by builds that did not keep hold of them
   /// ([AssetCache.keepSent]), found again: once an account.
@@ -923,18 +960,21 @@ Future<ContactProfile?> _resolveContactProfile(
 /// §15.6 — groups the server has for us that this device doesn't (a
 /// reinstall, or an add whose event was lost). Best-effort: offline,
 /// the next login tries again.
-Future<void> _adoptServerGroups(
+/// Their ids, or null when the server could not be asked.
+Future<Set<String>?> _adoptServerGroups(
   AuthClient client,
-  InboundReceiver receiver,
+  InboundReceiver? receiver,
 ) async {
   try {
     final groups = await client.getChannels();
-    await receiver.adoptGroups({
+    await receiver?.adoptGroups({
       for (final g in groups) g['channel_id'] as String: groupRosterFromJson(g),
     });
+    return {for (final g in groups) g['channel_id'] as String};
   } catch (e) {
     // ignore: avoid_print
     print('adoptServerGroups failed: $e');
+    return null;
   }
 }
 
@@ -1230,6 +1270,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       // the user may have changed it in Settings meanwhile
       unawaited(refreshBackgroundAccess());
       unawaited(services.notifications.cancelWake());
+      services.backUpSoon();
       // not after the backoff the background's cut network built up
       unawaited(services.wsTransport.retryNow());
       // the socket sends again
@@ -1278,6 +1319,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       );
     }
     if (_username == null) {
+      // A new account has no backup to bring back.
+      widget.services.offerRestore = false;
       // §2.4: not a route the user can pop out of — every other
       // authenticated route is 403 USERNAME_REQUIRED until this lands.
       return ChooseUsernameScreen(
@@ -1289,6 +1332,13 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       return DiscoverabilityScreen(
         authService: widget.services.authService,
         onDone: () => setState(() => _askDiscoverability = false),
+      );
+    }
+    if (widget.services.backup case final backup?
+        when widget.services.offerRestore) {
+      return RestoreOfferScreen(
+        backup: backup,
+        onDone: () => setState(() => widget.services.offerRestore = false),
       );
     }
     final chats = HomeScreen(

@@ -180,6 +180,12 @@ class MainActivity: FlutterActivity() {
                 window.setBackgroundDrawable(ColorDrawable((call.arguments as Number).toInt()))
                 result.success(null)
             }
+        // Chat backup (decision 344): the file it is written to and read from.
+        MethodChannel(messenger, "vartalap/backup").apply {
+            setMethodCallHandler { call, result ->
+                ChatBackup.handle(this@MainActivity, call, result) { invokeMethod("progress", it) }
+            }
+        }
         // Secure messages (decision 222): the screen lock, no screenshots.
         MethodChannel(messenger, "vartalap/secure")
             .setMethodCallHandler { call, result -> SecureScreen.handle(this, call, result) }
@@ -292,7 +298,9 @@ class MainActivity: FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (!SecureScreen.onActivityResult(requestCode, resultCode)) {
+        if (!SecureScreen.onActivityResult(requestCode, resultCode) &&
+            !ChatBackup.onActivityResult(this, requestCode, resultCode, data)
+        ) {
             super.onActivityResult(requestCode, resultCode, data)
         }
     }
