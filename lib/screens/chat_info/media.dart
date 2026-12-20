@@ -302,6 +302,7 @@ class _MediaTile extends StatelessWidget {
               fit: BoxFit.cover,
               width: double.infinity,
               height: double.infinity,
+              decodeWidth: MediaQuery.sizeOf(context).width / 3,
               placeholder: placeholder,
               fallback: const AssetImagePlaceholder(
                 icon: Icons.broken_image_outlined,

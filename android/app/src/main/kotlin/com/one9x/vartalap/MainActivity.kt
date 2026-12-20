@@ -43,7 +43,13 @@ class MainActivity: FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         // Share-to: what another app shared, copied for Dart (SharedFiles.kt).
         share = MethodChannel(messenger, "vartalap/share").apply {
-            setMethodCallHandler { call, result -> SharedFiles.take(this@MainActivity, call, result) }
+            setMethodCallHandler { call, result ->
+                if (call.method == "unpack") {
+                    WhatsAppExport.unpack(this@MainActivity, call, result) { invokeMethod("unpacked", it) }
+                } else {
+                    SharedFiles.take(this@MainActivity, call, result)
+                }
+            }
         }
         // Live location: start the sharing service, hear what it changed.
         LiveLocationService.register(flutterEngine, this)

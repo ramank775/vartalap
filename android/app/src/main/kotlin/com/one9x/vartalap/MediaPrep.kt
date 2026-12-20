@@ -615,7 +615,7 @@ object MediaPrep {
      * A small JPEG of [path]'s first frame, 320 pixels on its long side,
      * into [out]; the video's upright size and length.
      */
-    private fun videoThumbnail(path: String, out: String): Map<String, Int>? {
+    fun videoThumbnail(path: String, out: String): Map<String, Int>? {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(path)

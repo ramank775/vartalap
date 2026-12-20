@@ -80,7 +80,13 @@ enum MessageState {
   read,
 
   /// Permanent server reject; projection rolled back; UI shows retry.
-  rejected;
+  rejected,
+
+  /// Decision 342: brought in from another app's chat export. Only this
+  /// phone has it, so it is outside the protocol: no tick, no receipt, no
+  /// reply, edit or reaction, never sent or reported. Last, so
+  /// [ChatStore.applyMessageStateChange] never moves a row out of it.
+  imported;
 
   String get wire => name;
 
@@ -291,6 +297,9 @@ class MessageRow {
   /// An event's answers (decision 134): user_id → going. Populated by the
   /// channel-view query, like [reactions]; empty from every other read.
   final Map<String, bool> rsvps;
+
+  /// Decision 342: from another app's chat export, on this phone only.
+  bool get imported => state == MessageState.imported;
 
   /// When a timed message goes: its timer after its server time. Null
   /// when not timed, or not sent yet (its timer has not started).

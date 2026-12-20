@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max, min;
 import 'dart:typed_data';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -29,6 +30,16 @@ const _newestFirst = '''
 COALESCE(server_timestamp_ms, 9223372036854775807) DESC,
 CASE WHEN server_timestamp_ms IS NULL THEN client_timestamp_ms END DESC,
 message_id DESC''';
+
+/// The most rows a tab of "Media, links and docs", or a search in one
+/// chat, goes back.
+///
+/// ponytail: an imported chat can hold more; page the tabs then.
+const int kChatInfoRows = 5000;
+
+/// Decision 342: leaves out messages from another app's chat export,
+/// which the other phone has never seen.
+const _notImported = "message_state != 'imported'";
 
 /// Re-point the chat-list preview (`channels.last_message_id`) of the
 /// channel holding message `?` at the top of [_newestFirst]. Arrival
@@ -72,8 +83,12 @@ ON CONFLICT (message_id, user_id) DO UPDATE
 /// rows already on screen, which is free at chat-history scale and
 /// keeps one stream; switch to a keyset cursor if a channel ever holds
 /// enough messages for the re-read to show up in a frame budget.
+///
+/// A jump far back ([around]) moves the page instead: it leaves out the
+/// [skip] newest messages, and then grows both ways.
 class MessageWindow {
   int limit;
+  int skip = 0;
 
   /// Set by [ChatStore.watchChannelMessages] while a stream is
   /// listening. Store-internal.
@@ -83,6 +98,22 @@ class MessageWindow {
 
   void grow([int by = 50]) {
     limit += by;
+    onGrow?.call();
+  }
+
+  /// [grow] towards the newest message.
+  void growNewer([int by = 50]) {
+    final more = min(by, skip);
+    skip -= more;
+    limit += more;
+    onGrow?.call();
+  }
+
+  /// A page of [page] with the message at [index] (0: the newest) in its
+  /// middle; at 0, the newest page.
+  void around(int index, {int page = 50}) {
+    skip = max(0, index - page ~/ 2);
+    limit = page;
     onGrow?.call();
   }
 }
@@ -975,10 +1006,10 @@ class ChatStore {
       SELECT (SELECT COALESCE(local_cut_ms, 0) FROM channels
                WHERE channel_id = ?1) AS cut,
              EXISTS (SELECT 1 FROM messages WHERE channel_id = ?1
-                       AND server_timestamp_ms = ?3) AS held,
+                       AND server_timestamp_ms = ?3 AND $_notImported) AS held,
              (SELECT MAX(server_timestamp_ms) FROM messages
                WHERE channel_id = ?1 AND author_user_id = ?2
-                 AND server_timestamp_ms <= ?3) AS newest_own
+                 AND server_timestamp_ms <= ?3 AND $_notImported) AS newest_own
     ''', [channelId, author, atMs])).single;
     return (
       cut: (r['cut'] as int?) ?? 0,
@@ -990,7 +1021,7 @@ class ChatStore {
   /// Decision 305: [author]'s messages in [channelId] stamped after
   /// [afterMs] up to [upToMs], oldest first, at most [limit]: the copies
   /// this phone sends back to an author who lost them. Not a deleted,
-  /// timed or undecrypted one, nor a group event.
+  /// timed, undecrypted or imported one, nor a group event.
   Future<List<MessageRow>> fetchAuthoredBetween(
       String channelId, String author, int afterMs, int upToMs,
       {int limit = 50}) async {
@@ -998,7 +1029,7 @@ class ChatStore {
       'messages',
       where: 'channel_id = ? AND author_user_id = ? '
           'AND server_timestamp_ms > ? AND server_timestamp_ms <= ? '
-          'AND tombstoned = 0 AND timer_sec IS NULL '
+          'AND tombstoned = 0 AND timer_sec IS NULL AND $_notImported '
           'AND content_type IS NOT ? AND content_type IS NOT ?',
       whereArgs: [
         channelId, author, afterMs, upToMs, kUndecryptedType, kGroupEventType
@@ -1205,6 +1236,68 @@ class ChatStore {
     });
     if (inserted) _notify(const {'messages', 'channels'});
   }
+
+  /// Decision 342: another app's chat export into [channelId]. Never
+  /// unread, never sent. [rows] carry ids made from what they say, so
+  /// importing the same chat again adds only what is new, and an export
+  /// with the media fills in what one without it left out. Returns how many
+  /// messages were added or filled in.
+  ///
+  /// In slices, not one transaction: 40,000 rows take a phone seconds, and
+  /// a push wake's engine waits only so long for the lock (`busy_timeout`).
+  /// Cut short, the next import of the chat adds the rest.
+  Future<int> importMessages(String channelId, List<MessageRow> rows) async {
+    if (rows.isEmpty) return 0;
+    var changed = 0;
+    for (var from = 0; from < rows.length; from += _importSlice) {
+      await db.transaction((txn) async {
+        Future<int> writes() async =>
+            (await txn.rawQuery('SELECT total_changes() AS n')).single['n']
+                as int;
+        final before = await writes();
+        final batch = txn.batch();
+        for (final m in rows.skip(from).take(_importSlice)) {
+          assert(m.imported && m.channelId == channelId);
+          final row = _messageToRow(m);
+          batch.rawInsert(
+            'INSERT INTO messages (${row.keys.join(', ')}) '
+            'VALUES (${List.filled(row.length, '?').join(', ')}) '
+            'ON CONFLICT (message_id) DO UPDATE SET body = excluded.body, '
+            '  content_type = excluded.content_type, '
+            '  attachments = excluded.attachments '
+            'WHERE messages.attachments IS NULL '
+            '  AND excluded.attachments IS NOT NULL',
+            row.values.toList(),
+          );
+        }
+        await batch.commit(noResult: true);
+        changed += await writes() - before;
+      });
+    }
+    await db.transaction((txn) async {
+      await txn.rawUpdate(
+        'UPDATE channels SET deleted_locally = 0, last_activity_ms = '
+        'MAX(last_activity_ms, ?) WHERE channel_id = ?',
+        [rows.map((m) => m.displayTimestampMs).reduce(max), channelId],
+      );
+      await txn.rawUpdate(_refreshLastMessageSql, [rows.first.messageId]);
+    });
+    _notify(const {'messages', 'channels'});
+    return changed;
+  }
+
+  static const _importSlice = 2000;
+
+  /// The imported messages in [channelId] that have their file, so a
+  /// second import of the chat copies only the files still missing.
+  Future<Set<String>> importedWithMedia(String channelId) async => {
+        for (final r in await db.query('messages',
+            columns: const ['message_id'],
+            where: 'channel_id = ? AND message_state = ? '
+                'AND attachments IS NOT NULL',
+            whereArgs: [channelId, MessageState.imported.wire]))
+          r['message_id'] as String,
+      };
 
   /// §5.4 — TYPE_MESSAGE_UPDATE apply with §6a.4 authorship gate.
   ///
@@ -1962,7 +2055,7 @@ class ChatStore {
   Future<List<MessageRow>> searchChannelMessages({
     required String channelId,
     required String query,
-    int limit = 200,
+    int limit = kChatInfoRows,
   }) async {
     final cleaned = query.replaceAll(RegExp(r'[%_]'), '').trim();
     if (cleaned.isEmpty) return const [];
@@ -2153,6 +2246,7 @@ class ChatStore {
   Future<List<MessageRow>> fetchChannelMessages(
     String channelId, {
     int limit = 200,
+    int skip = 0,
   }) async {
     final rows = await db.rawQuery(
       '''
@@ -2166,11 +2260,26 @@ class ChatStore {
       FROM messages m
       WHERE m.channel_id = ?
       ORDER BY $_newestFirst
-      LIMIT ?
+      LIMIT ? OFFSET ?
       ''',
-      [channelId, limit],
+      [channelId, limit, skip],
     );
     return rows.map(_rowToMessage).toList();
+  }
+
+  /// How many messages in [messageId]'s chat are newer than it, as
+  /// [fetchChannelMessages] orders them; null when it is gone.
+  Future<int?> messageIndex(String messageId) async {
+    const at = 'COALESCE(server_timestamp_ms, 9223372036854775807)';
+    final m = await db.rawQuery(
+        'SELECT channel_id, $at AS at FROM messages WHERE message_id = ?',
+        [messageId]);
+    if (m.isEmpty) return null;
+    final r = await db.rawQuery(
+        'SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? '
+        'AND ($at, message_id) > (?, ?)',
+        [m.single['channel_id'], m.single['at'], messageId]);
+    return r.single['n'] as int;
   }
 
   /// Reactive wrapper over [fetchChannelMessages]. Emits on subscribe
@@ -2188,8 +2297,10 @@ class ChatStore {
     late StreamController<List<MessageRow>> controller;
     StreamSubscription<Set<String>>? changeSub;
 
-    Future<void> emit() => _safeEmit(controller,
-        () => fetchChannelMessages(channelId, limit: window?.limit ?? limit));
+    Future<void> emit() => _safeEmit(
+        controller,
+        () => fetchChannelMessages(channelId,
+            limit: window?.limit ?? limit, skip: window?.skip ?? 0));
 
     controller = StreamController<List<MessageRow>>(
       onListen: () {
@@ -2258,7 +2369,7 @@ class ChatStore {
       '''
       SELECT message_id, server_timestamp_ms FROM messages
       WHERE channel_id = ? AND tombstoned = 0 AND author_user_id != ?
-        AND content_type IS NOT '$kGroupEventType'
+        AND content_type IS NOT '$kGroupEventType' AND $_notImported
       ORDER BY $_newestFirst
       LIMIT 1
       ''',
@@ -2368,7 +2479,7 @@ class ChatStore {
   /// ([_newestFirst]) — the "Media" tab of "Media, links and docs".
   Future<List<MessageRow>> fetchChannelMedia(
     String channelId, {
-    int limit = 200,
+    int limit = kChatInfoRows,
   }) async {
     final rows = await db.query(
       'messages',
@@ -2386,7 +2497,7 @@ class ChatStore {
   /// so audio files are in it, as on WhatsApp.
   Future<List<MessageRow>> fetchChannelFiles(
     String channelId, {
-    int limit = 200,
+    int limit = kChatInfoRows,
   }) async {
     final rows = await db.query(
       'messages',
@@ -2433,7 +2544,7 @@ class ChatStore {
   /// REGEXP function) if that ever shows.
   Future<List<MessageRow>> fetchChannelLinks(
     String channelId, {
-    int limit = 200,
+    int limit = kChatInfoRows,
   }) async {
     final rows = await db.query(
       'messages',

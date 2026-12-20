@@ -1686,6 +1686,79 @@ void main() {
       expect(flashed(tester, 'way back'), isTrue);
     });
 
+    testWidgets(
+        'a hit thousands of messages back opens the chat around it; it '
+        'loads on towards both ends, and a button goes back to the newest',
+        (tester) async {
+      await pumpChat(tester);
+      await tester.runAsync(() => store.importMessages(channelId, [
+            for (var i = 0; i < 5000; i++)
+              MessageRow(
+                messageId: 'i-${'$i'.padLeft(5, '0')}',
+                channelId: channelId,
+                authorUserId: i.isEven ? peerUserId : localUserId,
+                body: i == 1000 ? 'the needle' : 'hay no $i',
+                contentType: 'text/plain',
+                replyToMessageId: null,
+                clientTimestampMs: i - 10000,
+                serverTimestampMs: i - 10000,
+                state: MessageState.imported,
+                stateUpdatedAt: 1,
+                isEdited: false,
+                lastEditMs: null,
+                tombstoned: false,
+                tombstonePendingUntil: null,
+              ),
+          ]));
+      await settle(tester);
+      await openSearch(tester);
+      await tester.enterText(searchField, 'needle');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await jumped(tester, 'the needle');
+      expect(find.textContaining('the needle').hitTestable(), findsOneWidget);
+      expect(find.textContaining('their message'), findsNothing);
+
+      /// The numbers on screen, lowest first.
+      List<int> onScreen() => [
+            for (final e
+                in find.textContaining('hay no ').hitTestable().evaluate())
+              int.parse(RegExp(r'hay no (\d+)')
+                  .firstMatch((e.widget as Text).textSpan!.toPlainText())![1]!),
+          ]..sort();
+
+      // On down past the loaded page (25 newer): each drag carries on from
+      // what was on screen, so loading never moves it under the user.
+      final list = find.byType(CustomScrollView);
+      var seen = onScreen();
+      for (var i = 0; i < 12; i++) {
+        await tester.drag(list, const Offset(0, -200));
+        await settle(tester);
+        final now = onScreen();
+        expect(now.first, inInclusiveRange(seen.first, seen.last));
+        expect(now.last, greaterThan(seen.last));
+        seen = now;
+      }
+      expect(seen.last, greaterThan(1030));
+      // and back up, past where it landed
+      for (var i = 0; i < 24; i++) {
+        await tester.drag(list, const Offset(0, 200));
+        await settle(tester);
+      }
+      expect(onScreen().first, lessThan(970));
+      // The same hit again, from far off.
+      expect(find.textContaining('the needle').hitTestable(), findsNothing);
+      await tester.showKeyboard(searchField);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await jumped(tester, 'the needle');
+      expect(find.textContaining('the needle').hitTestable(), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Newest messages'));
+      await settle(tester);
+      expect(find.textContaining('their message').hitTestable(),
+          findsOneWidget);
+      expect(find.byTooltip('Newest messages'), findsNothing);
+    });
+
     testWidgets('typing a query with no hit says so', (tester) async {
       await pumpChat(tester);
       await openSearch(tester);

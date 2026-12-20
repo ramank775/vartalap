@@ -14,6 +14,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/config/config_store.dart';
+import 'package:vartalap/screens/chat/import_chat.dart' show showImportHelp;
 import 'package:vartalap/screens/battery/background_access.dart';
 import 'package:vartalap/screens/login/discoverability.dart';
 import 'package:vartalap/screens/login/push_onboarding.dart';
@@ -163,7 +164,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _Row(
             icon: Icons.chat_outlined,
             title: 'Chats',
-            subtitle: 'Theme',
+            subtitle: 'Theme, import a WhatsApp chat',
             onTap: () => _open(const _ChatsPage()),
           ),
           if (push != null)
@@ -585,6 +586,13 @@ class _ChatsPageState extends State<_ChatsPage> {
                 "Show photos and videos you receive in your phone's gallery"),
             value: _mediaVisible,
             onChanged: _setMediaVisible,
+          ),
+          ListTile(
+            leading: Icon(Icons.forum_outlined,
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
+            title: const Text('Import a WhatsApp chat'),
+            subtitle: const Text('Bring your messages with someone along'),
+            onTap: () => showImportHelp(context),
           ),
         ],
       );

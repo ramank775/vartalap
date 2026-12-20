@@ -11,10 +11,12 @@ import 'package:flutter/services.dart';
 import 'package:vartalap/screens/chat/attachment_preview.dart';
 import 'package:vartalap/screens/chat/chat.dart';
 import 'package:vartalap/screens/chat/forward.dart';
+import 'package:vartalap/screens/chat/import_chat.dart';
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/auth_service.dart';
 import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/tester_log.dart';
+import 'package:vartalap/services/whatsapp_import.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart'
     show sealedAttachmentOverhead;
 import 'package:vartalap_transport/vartalap_transport.dart' show AssetClient;
@@ -41,6 +43,10 @@ class SharedItems {
   /// The folder holding [paths], deleted once sent or given up.
   final String? dir;
 
+  /// A chat exported from WhatsApp, to import rather than send (decision
+  /// 342); the rest is empty then.
+  final WaExport? export;
+
   const SharedItems({
     this.paths = const [],
     this.text = '',
@@ -48,6 +54,7 @@ class SharedItems {
     this.tooMany = 0,
     this.unreadable = 0,
     this.dir,
+    this.export,
   });
 
   /// From the `vartalap/share` channel's `take`.
@@ -58,9 +65,16 @@ class SharedItems {
         tooMany: map['tooMany'] as int? ?? 0,
         unreadable: map['unreadable'] as int? ?? 0,
         dir: map['dir'] as String?,
+        export: switch (map['export']) {
+          {'name': final String name, 'text': final String path} => (
+              name: name,
+              textPath: path
+            ),
+          _ => null,
+        },
       );
 
-  bool get isEmpty => paths.isEmpty && text.isEmpty;
+  bool get isEmpty => paths.isEmpty && text.isEmpty && export == null;
 
   /// What was left out and why, for the user; null when nothing was.
   String? get leftOut {
@@ -92,25 +106,35 @@ class SharedItems {
   }
 }
 
+/// What was shared, copied for us; null for nothing. [asFiles]: the chat
+/// export just offered, as the plain files it came as.
+Future<SharedItems?> _take({bool asFiles = false}) async {
+  try {
+    final map = await _channel.invokeMapMethod<Object?, Object?>('take', {
+      'maxBytes': AssetClient.maxUploadBytes - sealedAttachmentOverhead,
+      'maxFiles': kMaxShareFiles,
+      if (asFiles) 'asFiles': true,
+    });
+    return map == null ? null : SharedItems.fromMap(map);
+  } on MissingPluginException {
+    return null; // no Android side: a test
+  } on PlatformException {
+    return null; // nothing to take
+  }
+}
+
 /// Calls [onShare] for each share: the one that started the app, and
 /// each one made while it runs.
 void listenForShares(void Function(SharedItems share) onShare) {
   Future<void> take() async {
-    try {
-      final map = await _channel.invokeMapMethod<Object?, Object?>('take', {
-        'maxBytes': AssetClient.maxUploadBytes - sealedAttachmentOverhead,
-        'maxFiles': kMaxShareFiles,
-      });
-      if (map != null) onShare(SharedItems.fromMap(map));
-    } on MissingPluginException {
-      // no Android side: a test
-    } on PlatformException {
-      // nothing to take
-    }
+    if (await _take() case final share?) onShare(share);
   }
 
   _channel.setMethodCallHandler((call) async {
     if (call.method == 'ready') await take();
+    if (call.method == 'unpacked') {
+      unpacked.value = (call.arguments as int, unpacked.value.$2);
+    }
   });
   unawaited(take());
 }
@@ -130,7 +154,8 @@ bool isSharedMedia(String path) {
 /// composer, or goes to several as a message and the chat list shows.
 /// The files are sent after the screen moves on, through the attach
 /// sheet's [sendFiles]. [share]'s copies are deleted at the end, whatever
-/// happens.
+/// happens. A chat exported from WhatsApp is imported instead, unless the
+/// user would rather send it.
 Future<void> sendShared(
   NavigatorState navigator,
   SharedItems share, {
@@ -147,6 +172,21 @@ Future<void> sendShared(
     if (note != null) say(note);
     final self = authService.currentUserId;
     if (self == null || share.isEmpty) return;
+
+    if (share.export case final export?) {
+      final send = await navigator.push<bool>(MaterialPageRoute(
+        builder: (_) => ImportChatScreen(
+          export: export,
+          chatService: chatService,
+          authService: authService,
+        ),
+      ));
+      if (send != true) return;
+      final files = await _take(asFiles: true);
+      if (files == null) return;
+      return await sendShared(navigator, files,
+          chatService: chatService, authService: authService);
+    }
 
     List<ForwardTarget>? targets;
     AttachmentChoice? choice;

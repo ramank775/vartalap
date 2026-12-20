@@ -24,6 +24,9 @@ class ForwardScreen extends StatefulWidget {
   final int limit;
   final String title;
 
+  /// One person, taken at a tap: whose chat an import goes into.
+  final bool onePerson;
+
   const ForwardScreen({
     super.key,
     required this.chatService,
@@ -31,6 +34,7 @@ class ForwardScreen extends StatefulWidget {
     required this.selfName,
     this.limit = ChatService.maxForwardChats,
     this.title = 'Forward to…',
+    this.onePerson = false,
   });
 
   @override
@@ -90,6 +94,9 @@ class _ForwardScreenState extends State<ForwardScreen> {
                 chats[dmChannelId(self, p.userId)]?.lastActivityMs ?? 0,
           ),
     ];
+    if (widget.onePerson) {
+      rows.removeWhere((r) => r.target.group || r.peerUserId == self);
+    }
     return rows
       ..sort((a, b) {
         final byTime = b.lastActivityMs.compareTo(a.lastActivityMs);
@@ -203,8 +210,13 @@ class _ForwardScreenState extends State<ForwardScreen> {
                           padding: const EdgeInsets.all(kSpaceXl),
                           child: Text(
                             snap.data!.isEmpty
-                                ? 'You can send to people who accepted '
-                                    'your invite to chat, and to your groups.'
+                                ? widget.onePerson
+                                    ? 'No one here yet. Invite the person '
+                                        'first: once they accept, you can '
+                                        'import your chat with them.'
+                                    : 'You can send to people who accepted '
+                                        'your invite to chat, and to your '
+                                        'groups.'
                                 : 'No chats found',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: scheme.onSurfaceVariant),
@@ -274,7 +286,10 @@ class _ForwardScreenState extends State<ForwardScreen> {
           ? const Text('Message yourself')
           : null,
       selected: picked,
-      onTap: () => _toggle(r),
+      onTap: () {
+        _toggle(r);
+        if (widget.onePerson) _send();
+      },
     );
   }
 }

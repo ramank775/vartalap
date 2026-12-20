@@ -277,7 +277,7 @@ class MessageNotifications {
         limit: 50)) {
       final event = m.contentType == kGroupEventType;
       if (unread == 0 && !event) break;
-      if (m.authorUserId == self) continue;
+      if (m.authorUserId == self || m.imported) continue;
       if (!event) unread--;
       if (!m.tombstoned) lines.add(m);
     }

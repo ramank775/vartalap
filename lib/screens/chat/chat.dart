@@ -119,7 +119,25 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   final MessageWindow _window = MessageWindow(limit: _pageSize);
   final ScrollController _scroll = ScrollController();
   bool _hasMoreOlder = true;
-  bool _loadingOlder = false;
+
+  /// More of the chat is on its way ([_onScroll]).
+  bool _loadingMore = false;
+
+  /// The message a jump went to, when it was not on screen: the list is
+  /// built out from it, older above and newer below, so neither end moves
+  /// what is being read as it loads. Null: built up from the newest.
+  String? _anchor;
+
+  /// Jumps landed so far: each starts its list over, at its message, also
+  /// when it is the message the last one went to.
+  int _jumps = 0;
+
+  /// [_anchor] once a page holding it is here ([_jumpToMessage]).
+  (String, Completer<void>)? _jumpingTo;
+
+  /// [_anchor] goes once the newest page is here ([_toNewest]).
+  bool _leavingAnchor = false;
+  static const _olderKey = ValueKey('older');
 
   /// Created once (broadcast so both the read-receipt listener below and
   /// the StreamBuilder in [build] share it) so `setState` calls — typing
@@ -313,8 +331,19 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     _readMarkerSub = _messagesStream.listen((rows) {
       // Every emission answers the paging question too: a short page
       // means we've reached the start of the conversation.
-      _loadingOlder = false;
+      _loadingMore = false;
       _hasMoreOlder = rows.length >= _window.limit;
+      // Before the list below is built from [rows], so in the same frame.
+      if (_jumpingTo case (final id, final landed)
+          when rows.any((m) => m.messageId == id)) {
+        _anchor = id;
+        _jumps++;
+        _jumpingTo = null;
+        landed.complete();
+      } else if (_leavingAnchor) {
+        _anchor = null;
+        _leavingAnchor = false;
+      }
       if (jumpTo != null) {
         final id = jumpTo!;
         jumpTo = null;
@@ -322,7 +351,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
           if (mounted) _jumpToMessage(id);
         });
       }
-      if (localUserId == null) return;
+      // Far back in the chat, its newest messages are not here to be seen.
+      if (localUserId == null || _window.skip > 0) return;
       final latestEvent =
           rows.where((r) => r.contentType == kGroupEventType).firstOrNull;
       if (latestEvent != null &&
@@ -861,9 +891,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
 
   /// Up is the older hit, down the newer one.
   void _goToMatch(int i) {
-    final newer = i < _matchIndex;
     setState(() => _matchIndex = i);
-    _jumpToMessage(_matches[i], newer: newer);
+    _jumpToMessage(_matches[i]);
   }
 
   /// Opening search takes the keyboard, even from the composer
@@ -945,6 +974,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// After a send, show it: the list is reversed, so the newest
   /// message is at offset 0.
   void _toBottom() {
+    if (_anchor != null) return _toNewest();
     if (!_scroll.hasClients) return;
     _scroll.animateTo(
       0,
@@ -953,40 +983,43 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     );
   }
 
-  Future<void> _jumpToMessage(String messageId, {bool newer = false}) async {
+  /// Back from a jump: the newest page, at its bottom.
+  void _toNewest() {
+    _jumpingTo = null;
+    _leavingAnchor = true;
+    _window.around(0, page: _pageSize);
+  }
+
+  /// Bring a message into view and flash its row. One that has no row on
+  /// screen gets a page built around it: the way there can be years long
+  /// (decision 342).
+  Future<void> _jumpToMessage(String messageId) async {
     setState(() => _highlightedMessageId = messageId);
     _highlightTimer?.cancel();
-    // Rows off screen aren't built, so there is nothing to scroll to
-    // yet: page toward the target until its row exists, then bring it
-    // into view. Older is the reversed list's far end; paging into it
-    // grows the window (_onScroll), so wait out each page as it loads.
-    // ponytail: one direction and 200 frames at most; a reply is behind
-    // you, a search hit is the way its arrow points. A hit thousands of
-    // messages back may stop short: grow the window to it first then.
-    for (var i = 0; i < 200 && mounted; i++) {
-      await WidgetsBinding.instance.endOfFrame;
-      // A later jump (the next search hit) took over.
-      if (_highlightedMessageId != messageId) return;
-      final ctx = _rowKey(messageId)?.currentContext;
-      if (ctx != null && ctx.mounted) {
-        await Scrollable.ensureVisible(
-          ctx,
-          duration: const Duration(milliseconds: 300),
-          alignment: 0.3,
-        );
-        break;
+    await WidgetsBinding.instance.endOfFrame;
+    // A later jump (the next search hit) took over.
+    bool gone() => !mounted || _highlightedMessageId != messageId;
+    if (gone()) return;
+    if (_rowKey(messageId)?.currentContext == null) {
+      final index = await widget.chatService.messageIndex(messageId);
+      if (gone()) return;
+      if (index != null) {
+        final landed = Completer<void>();
+        _jumpingTo = (messageId, landed);
+        _leavingAnchor = false;
+        _window.around(index, page: _pageSize);
+        await landed.future;
+        await WidgetsBinding.instance.endOfFrame;
       }
-      if (!_scroll.hasClients) break;
-      final pos = _scroll.position;
-      final step = pos.viewportDimension * 0.8;
-      if (newer) {
-        if (pos.pixels <= pos.minScrollExtent) break;
-        _scroll.jumpTo(math.max(pos.pixels - step, pos.minScrollExtent));
-      } else if (pos.pixels < pos.maxScrollExtent) {
-        _scroll.jumpTo(math.min(pos.pixels + step, pos.maxScrollExtent));
-      } else if (!_loadingOlder) {
-        break; // the start of the chat
-      }
+    }
+    if (gone()) return;
+    final ctx = _rowKey(messageId)?.currentContext;
+    if (ctx != null && ctx.mounted) {
+      await Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 300),
+        alignment: 0.3,
+      );
     }
     if (!mounted || _highlightedMessageId != messageId) return;
     _highlightTimer?.cancel();
@@ -999,12 +1032,20 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   // --- paging ------------------------------------------------------------
 
   void _onScroll() {
-    if (!_hasMoreOlder || _loadingOlder || !_scroll.hasClients) return;
+    if (_loadingMore || !_scroll.hasClients) return;
     final pos = _scroll.position;
     // Reversed list: "older" is further down the scroll extent.
-    if (pos.pixels < pos.maxScrollExtent - 300) return;
-    _loadingOlder = true;
-    _window.grow(_pageSize); // re-runs the same live query, one stream
+    if (_hasMoreOlder && pos.pixels >= pos.maxScrollExtent - 300) {
+      _loadingMore = true;
+      _window.grow(_pageSize); // re-runs the same live query, one stream
+    } else if (_window.skip > 0 && pos.pixels <= pos.minScrollExtent + 300) {
+      _loadingMore = true;
+      _window.growNewer(_pageSize);
+    } else if (_anchor != null && pos.pixels <= pos.minScrollExtent) {
+      // Down at the newest message again: from here on new ones push up.
+      _loadingMore = true;
+      _toNewest();
+    }
   }
 
   // --- failures (SPIKE_B_SYNC.md §10) -------------------------------------
@@ -1060,8 +1101,14 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// until its re-send arrives. Nothing to reply to, react to or copy.
   static bool _waiting(MessageRow msg) => msg.contentType == kUndecryptedType;
 
+  /// No reply or reaction: the other phone has no such message. Decision
+  /// 342: an imported one never left this phone.
+  static bool _unanswerable(MessageRow msg) =>
+      msg.tombstoned || _waiting(msg) || msg.imported;
+
   bool _canEdit(MessageRow msg) =>
       _isMine(msg) &&
+      !msg.imported &&
       !msg.tombstoned &&
       (msg.body ?? '').isNotEmpty &&
       !isRichType(msg.contentType) &&
@@ -1074,6 +1121,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// Message info: our own message, once the server has it.
   bool _canInfo(MessageRow msg) =>
       _isMine(msg) &&
+      !msg.imported &&
       !msg.tombstoned &&
       msg.serverTimestampMs != null &&
       msg.contentType != kGroupEventType;
@@ -1214,7 +1262,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
       ),
       title: Text('${sel.length}'),
       actions: [
-        if (replyTo != null && !replyTo.tombstoned && !_waiting(replyTo))
+        if (replyTo != null && !_unanswerable(replyTo))
           IconButton(
             icon: const Icon(Icons.reply),
             tooltip: 'Reply',
@@ -2005,6 +2053,8 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                 final clubAt = {for (final c in _clubs) c.first.messageId: c};
                 final selUnit = _selectedUnit(selected);
                 final items = <Widget>[];
+                var saidImported = false;
+                var anchorAt = 0; // in [items]
                 for (int i = 0; i < messages.length; i++) {
                   final msg = messages[i];
                   // A club is one row: [msg] is its newest, and its
@@ -2012,10 +2062,25 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                   final club = clubAt[msg.messageId];
                   final unit = club ?? [msg];
                   final last = i + unit.length - 1;
+                  if (_anchor != null &&
+                      unit.any((m) => m.messageId == _anchor)) {
+                    anchorAt = items.length;
+                  }
                   final mine = msg.authorUserId == currentUserId;
                   final showTail = last == messages.length - 1 ||
                       messages[last + 1].authorUserId != msg.authorUserId ||
                       messages[last + 1].contentType == kGroupEventType;
+                  // Decision 342: below each run of imported messages, said
+                  // in full the first time. There are several where the two
+                  // apps were used side by side.
+                  if (msg.imported && (i == 0 || !messages[i - 1].imported)) {
+                    items.add(_CenterChip(
+                        text: saidImported
+                            ? 'Imported from WhatsApp'
+                            : 'Imported from WhatsApp. Only you can see '
+                                'these messages.'));
+                    saidImported = true;
+                  }
                   final event = msg.contentType == kGroupEventType
                       ? GroupEvent.parse(msg.body)
                       : null;
@@ -2056,7 +2121,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                   if (event == null && msg.contentType != kGroupEventType) {
                   items.add(_SwipeToReply(
                     key: ValueKey('swipe-${unit.last.messageId}'),
-                    onReply: msg.tombstoned || _waiting(msg) || selecting
+                    onReply: _unanswerable(msg) || selecting
                         ? null
                         : () => _reply(msg),
                     child: _MessageBubble(
@@ -2092,7 +2157,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                     onReplyTap: replyTo == null || !bodyById.containsKey(replyTo)
                         ? null
                         : () => _jumpToMessage(replyTo),
-                    onEditedTap: selecting
+                    onEditedTap: selecting || msg.imported
                         ? null
                         : () => showEditHistory(context,
                             widget.chatService.messageVersions(msg.messageId)),
@@ -2160,16 +2225,47 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
                 return Stack(
                   key: _listKey,
                   children: [
-                    ListView(
-                      controller: _scroll,
-                      reverse: true,
-                      padding: const EdgeInsets.symmetric(vertical: kSpaceSm),
-                      children: items,
-                    ),
+                    if (_anchor == null)
+                      ListView(
+                        controller: _scroll,
+                        reverse: true,
+                        padding:
+                            const EdgeInsets.symmetric(vertical: kSpaceSm),
+                        children: items,
+                      )
+                    else
+                      CustomScrollView(
+                        key: ValueKey(_jumps),
+                        controller: _scroll,
+                        reverse: true,
+                        center: _olderKey,
+                        slivers: [
+                          // Grows down from the anchor, so nearest first.
+                          SliverList.list(
+                              children: items
+                                  .sublist(0, anchorAt)
+                                  .reversed
+                                  .toList()),
+                          SliverList.list(
+                              key: _olderKey,
+                              children: items.sublist(anchorAt)),
+                        ],
+                      ),
+                    if (_anchor != null)
+                      Positioned(
+                        right: kSpaceMd,
+                        bottom: kSpaceMd,
+                        child: FloatingActionButton.small(
+                          heroTag: null,
+                          tooltip: 'Newest messages',
+                          onPressed: _toNewest,
+                          child: const Icon(Icons.keyboard_double_arrow_down),
+                        ),
+                      ),
                     // WhatsApp's reaction bar, pinned to the selected
                     // bubble's top edge (bottom edge near the list top)
                     // on the side the bubble sits.
-                    if (sel != null && !sel.tombstoned && !_waiting(sel))
+                    if (sel != null && !_unanswerable(sel))
                       Positioned(
                         left: 0,
                         top: 0,
@@ -3081,6 +3177,7 @@ class _MessageBubble extends StatelessWidget {
               for (final r in m.reactions) (r.userId, r.emoji): r,
           }.values.toList();
     final timed = message.timerSec != null && !tombstoned;
+    final ticked = isMine && !tombstoned && !message.imported;
     final forwards = ChatService.forwardCount(message);
 
     // Time + tick (+ "edited", + star); white when it sits on a photo.
@@ -3112,7 +3209,7 @@ class _MessageBubble extends StatelessWidget {
               const SizedBox(width: 3),
             ],
             Text(timeStr, style: TextStyle(fontSize: 11, color: color)),
-            if (isMine && !tombstoned) ...[
+            if (ticked) ...[
               const SizedBox(width: 3),
               _stateIcon(message.state, color),
             ],
@@ -3159,7 +3256,7 @@ class _MessageBubble extends StatelessWidget {
         if (starred) const WidgetSpan(child: SizedBox(width: 15)),
         if (timed) const WidgetSpan(child: SizedBox(width: 15)),
         TextSpan(text: timeStr),
-        if (isMine && !tombstoned) const WidgetSpan(child: SizedBox(width: 18)),
+        if (ticked) const WidgetSpan(child: SizedBox(width: 18)),
       ],
     );
     // WhatsApp's links: underlined, and a tap opens them.
@@ -3471,6 +3568,8 @@ class _MessageBubble extends StatelessWidget {
         return const Icon(Icons.done_all, size: 15, color: Color(0xFF53BDEB));
       case MessageState.rejected:
         return Icon(Icons.error_outline, size: 15, color: Colors.red[300]);
+      case MessageState.imported:
+        return const SizedBox.shrink(); // never sent from here
     }
   }
 }
