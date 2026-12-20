@@ -2572,6 +2572,20 @@ class ChatService with TimelineService, AlbumService {
     _scheduler.tickSoon();
   }
 
+  /// [AssetCache.relinkSent] for everything this account ever sent.
+  Future<int> relinkSentFiles() async {
+    final self = _authClient.currentUserId;
+    if (self == null) return 0;
+    return assets.relinkSent([
+      for (final r in await _store.db.query('messages',
+          columns: const ['attachments'],
+          where: 'author_user_id = ? AND attachments IS NOT NULL '
+              "AND tombstoned = 0 AND message_state != 'imported'",
+          whereArgs: [self]))
+        ...pb.ChatPayload.fromBuffer(r['attachments'] as List<int>).attachments,
+    ]);
+  }
+
   /// The upload finished: [fileId] is now a real media-ms object, so
   /// whatever was waiting on it can go out. Runs before the upload op's
   /// own ACK is processed, so the follow-up op is durable by the time
@@ -2596,6 +2610,7 @@ class ChatService with TimelineService, AlbumService {
           messageId: messageId,
           attachments: _encodeAttachments(spec, url),
         );
+        await assets.keepSent(spec['path'] as String, url);
         await _store.enqueueOutboundOp(OutboundOpRow(
           opId: _uuidGen.next(nowMs: now),
           transport: OpTransport.ws,

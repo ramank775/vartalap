@@ -5,9 +5,12 @@ library vartalap.services.chat_media_test;
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fixnum/fixnum.dart' show Int64;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/chat_service.dart';
+import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
@@ -114,6 +117,99 @@ void main() {
     expect([shown.width, shown.height, shown.durationMs], [720, 1280, 4000]);
     // The upload op carries it on to the MESSAGE_CREATE built after it.
     expect((await onlyOp()).kind, OpKind.assetUpload);
+  });
+
+  group('a sent file stays on this phone', () {
+    late Directory assets;
+    late File photo;
+    final bytes = Uint8List.fromList(List.generate(5000, (i) => i % 250));
+    final url = attachmentUrl('f1', sealAttachment(bytes).key);
+
+    setUp(() async {
+      assets = await Directory.systemTemp.createTemp('sent_files');
+      final was = AssetCache.dirProvider;
+      AssetCache.dirProvider = () async => assets;
+      addTearDown(() {
+        AssetCache.dirProvider = was;
+        assets.deleteSync(recursive: true);
+      });
+      photo = File('${assets.path}/1700000000000001/beach.jpg')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(bytes);
+    });
+
+    /// After an app restart, with the server's copy long gone.
+    Future<String?> afterRestart() => AssetCache(
+            client: AssetClient(
+                baseUrl: Uri.parse('http://example.invalid'),
+                auth: AuthClient(baseUrl: Uri.parse('http://example.invalid'))))
+        .file(url);
+
+    test('once it is up, under the name the message now has', () async {
+      await chat.sendAttachment(
+          channelId: dm, authorUserId: self, path: photo.path);
+      expect(await afterRestart(), isNull);
+      final op = await onlyOp();
+      await (scheduler.assetTransport! as AssetUploadTransport)
+          .onUploaded(op.opId, 'f1', sealAttachment(bytes).key);
+
+      final kept = await afterRestart();
+      expect(kept, isNotNull, reason: 'the server deletes its copy');
+      expect(File(kept!).readAsBytesSync(), bytes);
+      expect(photo.existsSync(), isTrue,
+          reason: 'another chat may still be sending it');
+    });
+
+    test('and one sent before this is found again, by what is in it',
+        () async {
+      // another file of the same name and size: not it
+      File('${assets.path}/1700000000000002/beach.jpg')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(5000, 7));
+      pb.Attachment sent(String url) => pb.Attachment(
+          url: url, filename: 'beach.jpg', sizeBytes: Int64(bytes.length));
+      await store.enqueueLocalMessage(
+        message: MessageRow(
+          messageId: 'm1',
+          channelId: dm,
+          authorUserId: self,
+          body: null,
+          contentType: 'image/jpeg',
+          replyToMessageId: null,
+          clientTimestampMs: t0,
+          serverTimestampMs: t0,
+          state: MessageState.read,
+          stateUpdatedAt: t0,
+          isEdited: false,
+          lastEditMs: null,
+          tombstoned: false,
+          tombstonePendingUntil: null,
+          attachments: pb.ChatPayload(attachments: [sent(url)]).writeToBuffer(),
+        ),
+        op: OutboundOpRow(
+          opId: 'op1',
+          transport: OpTransport.ws,
+          kind: OpKind.chatPayload,
+          restMethod: null,
+          restPath: null,
+          resourceId: dm,
+          payload: const [],
+          status: OpStatus.pending,
+          attempts: 0,
+          nextRetryAt: t0,
+          dispatchedAt: null,
+          lastError: null,
+          acknowledgedAt: null,
+          createdAt: t0,
+          targetMessageId: 'm1',
+          targetChannelId: dm,
+        ),
+        nowMs: t0,
+      );
+      expect(await chat.relinkSentFiles(), 1);
+      expect(File((await afterRestart())!).readAsBytesSync(), bytes);
+      expect(await chat.relinkSentFiles(), 0, reason: 'nothing left to find');
+    });
   });
 }
 

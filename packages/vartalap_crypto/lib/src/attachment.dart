@@ -59,6 +59,27 @@ void _eachChunk(RandomAccessFile file, Uint8List buf, void Function(int) use) {
   }
 }
 
+Uint8List _keyOf(RandomAccessFile plain, Uint8List buf) {
+  final key = Uint8List(32);
+  final hash = SHA256Digest();
+  final tag = utf8.encode('vartalap media key v2');
+  hash.update(tag, 0, tag.length);
+  _eachChunk(plain, buf, (n) => hash.update(buf, 0, n));
+  hash.doFinal(key, 0);
+  return key;
+}
+
+/// The key the file at [plain] is sealed with: the same for the same bytes,
+/// so it tells whether a file is the one a message names. Synchronous.
+Uint8List attachmentFileKey(String plain) {
+  final source = File(plain).openSync();
+  try {
+    return _keyOf(source, Uint8List(_chunk));
+  } finally {
+    source.closeSync();
+  }
+}
+
 /// [sealAttachment] for the file at [plain], a piece at a time, never whole
 /// in memory: read once for its key (a hash of it), once to seal it into
 /// [out]. The same bytes as [sealAttachment]; their MD5 (decision 190)
@@ -66,16 +87,12 @@ void _eachChunk(RandomAccessFile file, Uint8List buf, void Function(int) use) {
 /// [out] is gone.
 ({Uint8List key, Uint8List md5}) sealAttachmentFile(String plain, String out) {
   final buf = Uint8List(_chunk);
-  final key = Uint8List(32);
   final digest = Uint8List(16);
   final source = File(plain).openSync();
   final sink = File(out).openSync(mode: FileMode.write);
+  final Uint8List key;
   try {
-    final hash = SHA256Digest();
-    final tag = utf8.encode('vartalap media key v2');
-    hash.update(tag, 0, tag.length);
-    _eachChunk(source, buf, (n) => hash.update(buf, 0, n));
-    hash.doFinal(key, 0);
+    key = _keyOf(source, buf);
     final nonce = _sha256('vartalap media nonce v2', key).sublist(0, 12);
     final cipher = _cipher(true, key, nonce);
     final md5 = MD5Digest();
