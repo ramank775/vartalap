@@ -65,10 +65,42 @@ class _BackupPageState extends State<BackupPage> {
   Future<void> _turnOn() async {
     final password = await askBackupPassword(context, isNew: true);
     if (password == null) return;
+    final media = await _askMedia();
+    if (media == null) return;
     final place = await _pick();
     if (place == null) return;
-    await _backup.turnOn(password, place);
+    await _backup.turnOn(password, place, media: media);
     await _run();
+  }
+
+  /// Asked once, at turning on, so nobody finds out with a lost phone that
+  /// the switch was off. Null: backed out.
+  Future<bool?> _askMedia() async {
+    final bytes = await _mediaBytes;
+    if (!mounted) return null;
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Back up photos, videos and files too?'),
+        content: Text([
+          if (bytes > 0) '${humanFileSize(bytes)} of them are on this phone.',
+          'With them, the backup is made every week, on Wi-Fi. Without '
+              'them, every day.',
+          'You can change this later.',
+        ].join('\n\n')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Messages only'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Include them'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _changePlace() async {
