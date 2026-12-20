@@ -142,19 +142,9 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
     }
   }
 
-  /// Decision 153: a name kept in Vartalap, shown in place of @username.
+  /// Decision 153: a name kept in Vartalap, shown in place of theirs.
   Future<void> _saveContact() async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) => NameDialog(
-        title: 'Save contact',
-        initial: _contact.displayName ?? '',
-        maxLength: 50,
-        hint: 'Name',
-      ),
-    );
-    if (name == null || name.isEmpty) return;
-    await widget.chatService.saveContactName(_contact.userId, name);
+    if (!await editContactName(context, widget.chatService, _contact)) return;
     final saved = (await widget.chatService.discoverContacts())
         .where((c) => c.userId == _contact.userId)
         .firstOrNull;
@@ -216,12 +206,6 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
                     '@${contact.username}',
                     style: text.titleMedium?.copyWith(color: scheme.primary),
                   ),
-                if (contact.tildeName != null)
-                  Text(
-                    contact.tildeName!,
-                    style: text.bodyMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
                 if (contact.statusText != null &&
                     contact.statusText!.isNotEmpty)
                   Padding(
@@ -239,7 +223,9 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
           InfoActions(actions: [
             (Icons.chat_outlined, 'Message', _opening ? null : _onMessage),
             if (contact.contactBookName == null)
-              (Icons.person_add_alt_1_outlined, 'Save', _saveContact),
+              (Icons.person_add_alt_1_outlined, 'Save', _saveContact)
+            else if (contact.canRename)
+              (Icons.edit_outlined, 'Edit name', _saveContact),
           ]),
           const SizedBox(height: kSpaceSm),
           Center(

@@ -42,7 +42,7 @@ revision).
   `..`/`__`, no `www.` prefix or domain-suffix ending), plus a
   reserved-word list, new `409 USERNAME_RESERVED` (§2.4, §4.5,
   §11.2). Display rule drops phone entirely: contact-book name →
-  `@username`, never a number (§2.4). New
+  `displayName` → `@username`, never a number (§2.4). New
   `GET /v3.0/users/by-username/{username}` lookup (§7.6) and an
   optional 4-digit **username key** (§4.5) gating it —
   missing/wrong key returns the same `404 USER_NOT_FOUND` as a
@@ -294,23 +294,21 @@ list, fanout sender), it MUST resolve in this order:
 1. **Contact-book name.** If the local contact book has an entry
    matching the user's `phone` (resolved via the cached
    `(phone_hash → user_id)` mapping from §7), display the
-   contact-book name. This is the primary identifier — the user
-   has chosen what to call this person.
-2. **`@username`.** Since `username` is required, this is the
-   fallback for everyone not already in the viewer's contact book.
-   Display as `@username` (the leading `@` is a UI convention to
-   disambiguate from arbitrary display strings).
+   contact-book name. A name the viewer gave this person inside the
+   app fills the same slot. This is the primary identifier — the
+   user has chosen what to call this person.
+2. **`displayName`.** The name this person gave themselves. It is
+   free text and proves nothing: skip one that starts with `@`, and
+   show the `@username` beside it wherever the viewer decides whether
+   to trust them (invites, member lists).
+3. **`@username`.** For anyone who set no name. Display as
+   `@username` (the leading `@` is a UI convention to disambiguate
+   from arbitrary display strings). There is no further fallback:
+   `username` is required and therefore always present.
 
-**Phone number is never part of this fallback chain, in any form**
-(no bare number, no `~displayName` variant) — the phone is strictly
-private (§2.5) and the client never has it for anyone but itself.
-A user the client has no contact-book entry for is always shown
-`@username`; there is no further fallback below `@username` because
-`username` is required and therefore always present.
-
-The username is nonetheless not shown in preference to a
-contact-book name — a contact-book name is user-chosen and trumps
-the server-side handle for anyone who has this person saved.
+**Phone number is never part of this fallback chain, in any form** —
+the phone is strictly private (§2.5) and the client never has it for
+anyone but itself.
 
 ### 2.5 `phone` shape and role
 

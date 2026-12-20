@@ -427,6 +427,40 @@ void main() {
     expect(find.text('Dev_Two'), findsOneWidget);
   });
 
+  testWidgets('a 1:1 can be given a name, kept on this phone',
+      (tester) async {
+    ChannelMemberRow peer({String? saved, String? phoneHash}) =>
+        ChannelMemberRow(
+          channelId: _channelId, userId: 'u-peer', role: 'member', joinedAt: 1,
+          contact: ContactRow(
+            userId: 'u-peer', username: 'dev_test_2', contactBookName: saved,
+            phoneHash: phoneHash, lastRefreshedMs: 1,
+          ),
+        );
+    final service = _FakeChatService(
+        members: [_member('u-self', 'member', 1), peer()]);
+    await _pumpInfo(tester, service, kind: 'one_to_one');
+    await tester.tap(find.byTooltip('Edit name'));
+    await tester.pumpAndSettle();
+    expect(find.text('@dev_test_2'), findsWidgets,
+        reason: 'the hint: what they go by when the box is left empty');
+    await tester.enterText(find.byType(TextField), ' Dev bhai ');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(service.calls, ['saveContactName(u-peer,Dev bhai)']);
+
+    // Named by the phone's address book: it would write over ours.
+    await tester.pumpWidget(const SizedBox());
+    await _pumpInfo(
+        tester,
+        _FakeChatService(members: [
+          _member('u-self', 'member', 1),
+          peer(saved: 'Dev', phoneHash: 'h'),
+        ]),
+        kind: 'one_to_one');
+    expect(find.byTooltip('Edit name'), findsNothing);
+  });
+
   testWidgets('an invitee shows as Invited; the owner can take it back',
       (tester) async {
     final service = _FakeChatService(members: _roster(), invites: const [
@@ -722,6 +756,11 @@ class _FakeChatService implements ChatService {
     bool cooldown = false,
   }) async =>
       const [];
+
+  @override
+  Future<void> saveContactName(String userId, String name) async {
+    calls.add('saveContactName($userId,$name)');
+  }
 
   @override
   Future<void> deleteGroup(String channelId) async {

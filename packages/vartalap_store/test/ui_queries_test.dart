@@ -157,20 +157,30 @@ void main() {
       expect(list.single.title, 'Kavya Menon');
     });
 
-    test('no contact-book entry falls to @username, not the snapshot',
-        () async {
-      final store = await dmWith(
-        username: 'kavya_m',
-        displayName: 'Kavya Menon',
-        channelName: 'stale snapshot',
-      );
-      final list = await store.fetchChannelList();
-      expect(
-        list.single.title,
-        '@kavya_m',
-        reason: '§2.4: the required public identifier is the fallback, '
-            'ahead of whatever displayName the server volunteered.',
-      );
+    test('not saved: the name they gave themselves, else @username', () async {
+      Future<String> titleFor(String? displayName) async {
+        final store = await dmWith(
+          username: 'kavya_m',
+          displayName: displayName,
+          channelName: 'stale snapshot',
+        );
+        return (await store.fetchChannelList()).single.title;
+      }
+
+      expect(await titleFor('Kavya Menon'), 'Kavya Menon');
+      expect(await titleFor(null), '@kavya_m');
+      expect(await titleFor(' \n '), '@kavya_m');
+      expect(await titleFor('@mom'), '@kavya_m',
+          reason: "a name must not pass for somebody else's handle");
+    });
+
+    test('a name shown for trust carries its handle', () {
+      ContactRow row({String? saved, String? own}) => ContactRow(
+          userId: 'u', username: 'kavya_m', displayName: own,
+          contactBookName: saved, lastRefreshedMs: 0);
+      expect(row(own: 'Mom').labelWithHandle, 'Mom (@kavya_m)');
+      expect(row(saved: 'Kavya').labelWithHandle, 'Kavya (@kavya_m)');
+      expect(row().labelWithHandle, '@kavya_m');
     });
 
     test('an undiscovered peer falls back to the name, never the channel_id',
@@ -208,7 +218,10 @@ void main() {
         nowMs: 3000,
       );
       final c = (await store.fetchContacts()).single;
-      expect((c.contactBookName, c.tildeName), ('Kavya from work', null));
+      expect(c.displayLabel, 'Kavya from work');
+      // Taken back off: their own name again.
+      await store.setContactBookName('u-peer', '');
+      expect((await store.fetchChannelList()).single.title, 'Kavya M');
     });
 
     test("a DM shows the peer's photo, on every channel query", () async {

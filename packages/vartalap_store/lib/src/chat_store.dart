@@ -1644,11 +1644,11 @@ class ChatStore {
   /// Save contact (decision 153): the name you chose, in the slot the
   /// address book fills, so the §2.4 resolver puts it first everywhere.
   /// Discovery only rewrites rows whose phone matched, and the other
-  /// writers carry the column forward.
+  /// writers carry the column forward. An empty [name] takes it back off.
   Future<void> setContactBookName(String userId, String name) async {
     await db.update(
       'contacts',
-      {'contact_book_name': name},
+      {'contact_book_name': name.isEmpty ? null : name},
       where: 'user_id = ?',
       whereArgs: [userId],
     );

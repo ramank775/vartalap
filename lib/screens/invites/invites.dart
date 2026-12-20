@@ -91,11 +91,11 @@ class InvitesScreen extends StatefulWidget {
 }
 
 class _InvitesScreenState extends State<InvitesScreen> {
-  late final Stream<(List<InviteRow>, Map<String, String>)> _invites =
+  late final Stream<(List<InviteRow>, Map<String, ContactRow>)> _invites =
       incomingInvites(widget.chatService, widget.authService.currentUserId)
           .asyncMap((invites) async {
     final contacts = await widget.chatService.discoverContacts();
-    return (invites, {for (final c in contacts) c.userId: c.displayLabel});
+    return (invites, {for (final c in contacts) c.userId: c});
   });
 
   /// The invite being answered, so its buttons wait.
@@ -133,14 +133,14 @@ class _InvitesScreenState extends State<InvitesScreen> {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Invites')),
-      body: StreamBuilder<(List<InviteRow>, Map<String, String>)>(
+      body: StreamBuilder<(List<InviteRow>, Map<String, ContactRow>)>(
         stream: _invites,
         builder: (context, snap) {
           final data = snap.data;
           if (data == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          final (invites, names) = data;
+          final (invites, people) = data;
           if (invites.isEmpty) {
             return Center(
               child: Text('No invites',
@@ -152,7 +152,9 @@ class _InvitesScreenState extends State<InvitesScreen> {
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final invite = invites[i];
-              final from = names[invite.fromUser] ?? 'Someone';
+              // With their handle: the name is whatever they typed.
+              final who = people[invite.fromUser];
+              final from = who?.labelWithHandle ?? 'Someone';
               final title = invite.isGroup ? invite.name ?? 'A group' : from;
               return Padding(
                 padding: const EdgeInsets.symmetric(vertical: kSpaceSm),
@@ -174,7 +176,8 @@ class _InvitesScreenState extends State<InvitesScreen> {
                   ),
                   _AnswerButtons(
                     busy: _busy == invite.channelId,
-                    onAnswer: (a) => _answer(invite, from, a),
+                    onAnswer: (a) =>
+                        _answer(invite, who?.displayLabel ?? 'Someone', a),
                   ),
                 ]),
               );

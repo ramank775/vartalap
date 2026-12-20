@@ -257,10 +257,10 @@ void main() {
       expect(found.userId, keyedPeerUserId);
       expect(found.username, keyedPeerUsername);
       expect(
-        found.displayLabel,
-        '@$keyedPeerUsername',
+        found.labelWithHandle,
+        'Keyed Peer (@$keyedPeerUsername)',
         reason: 'AUTH_CONTRACT §2.4: with no contact-book entry the label '
-            'is the handle. Never a phone number.',
+            'is the name they gave themselves. Never a phone number.',
       );
 
       final cached = (await h.store.fetchContacts())

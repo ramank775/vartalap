@@ -281,8 +281,8 @@ void main() {
     expect(chat.lookups, [('ravi', null)]);
     expect(find.text('No contacts match \u201c@Ravi\u201d'), findsOneWidget);
     expect(find.text('Global search'), findsOneWidget);
-    expect(find.text('@ravi'), findsOneWidget,
-        reason: 'not in the address book: known by the username');
+    expect(find.text('Ravi (@ravi)'), findsOneWidget,
+        reason: 'not in the address book: the name they gave themselves');
 
     // a contact is not shown twice
     await tester.enterText(find.byType(TextField), 'asha');

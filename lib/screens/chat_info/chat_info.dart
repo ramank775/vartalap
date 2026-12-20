@@ -247,6 +247,12 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
           // Decision 81: the owner and every admin manage the group; a
           // plain member sees no controls at all.
           final canManage = _roleOf(members, localUserId) != 'member';
+          final person = other?.contact;
+          final rename = _isGroup
+              ? (canManage ? _rename : null)
+              : (person != null && person.canRename
+                  ? () => _renameContact(person)
+                  : null);
           // We left, or were removed: the chat stays, read only.
           final left = _isGroup &&
               snap.hasData &&
@@ -296,7 +302,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         // Balances the pencil so the name stays centred.
-                        if (_isGroup && canManage) const SizedBox(width: 48),
+                        if (rename != null) const SizedBox(width: 48),
                         Flexible(
                           child: Text(
                             _name,
@@ -304,11 +310,11 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                             textAlign: TextAlign.center,
                           ),
                         ),
-                        if (_isGroup && canManage)
+                        if (rename != null)
                           IconButton(
                             icon: const Icon(Icons.edit_outlined),
-                            tooltip: 'Rename group',
-                            onPressed: _rename,
+                            tooltip: _isGroup ? 'Rename group' : 'Edit name',
+                            onPressed: rename,
                           ),
                       ],
                     ),
@@ -320,8 +326,7 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                               ? 'Group · ${_memberCount(members.length)}'
                               : peer!.userId == localUserId
                                   ? 'Message yourself'
-                                  : peer.contact?.tildeName ??
-                                      'Direct message',
+                                  : 'Direct message',
                       style: textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -624,6 +629,14 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
     );
     if (name == null || name.isEmpty || name == _name) return;
     await widget.chatService.renameGroup(widget.channelId, name);
+    await _reloadChannel();
+  }
+
+  /// A 1:1: what we call them, on this phone only (decision 153).
+  Future<void> _renameContact(ContactRow contact) async {
+    if (!await editContactName(context, widget.chatService, contact)) return;
+    if (!mounted) return;
+    setState(_reloadMembers);
     await _reloadChannel();
   }
 
@@ -1056,7 +1069,7 @@ class _MemberTile extends StatelessWidget {
         width: kAvatarMd,
         height: kAvatarMd,
       ),
-      title: Text(name),
+      title: Text(isYou ? name : member.contact?.labelWithHandle ?? name),
       subtitle: badge != null
           ? Text(badge, style: TextStyle(color: scheme.onSurfaceVariant))
           : null,
