@@ -18,7 +18,8 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier, debugPrint;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, debugPrint, listEquals;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -247,6 +248,66 @@ class AssetCache {
       '${(await dir).path}/${DateTime.now().microsecondsSinceEpoch}',
     ).create();
     return '${folder.path}/$name';
+  }
+
+  /// Our own file at [path] is up as [uri]: keep it as this phone's copy of
+  /// that. The server deletes its own 30 days after it was last sent, and
+  /// only a photo looked at again since would have been downloaded by then.
+  /// A link, so nothing is copied, and [path] stays for another chat the
+  /// same file is still going to.
+  Future<void> keepSent(String path, String uri) async {
+    final root = (await dir).path;
+    try {
+      await Link('$root/${parseAttachmentUrl(uri).object}').create(
+          path.startsWith('$root/') ? path.substring(root.length + 1) : path);
+    } on FileSystemException {
+      // there already, or it cannot be: downloaded when next looked at
+    }
+  }
+
+  /// [keepSent] for files sent before it was done: of [sent], those this
+  /// phone has no copy of by name, looked for among the files it once sent
+  /// and told apart by what is in them. How many were found.
+  Future<int> relinkSent(List<pb.Attachment> sent) async {
+    final root = (await dir).path;
+    final wanted = [
+      for (final a in sent)
+        if (parseAttachmentUrl(a.url) case (:final object, key: final key?)
+            when !object.startsWith('/'))
+          (
+            object: object,
+            key: key,
+            name: a.filename,
+            size: a.sizeBytes.toInt()
+          ),
+    ];
+    return Isolate.run(() {
+      final missing = [
+        for (final w in wanted)
+          if (!File('$root/${w.object}').existsSync()) w
+      ];
+      if (missing.isEmpty) return 0;
+      var found = 0;
+      // [durablePath]'s folders are named by the time
+      for (final folder in Directory(root).listSync().whereType<Directory>()) {
+        if (int.tryParse(folder.path.split('/').last) == null) continue;
+        for (final f in folder.listSync().whereType<File>()) {
+          final name = f.path.split('/').last;
+          final size = f.lengthSync();
+          final like = missing.where((w) => w.name == name && w.size == size);
+          if (like.isEmpty) continue;
+          final key = attachmentFileKey(f.path);
+          for (final w in like.toList()) {
+            if (!listEquals(w.key, key)) continue;
+            Link('$root/${w.object}')
+                .createSync(f.path.substring(root.length + 1));
+            missing.remove(w);
+            found++;
+          }
+        }
+      }
+      return found;
+    });
   }
 
   /// Point [from] (a local path) at [to] (the fileId it uploaded to)

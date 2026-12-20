@@ -323,6 +323,7 @@ class AppServices {
     await rebuildInboundReceiverForUser(userId, adoptGroups: adoptGroups);
     // A push wake has seconds; the foreground publishes.
     if (adoptGroups) unawaited(publishKeys());
+    if (adoptGroups) unawaited(_relinkSentOnce(userId));
   }
 
   /// [ensureKeysPublished] for the open account. Best effort: the next
@@ -389,6 +390,21 @@ class AppServices {
     if (erase) {
       await deleteAccountDb(dbDir, userId);
       await AssetCache.deleteImported(userId);
+    }
+  }
+
+  /// Files sent by builds that did not keep hold of them
+  /// ([AssetCache.keepSent]), found again: once an account.
+  Future<void> _relinkSentOnce(String userId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'v3.sent_files_linked.$userId';
+      if (prefs.getBool(key) ?? false) return;
+      final found = await chatService.relinkSentFiles();
+      await prefs.setBool(key, true);
+      if (found > 0) debugPrint('Sent files: found $found again');
+    } catch (e) {
+      debugPrint('Sent files: not looked for: $e'); // the next start tries
     }
   }
 
