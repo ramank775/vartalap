@@ -437,7 +437,8 @@ class _ContactsTabState extends State<_ContactsTab>
       if (me != null)
         ContactRow(
             userId: me,
-            displayName: widget.authService.selfName,
+            username: widget.authService.username,
+            displayName: widget.authService.displayName,
             lastRefreshedMs: 0),
       for (final c in found)
         if (c.userId != me) c,
@@ -698,7 +699,7 @@ class _ContactsTabState extends State<_ContactsTab>
           builder: (_) => ChatScreen(
             channelId: channelId,
             channelName: contact.userId == localUserId
-                ? '${contact.displayLabel} (You)'
+                ? '${contact.shortLabel} (You)'
                 : contact.displayLabel,
             channelKind: 'dm',
             chatService: widget.chatService,
@@ -1028,8 +1029,14 @@ class _ContactTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = contact.displayLabel;
-    final title = self ? '$name (You)' : contact.labelWithHandle;
+    final name = contact.shortLabel;
+    // "Name (@username)", saved or not (decision 287); just "@username"
+    // when that is all there is.
+    final title = self
+        ? '$name (You)'
+        : contact.username != null && !name.startsWith('@')
+            ? '$name (@${contact.username})'
+            : name;
     final phone = self ? 'Message yourself' : this.phone;
     return ListTile(
       leading: Avator(

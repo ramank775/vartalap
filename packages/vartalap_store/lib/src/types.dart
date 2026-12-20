@@ -385,14 +385,25 @@ class ContactRow {
   /// user routes through here (directly, or via [ChannelListEntry.title]
   /// for a channel row). The order is the contract's:
   ///
-  /// 1. contact-book name — the viewer chose what to call this person;
-  /// 2. the rest of the chain, [ownLabel].
+  /// 1. contact-book name, alone — the viewer chose what to call them;
+  /// 2. not saved: "Name (@username)". The name is whatever they typed,
+  ///    so their handle goes with it;
+  /// 3. `@username`, when they set no name.
   ///
   /// A phone number is never in this chain, in any form (§2.5) — the
   /// client does not hold another user's number at all.
-  String get displayLabel => contactBookName?.isNotEmpty ?? false
-      ? contactBookName!
-      : ownLabel;
+  String get displayLabel {
+    final label = shortLabel;
+    return _saved || (username?.isEmpty ?? true) || label.startsWith('@')
+        ? label
+        : '$label (@$username)';
+  }
+
+  /// [displayLabel] without the handle: for where the handle has its own
+  /// line, or there is no room for it.
+  String get shortLabel => _saved ? contactBookName! : ownLabel;
+
+  bool get _saved => contactBookName?.isNotEmpty ?? false;
 
   /// What they go by when the viewer has not named them: the name they
   /// gave themselves, else `@username`, else a placeholder.
@@ -403,15 +414,6 @@ class ContactRow {
     final own = (displayName ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
     if (own.isNotEmpty && !own.startsWith('@')) return own;
     return username?.isNotEmpty ?? false ? '@$username' : 'Unknown';
-  }
-
-  /// "Name (@username)", or just "@username" when that is all there is.
-  /// For where a name alone could be anyone's: invites, member lists.
-  String get labelWithHandle {
-    final label = displayLabel;
-    return (username?.isEmpty ?? true) || label.startsWith('@')
-        ? label
-        : '$label (@$username)';
   }
 
   /// Whether a name given in Vartalap (decision 153) would stick: the
@@ -503,7 +505,9 @@ class ChannelListEntry {
   /// Never the raw channel_id, never a phone number.
   String get title {
     if (kind == 'one_to_one') {
-      final resolved = peerContact?.displayLabel;
+      // Our own notes chat needs no handle: "Name (You)".
+      final resolved =
+          notes ? peerContact?.shortLabel : peerContact?.displayLabel;
       final label = resolved != null && resolved != 'Unknown'
           ? resolved
           : name ?? 'Unknown';

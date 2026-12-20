@@ -326,6 +326,12 @@ void main() {
     expect(find.text('Asha'), findsOneWidget);
   });
 
+  testWidgets('Message yourself: our @username when we set no name',
+      (tester) async {
+    await pump(tester, chat: _FakeChat());
+    expect(find.text('@raman (You)'), findsOneWidget);
+  });
+
   testWidgets('2,000 contacts: only the rows on screen are built',
       (tester) async {
     final phones = [
@@ -390,6 +396,9 @@ class _FakeAuth extends AuthService {
 
   @override
   String? get currentUserId => 'abcdef012';
+
+  @override
+  String? get username => 'raman';
 }
 
 class _NoopStorage implements FlutterSecureStorage {

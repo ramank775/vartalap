@@ -305,7 +305,8 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
                         if (rename != null) const SizedBox(width: 48),
                         Flexible(
                           child: Text(
-                            _name,
+                            // the handle is right below, under Username
+                            person?.shortLabel ?? _name,
                             style: textTheme.headlineSmall,
                             textAlign: TextAlign.center,
                           ),
@@ -1069,7 +1070,7 @@ class _MemberTile extends StatelessWidget {
         width: kAvatarMd,
         height: kAvatarMd,
       ),
-      title: Text(isYou ? name : member.contact?.labelWithHandle ?? name),
+      title: Text(name),
       subtitle: badge != null
           ? Text(badge, style: TextStyle(color: scheme.onSurfaceVariant))
           : null,
