@@ -72,6 +72,20 @@ void main() {
     expect(find.text('Turn on backup'), findsOneWidget);
   });
 
+  testWidgets("how often is the user's to choose", (tester) async {
+    backup.config.value = const BackupConfig(
+        uri: 'content://a', name: 'old', media: true, days: 7, lastMs: 1);
+    await show(tester, BackupPage(backup: backup));
+    expect(find.text('Every week, on Wi-Fi'), findsOneWidget);
+    await tester.tap(find.text('Back up'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RadioListTile<int>), findsNWidgets(4));
+    await tester.tap(find.text('Only when I tap Back up now'));
+    await tester.pumpAndSettle();
+    expect(backup.did, ['days 0']);
+    expect(find.text('Only when you tap Back up now'), findsOneWidget);
+  });
+
   testWidgets('a place it cannot come back to is refused', (tester) async {
     backup.picks = (
       uri: place.uri,
@@ -151,6 +165,14 @@ class _Backup implements ChatBackup {
     did.add('turnOn $password${media ? ' with media' : ''}');
     config.value =
         BackupConfig(uri: place.uri, name: place.name, place: place.place);
+  }
+
+  @override
+  Future<void> setDays(int days) async {
+    did.add('days $days');
+    final c = config.value!;
+    config.value = BackupConfig(
+        uri: c.uri, name: c.name, media: c.media, days: days, lastMs: c.lastMs);
   }
 
   @override

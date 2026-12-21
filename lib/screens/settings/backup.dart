@@ -16,6 +16,16 @@ String _when(int ms) => DateFormat.yMMMd()
     .add_jm()
     .format(DateTime.fromMillisecondsSinceEpoch(ms));
 
+/// [BackupConfig.days] as the user reads it; the ones they can choose.
+String backupSchedule(int days) => switch (days) {
+      0 => 'Only when I tap Back up now',
+      1 => 'Every day',
+      7 => 'Every week',
+      30 => 'Every month',
+      _ => 'Every $days days',
+    };
+const kBackupSchedules = [1, 7, 30, 0];
+
 /// What stopped the last backup, for the user.
 String backupError(String code) => switch (code) {
       'gone' || 'no_password' => "Vartalap can't get to the backup file any "
@@ -87,7 +97,7 @@ class _BackupPageState extends State<BackupPage> {
           if (bytes > 0) '${humanFileSize(bytes)} of them are on this phone.',
           'With them, the backup is made every week, on Wi-Fi. Without '
               'them, every day.',
-          'You can change this later.',
+          'You can change both later.',
         ].join('\n\n')),
         actions: [
           TextButton(
@@ -116,6 +126,30 @@ class _BackupPageState extends State<BackupPage> {
     await _backup.setPassword(password);
     await _run();
   }
+
+  Future<void> _chooseSchedule(int days) => showDialog<void>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Back up'),
+          children: [
+            RadioGroup<int>(
+              groupValue: days,
+              onChanged: (chosen) {
+                Navigator.of(ctx).pop();
+                if (chosen != null) _backup.setDays(chosen);
+              },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final d in kBackupSchedules)
+                    RadioListTile<int>(
+                        title: Text(backupSchedule(d)), value: d),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
 
   Future<void> _turnOff() async {
     final off = await showDialog<bool>(
@@ -208,7 +242,12 @@ class _BackupPageState extends State<BackupPage> {
                 : [
                     if (config.lastBytes case final bytes?)
                       humanFileSize(bytes),
-                    config.media ? 'Every week, on Wi-Fi' : 'Every day',
+                    config.days == 0
+                        ? 'Only when you tap Back up now'
+                        : [
+                            backupSchedule(config.days),
+                            if (config.media) 'on Wi-Fi',
+                          ].join(', '),
                   ].join(' · ')),
       ),
       if (progress != null)
@@ -223,6 +262,13 @@ class _BackupPageState extends State<BackupPage> {
           onPressed: progress == null ? _run : null,
           child: const Text('Back up now'),
         ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.schedule_outlined),
+        title: const Text('Back up'),
+        subtitle: Text(backupSchedule(config.days)),
+        enabled: progress == null,
+        onTap: () => _chooseSchedule(config.days),
       ),
       FutureBuilder<int>(
         future: _mediaBytes,

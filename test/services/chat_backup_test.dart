@@ -148,6 +148,7 @@ void main() {
       () async {
     final old = backupOf(await phoneWithChats());
     await old.turnOn('correct horse', place, media: true);
+    await old.setDays(30);
     await old.run();
     expect(old.config.value!.lastBytes, 1234);
     expect(disk[place.uri]!['files'],
@@ -168,7 +169,7 @@ void main() {
     expect(await store.fetchChannelMessages(dm), hasLength(3));
 
     final c = fresh.config.value!;
-    expect((c.uri, c.media, c.failed), (place.uri, true, null));
+    expect((c.uri, c.media, c.days, c.failed), (place.uri, true, 30, null));
     await fresh.run();
     expect(
         (await backupOf(await openStore()).open(place, 'correct horse'))
@@ -200,7 +201,7 @@ void main() {
     await expectLater(mine.open(place, 'correct horse'), says('Pick it again'));
   });
 
-  test('by itself once a day, with photos once a week and on Wi-Fi', () async {
+  test('by itself as often as the user chose, photos only on Wi-Fi', () async {
     final b = backupOf(await phoneWithChats());
     Future<int> runs() async {
       calls.clear();
@@ -216,13 +217,30 @@ void main() {
     expect(await runs(), 1);
 
     await b.setMedia(true);
-    now = now.add(const Duration(days: 2));
-    expect(await runs(), 0);
-    now = now.add(const Duration(days: 6));
+    expect(b.config.value!.days, 1, reason: 'the schedule stays as it was');
+    now = now.add(const Duration(hours: 25));
     wifi = false;
     expect(await runs(), 0);
     wifi = true;
     expect(await runs(), 1);
+
+    await b.setDays(7);
+    now = now.add(const Duration(days: 2));
+    expect(await runs(), 0);
+    now = now.add(const Duration(days: 6));
+    expect(await runs(), 1);
+
+    await b.setDays(0);
+    fails = 'gone';
+    now = now.add(const Duration(days: 100));
+    expect(await runs(), 0, reason: 'only when the user taps');
+    await expectLater(b.run(), throwsA(anything));
+    expect(b.config.value!.overdue(now.millisecondsSinceEpoch), isFalse,
+        reason: 'they saw it fail; no word on the chat list');
+
+    final photos = backupOf(await phoneWithChats());
+    await photos.turnOn('correct horse', place, media: true);
+    expect(photos.config.value!.days, 7, reason: 'photos start weekly');
   });
 
   test('one that fails says why, keeps the last, and is tried again', () async {
