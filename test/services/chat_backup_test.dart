@@ -149,6 +149,7 @@ void main() {
     final old = backupOf(await phoneWithChats());
     await old.turnOn('correct horse', place, media: true);
     await old.setDays(30);
+    await old.setMobileData(true);
     await old.run();
     expect(old.config.value!.lastBytes, 1234);
     expect(disk[place.uri]!['files'],
@@ -169,7 +170,8 @@ void main() {
     expect(await store.fetchChannelMessages(dm), hasLength(3));
 
     final c = fresh.config.value!;
-    expect((c.uri, c.media, c.days, c.failed), (place.uri, true, 30, null));
+    expect((c.uri, c.media, c.days, c.mobileData, c.failed),
+        (place.uri, true, 30, true, null));
     await fresh.run();
     expect(
         (await backupOf(await openStore()).open(place, 'correct horse'))
@@ -220,9 +222,14 @@ void main() {
     expect(b.config.value!.days, 1, reason: 'the schedule stays as it was');
     now = now.add(const Duration(hours: 25));
     wifi = false;
-    expect(await runs(), 0);
+    expect(await runs(), 0, reason: 'photos came in: mobile data went off');
     wifi = true;
     expect(await runs(), 1);
+    await b.setMobileData(true);
+    now = now.add(const Duration(hours: 25));
+    wifi = false;
+    expect(await runs(), 1, reason: 'the user let it use mobile data');
+    wifi = true;
 
     await b.setDays(7);
     now = now.add(const Duration(days: 2));

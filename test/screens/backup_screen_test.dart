@@ -74,7 +74,12 @@ void main() {
 
   testWidgets("how often is the user's to choose", (tester) async {
     backup.config.value = const BackupConfig(
-        uri: 'content://a', name: 'old', media: true, days: 7, lastMs: 1);
+        uri: 'content://a',
+        name: 'old',
+        media: true,
+        days: 7,
+        mobileData: false,
+        lastMs: 1);
     await show(tester, BackupPage(backup: backup));
     expect(find.text('Every week, on Wi-Fi'), findsOneWidget);
     await tester.tap(find.text('Back up'));
@@ -84,6 +89,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(backup.did, ['days 0']);
     expect(find.text('Only when you tap Back up now'), findsOneWidget);
+
+    await tester.tap(find.text('Use mobile data'));
+    await tester.pumpAndSettle();
+    expect(backup.did, ['days 0', 'mobile data true']);
+    expect(find.text('When there is no Wi-Fi'), findsOneWidget);
   });
 
   testWidgets('a place it cannot come back to is refused', (tester) async {
@@ -172,7 +182,25 @@ class _Backup implements ChatBackup {
     did.add('days $days');
     final c = config.value!;
     config.value = BackupConfig(
-        uri: c.uri, name: c.name, media: c.media, days: days, lastMs: c.lastMs);
+        uri: c.uri,
+        name: c.name,
+        media: c.media,
+        days: days,
+        mobileData: c.mobileData,
+        lastMs: c.lastMs);
+  }
+
+  @override
+  Future<void> setMobileData(bool on) async {
+    did.add('mobile data $on');
+    final c = config.value!;
+    config.value = BackupConfig(
+        uri: c.uri,
+        name: c.name,
+        media: c.media,
+        days: c.days,
+        mobileData: on,
+        lastMs: c.lastMs);
   }
 
   @override

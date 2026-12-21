@@ -97,7 +97,7 @@ class _BackupPageState extends State<BackupPage> {
           if (bytes > 0) '${humanFileSize(bytes)} of them are on this phone.',
           'With them, the backup is made every week, on Wi-Fi. Without '
               'them, every day.',
-          'You can change both later.',
+          'You can change this later.',
         ].join('\n\n')),
         actions: [
           TextButton(
@@ -246,7 +246,7 @@ class _BackupPageState extends State<BackupPage> {
                         ? 'Only when you tap Back up now'
                         : [
                             backupSchedule(config.days),
-                            if (config.media) 'on Wi-Fi',
+                            if (!config.mobileData) 'on Wi-Fi',
                           ].join(', '),
                   ].join(' · ')),
       ),
@@ -269,6 +269,15 @@ class _BackupPageState extends State<BackupPage> {
         subtitle: Text(backupSchedule(config.days)),
         enabled: progress == null,
         onTap: () => _chooseSchedule(config.days),
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.signal_cellular_alt),
+        title: const Text('Use mobile data'),
+        subtitle: Text(config.mobileData
+            ? 'When there is no Wi-Fi'
+            : 'Waits for Wi-Fi'),
+        value: config.mobileData,
+        onChanged: progress == null ? _backup.setMobileData : null,
       ),
       FutureBuilder<int>(
         future: _mediaBytes,
