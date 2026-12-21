@@ -49,6 +49,10 @@ class BackupConfig {
   /// Photos, videos, voice notes and files too.
   final bool media;
 
+  /// Days between the backups made by themselves, as the user chose (346);
+  /// 0: only when they tap Back up now.
+  final int days;
+
   /// The last one that was written and read back: when, and how big.
   final int? lastMs;
   final int? lastBytes;
@@ -62,6 +66,7 @@ class BackupConfig {
     this.place,
     this.onPhone = false,
     this.media = false,
+    this.days = 1,
     this.lastMs,
     this.lastBytes,
     this.failed,
@@ -73,6 +78,7 @@ class BackupConfig {
         place: j['place'] as String?,
         onPhone: j['onPhone'] as bool? ?? false,
         media: j['media'] as bool? ?? false,
+        days: j['days'] as int? ?? backupDays(j['media'] as bool? ?? false),
         lastMs: j['lastMs'] as int?,
         lastBytes: j['lastBytes'] as int?,
         failed: j['failed'] as String?,
@@ -84,19 +90,21 @@ class BackupConfig {
         'place': place,
         'onPhone': onPhone,
         'media': media,
+        'days': days,
         'lastMs': lastMs,
         'lastBytes': lastBytes,
         'failed': failed,
       };
 
-  /// How often it is done: photos and files make it big.
-  Duration get every => Duration(days: media ? 7 : 1);
-
   /// Failing for long enough that the user should hear of it.
   bool overdue(int nowMs) =>
+      days > 0 &&
       failed != null &&
-      nowMs - (lastMs ?? 0) > every.inMilliseconds + 2 * 24 * 60 * 60 * 1000;
+      nowMs - (lastMs ?? 0) > Duration(days: days + 2).inMilliseconds;
 }
+
+/// The schedule a backup starts with: photos and files make it big.
+int backupDays(bool media) => media ? 7 : 1;
 
 /// A backup opened with its password: what is in it, and what opens the rest.
 class OpenedBackup {
@@ -232,13 +240,17 @@ class ChatBackup {
   }
 
   static BackupConfig _at(BackupPlace place,
-          {required bool media, int? lastMs, int? lastBytes}) =>
+          {required bool media,
+          required int days,
+          int? lastMs,
+          int? lastBytes}) =>
       BackupConfig(
         uri: place.uri,
         name: place.name,
         place: place.place,
         onPhone: place.onPhone,
         media: media,
+        days: days,
         lastMs: lastMs,
         lastBytes: lastBytes,
       );
@@ -246,7 +258,7 @@ class ChatBackup {
   Future<void> turnOn(String password, BackupPlace place,
       {bool media = false}) async {
     await setPassword(password);
-    await _save(_at(place, media: media));
+    await _save(_at(place, media: media, days: backupDays(media)));
   }
 
   /// From the next backup on. Kept as the key it makes, never as it is, so
@@ -264,18 +276,25 @@ class ChatBackup {
 
   Future<void> setPlace(BackupPlace place) async {
     final was = config.value!;
-    await _save(_at(place, media: was.media));
+    await _save(_at(place, media: was.media, days: was.days));
     if (was.uri != place.uri) await _channel.invokeMethod('release', was.uri);
   }
 
-  Future<void> setMedia(bool media) async {
+  /// Leaves the schedule as it is: the user chose it.
+  Future<void> setMedia(bool media) => _change(media: media);
+
+  /// [BackupConfig.days].
+  Future<void> setDays(int days) => _change(days: days);
+
+  Future<void> _change({bool? media, int? days}) async {
     final c = config.value!;
     await _save(BackupConfig(
       uri: c.uri,
       name: c.name,
       place: c.place,
       onPhone: c.onPhone,
-      media: media,
+      media: media ?? c.media,
+      days: days ?? c.days,
       lastMs: c.lastMs,
       lastBytes: c.lastBytes,
       failed: c.failed,
@@ -307,9 +326,10 @@ class ChatBackup {
     final c = config.value;
     final now = _now();
     if (c == null ||
+        c.days == 0 ||
         _running != null ||
         now.millisecondsSinceEpoch - (c.lastMs ?? 0) <
-            c.every.inMilliseconds ||
+            Duration(days: c.days).inMilliseconds ||
         now.difference(_triedAt ?? DateTime(0)) < const Duration(hours: 1) ||
         c.media && !await _onWifi()) {
       return;
@@ -349,6 +369,7 @@ class ChatBackup {
         'messages': messages,
         'files': files.length,
         'media': config.value!.media,
+        'days': config.value!.days,
         'assets': (await AssetCache.dirProvider()).path,
       };
       final (salt, master) = (secret.sublist(0, 16), secret.sublist(16));
@@ -382,6 +403,7 @@ class ChatBackup {
       place: c.place,
       onPhone: c.onPhone,
       media: c.media,
+      days: c.days,
       lastMs: lastMs ?? c.lastMs,
       lastBytes: lastBytes ?? c.lastBytes,
       failed: failed,
@@ -501,8 +523,10 @@ class ChatBackup {
       await _moveImported(backup._manifest['assets'] as String, assets);
       if (config.value == null && backup.place.kept) {
         await _keep(backup._header.sublist(11, 27), backup._master);
+        final media = backup._manifest['media'] as bool;
         await _save(_at(backup.place,
-            media: backup._manifest['media'] as bool,
+            media: media,
+            days: backup._manifest['days'] as int? ?? backupDays(media),
             lastMs: _now().millisecondsSinceEpoch,
             lastBytes: backup.place.bytes));
       }
