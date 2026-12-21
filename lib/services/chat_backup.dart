@@ -53,6 +53,9 @@ class BackupConfig {
   /// 0: only when they tap Back up now.
   final int days;
 
+  /// May it run by itself over mobile data (347)? Else it waits for Wi-Fi.
+  final bool mobileData;
+
   /// The last one that was written and read back: when, and how big.
   final int? lastMs;
   final int? lastBytes;
@@ -67,6 +70,7 @@ class BackupConfig {
     this.onPhone = false,
     this.media = false,
     this.days = 1,
+    this.mobileData = true,
     this.lastMs,
     this.lastBytes,
     this.failed,
@@ -79,6 +83,7 @@ class BackupConfig {
         onPhone: j['onPhone'] as bool? ?? false,
         media: j['media'] as bool? ?? false,
         days: j['days'] as int? ?? backupDays(j['media'] as bool? ?? false),
+        mobileData: j['mobileData'] as bool? ?? !(j['media'] as bool? ?? false),
         lastMs: j['lastMs'] as int?,
         lastBytes: j['lastBytes'] as int?,
         failed: j['failed'] as String?,
@@ -91,6 +96,7 @@ class BackupConfig {
         'onPhone': onPhone,
         'media': media,
         'days': days,
+        'mobileData': mobileData,
         'lastMs': lastMs,
         'lastBytes': lastBytes,
         'failed': failed,
@@ -242,6 +248,7 @@ class ChatBackup {
   static BackupConfig _at(BackupPlace place,
           {required bool media,
           required int days,
+          required bool mobileData,
           int? lastMs,
           int? lastBytes}) =>
       BackupConfig(
@@ -251,6 +258,7 @@ class ChatBackup {
         onPhone: place.onPhone,
         media: media,
         days: days,
+        mobileData: mobileData,
         lastMs: lastMs,
         lastBytes: lastBytes,
       );
@@ -258,7 +266,8 @@ class ChatBackup {
   Future<void> turnOn(String password, BackupPlace place,
       {bool media = false}) async {
     await setPassword(password);
-    await _save(_at(place, media: media, days: backupDays(media)));
+    await _save(
+        _at(place, media: media, days: backupDays(media), mobileData: !media));
   }
 
   /// From the next backup on. Kept as the key it makes, never as it is, so
@@ -276,17 +285,24 @@ class ChatBackup {
 
   Future<void> setPlace(BackupPlace place) async {
     final was = config.value!;
-    await _save(_at(place, media: was.media, days: was.days));
+    await _save(_at(place,
+        media: was.media, days: was.days, mobileData: was.mobileData));
     if (was.uri != place.uri) await _channel.invokeMethod('release', was.uri);
   }
 
-  /// Leaves the schedule as it is: the user chose it.
-  Future<void> setMedia(bool media) => _change(media: media);
+  /// Leaves the schedule as it is: the user chose it. Photos coming in
+  /// turn mobile data off, so the first big backup is not a surprise on the
+  /// phone bill; the user can turn it back on.
+  Future<void> setMedia(bool media) =>
+      _change(media: media, mobileData: media ? false : null);
 
   /// [BackupConfig.days].
   Future<void> setDays(int days) => _change(days: days);
 
-  Future<void> _change({bool? media, int? days}) async {
+  /// [BackupConfig.mobileData].
+  Future<void> setMobileData(bool on) => _change(mobileData: on);
+
+  Future<void> _change({bool? media, int? days, bool? mobileData}) async {
     final c = config.value!;
     await _save(BackupConfig(
       uri: c.uri,
@@ -295,6 +311,7 @@ class ChatBackup {
       onPhone: c.onPhone,
       media: media ?? c.media,
       days: days ?? c.days,
+      mobileData: mobileData ?? c.mobileData,
       lastMs: c.lastMs,
       lastBytes: c.lastBytes,
       failed: c.failed,
@@ -316,7 +333,7 @@ class ChatBackup {
   DateTime? _triedAt;
 
   /// The backup that is due, if one is: on every start and return to the
-  /// app. Photos and files wait for Wi-Fi. A failure is kept for the
+  /// app, on Wi-Fi unless the user lets it use mobile data. A failure is kept for the
   /// settings page and the chat list to show, and tried again in an hour.
   ///
   /// ponytail: only while the app is open, so nothing has to survive Android
@@ -331,7 +348,7 @@ class ChatBackup {
         now.millisecondsSinceEpoch - (c.lastMs ?? 0) <
             Duration(days: c.days).inMilliseconds ||
         now.difference(_triedAt ?? DateTime(0)) < const Duration(hours: 1) ||
-        c.media && !await _onWifi()) {
+        !c.mobileData && !await _onWifi()) {
       return;
     }
     try {
@@ -370,6 +387,7 @@ class ChatBackup {
         'files': files.length,
         'media': config.value!.media,
         'days': config.value!.days,
+        'mobileData': config.value!.mobileData,
         'assets': (await AssetCache.dirProvider()).path,
       };
       final (salt, master) = (secret.sublist(0, 16), secret.sublist(16));
@@ -404,6 +422,7 @@ class ChatBackup {
       onPhone: c.onPhone,
       media: c.media,
       days: c.days,
+      mobileData: c.mobileData,
       lastMs: lastMs ?? c.lastMs,
       lastBytes: lastBytes ?? c.lastBytes,
       failed: failed,
@@ -527,6 +546,7 @@ class ChatBackup {
         await _save(_at(backup.place,
             media: media,
             days: backup._manifest['days'] as int? ?? backupDays(media),
+            mobileData: backup._manifest['mobileData'] as bool? ?? !media,
             lastMs: _now().millisecondsSinceEpoch,
             lastBytes: backup.place.bytes));
       }
