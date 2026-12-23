@@ -151,6 +151,31 @@ void main() {
     expect(find.text('Resend code in 0:30'), findsOneWidget);
   });
 
+  testWidgets('OTP screen: Change number and Resend fit a narrow phone',
+      (tester) async {
+    tester.view.physicalSize = const Size(822, 3600); // 274 dp, the AVD
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.3)),
+          child: child!),
+      home: LoginScreen(authService: _FakeAuthService()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Phone number'), '9999999999');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // an overflow fails the test by itself
+    expect(find.text('Resend code in 0:30'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 30));
+  });
+
   testWidgets('a rate limit shows the server\'s words, not the exception',
       (tester) async {
     final auth = _FakeAuthService()
