@@ -98,6 +98,7 @@ void main() {
         (_) async => dir.path);
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
+      if (call.method == 'create') calls.add(call.arguments as String);
       if (call.arguments is! Map) return null;
       final a = call.arguments as Map<Object?, Object?>;
       switch (call.method) {
@@ -268,6 +269,13 @@ void main() {
     fails = null;
     await b.runIfDue();
     expect(b.config.value!.failed, isNull);
+  });
+
+  test('the file it suggests is named for when it is made', () async {
+    now = DateTime(2026, 12, 23, 9, 5);
+    await backupOf(await openStore()).pickNew();
+    expect(calls,
+        ['create', 'Vartalap chats 2026-12-23 09.05.vartalapbackup']);
   });
 
   test('it is remembered, and turning it off forgets the password', () async {
