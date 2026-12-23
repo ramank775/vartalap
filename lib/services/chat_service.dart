@@ -724,14 +724,24 @@ class ChatService with TimelineService, AlbumService {
   /// message already [kForwardedManyTimes] forwards along.
   static const int maxForwardChats = 5;
 
+  /// An imported message that stands for a photo or file WhatsApp left
+  /// out of its export: the line it wrote instead (`<Media omitted>` in
+  /// the phone's language, an iPhone's `image omitted`).
+  static bool omittedMedia(MessageRow m) =>
+      m.imported &&
+      m.attachments == null &&
+      _omittedMedia.hasMatch(m.body ?? '');
+  static final _omittedMedia = RegExp(r'^(?:<[^<>\n]+>|[\w ]+ omitted)$');
+
   /// SYNC_PROTOCOL §25: what may be forwarded. Not a deleted message or
   /// one still waiting to decrypt; not a live location (the sharer's, and
   /// live) or a timed message (its sender meant it to go); not an
   /// attachment still on its way up (its url is a file on this phone);
   /// not an album's note (only its own chat can open the album); not a
-  /// location request (it asks this chat).
+  /// location request (it asks this chat); not a photo WhatsApp left out.
   static bool canForward(MessageRow m) {
     if (m.tombstoned ||
+        omittedMedia(m) ||
         m.timerSec != null ||
         const {
           kUndecryptedType,

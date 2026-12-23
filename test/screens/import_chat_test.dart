@@ -193,6 +193,12 @@ void main() {
         '${tmp.path}/assets/imported/$me/$dm/IMG-20240313-WA0001.jpg');
     expect(Directory(share.dir!).existsSync(), isFalse);
     expect(find.byIcon(Icons.check), findsNothing, reason: 'no ticks');
+    // What WhatsApp left out reads as a note, and goes nowhere.
+    expect(find.textContaining('Photo or file not in the WhatsApp export'),
+        findsOneWidget);
+    expect(find.textContaining('<Media omitted>'), findsNothing);
+    expect(ChatService.canForward(got[4]), isFalse);
+    expect(ChatService.canForward(got[0]), isTrue);
   });
 
   testWidgets('nothing of it leaves the phone', (tester) async {
