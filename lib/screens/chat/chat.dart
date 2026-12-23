@@ -1140,6 +1140,7 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
   /// Text worth copying: a body that is words, not a vCard / geo URI.
   bool _canCopy(MessageRow msg) =>
       !msg.tombstoned &&
+      !ChatService.omittedMedia(msg) &&
       (msg.body ?? '').isNotEmpty &&
       !isRichType(msg.contentType) &&
       msg.contentType != kSecureType;
@@ -3023,6 +3024,7 @@ const _matchStyle =
 
 /// WhatsApp's words for a message that has not decrypted yet.
 const _waitingText = 'Waiting for this message. This may take a while.';
+const _omittedText = 'Photo or file not in the WhatsApp export';
 
 /// A text longer than this (UTF-16 units) shows only its start, with
 /// "Read more"; the start ends at a word near [_readMoreShown]
@@ -3146,6 +3148,14 @@ class _MessageBubble extends StatelessWidget {
     final tombstoneText =
         expired ? 'This message expired' : 'This message was deleted';
     final waiting = message.contentType == kUndecryptedType;
+    // Grey, slanted, after an icon: what stands in for a message.
+    final note = tombstoned
+        ? (expired ? Icons.timer_off_outlined : Icons.block, tombstoneText)
+        : waiting
+            ? (Icons.schedule, _waitingText)
+            : ChatService.omittedMedia(message)
+                ? (Icons.hide_image_outlined, _omittedText)
+                : null;
     // Decision 222: a card saying how it opens, never the secret.
     final secure = !tombstoned && message.contentType == kSecureType;
     // A contact / location / event renders as a card, never its body.
@@ -3411,7 +3421,7 @@ class _MessageBubble extends StatelessWidget {
                     LinkPreviewCard(preview: preview, tint: fg),
                   if (!selfTimed)
                     pad(withMeta(
-                      tombstoned
+                      note != null
                           ? TextSpan(
                               style: TextStyle(
                                 color: fg.withValues(alpha: 0.6),
@@ -3421,34 +3431,14 @@ class _MessageBubble extends StatelessWidget {
                               children: [
                                 WidgetSpan(
                                   alignment: PlaceholderAlignment.middle,
-                                  child: Icon(
-                                      expired
-                                          ? Icons.timer_off_outlined
-                                          : Icons.block,
+                                  child: Icon(note.$1,
                                       size: 14,
                                       color: fg.withValues(alpha: 0.6)),
                                 ),
-                                TextSpan(text: ' $tombstoneText'),
+                                TextSpan(text: ' ${note.$2}'),
                               ],
                             )
-                          : waiting
-                              ? TextSpan(
-                                  style: TextStyle(
-                                    color: fg.withValues(alpha: 0.6),
-                                    fontSize: 15,
-                                    fontStyle: FontStyle.italic,
-                                  ),
-                                  children: [
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: Icon(Icons.schedule,
-                                          size: 14,
-                                          color: fg.withValues(alpha: 0.6)),
-                                    ),
-                                    const TextSpan(text: ' $_waitingText'),
-                                  ],
-                                )
-                              : cut != null
+                          : cut != null
                                   ? TextSpan(children: [
                                       _marked(cut, searchQuery,
                                           link: linkStyle, onLink: openLink),
@@ -3473,11 +3463,7 @@ class _MessageBubble extends StatelessWidget {
                                   : _marked(body, searchQuery,
                                       link: linkStyle, onLink: openLink),
                       // A screen reader gets a long text whole.
-                      tombstoned
-                          ? tombstoneText
-                          : waiting
-                              ? _waitingText
-                              : body,
+                      note?.$2 ?? body,
                     )),
                   if (failed)
                     pad(Padding(
