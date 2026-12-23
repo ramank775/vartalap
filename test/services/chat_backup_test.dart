@@ -104,10 +104,8 @@ void main() {
       switch (call.method) {
         case 'scrypt':
           if (a['n'] != 1 << 15) throw PlatformException(code: 'failed');
-          return Uint8List.fromList(sha256.convert([
-            ...a['password'] as List<int>,
-            ...a['salt'] as List<int>
-          ]).bytes);
+          return Uint8List.fromList(sha256.convert(
+              [...a['password'] as List<int>, ...a['salt'] as List<int>]).bytes);
         case 'write':
           if (fails != null) throw PlatformException(code: fails!);
           disk[a['uri'] as String] = {
@@ -155,7 +153,8 @@ void main() {
     await old.setMobileData(true);
     await old.run();
     expect(old.config.value!.lastBytes, 1234);
-    expect(disk[place.uri]!['files'], {'media/f1': '${assets('old').path}/f1'});
+    expect(disk[place.uri]!['files'],
+        {'media/f1': '${assets('old').path}/f1'});
     expect(jsonEncode(disk[place.uri]!['manifest']),
         isNot(contains('correct horse')));
     expect(dir.listSync().whereType<File>(), isEmpty,
@@ -194,8 +193,8 @@ void main() {
     await expectLater(backupOf(store, user: asha).open(place, 'correct horse'),
         says('another account'));
     final file = disk[place.uri]!;
-    file['manifest'] = (file['manifest'] as String).replaceFirst(
-        '"schema":$schemaVersion', '"schema":${schemaVersion + 1}');
+    file['manifest'] = (file['manifest'] as String)
+        .replaceFirst('"schema":$schemaVersion', '"schema":${schemaVersion + 1}');
     await expectLater(
         mine.open(place, 'correct horse'), says('Update Vartalap'));
     file['header'] = Uint8List(75);
@@ -275,7 +274,8 @@ void main() {
   test('the file it suggests is named for when it is made', () async {
     now = DateTime(2026, 12, 23, 9, 5);
     await backupOf(await openStore()).pickNew();
-    expect(calls, ['create', 'Vartalap chats 2026-12-23 09.05.vartalapbackup']);
+    expect(calls,
+        ['create', 'Vartalap chats 2026-12-23 09.05.vartalapbackup']);
   });
 
   test('it is remembered, and turning it off forgets the password', () async {
@@ -318,8 +318,9 @@ void main() {
         lastEditMs: null,
         tombstoned: false,
         tombstonePendingUntil: null,
-        attachments: pb.ChatPayload(attachments: [pb.Attachment(url: path)])
-            .writeToBuffer(),
+        attachments:
+            pb.ChatPayload(attachments: [pb.Attachment(url: path)])
+                .writeToBuffer(),
       ),
     ]);
     final b = backupOf(old);
@@ -333,7 +334,8 @@ void main() {
     final fresh = backupOf(store);
     await fresh.restore(await fresh.open(place, 'correct horse'));
     final row = (await store.fetchMessage('i1'))!;
-    expect(pb.ChatPayload.fromBuffer(row.attachments!).attachments.single.url,
+    expect(
+        pb.ChatPayload.fromBuffer(row.attachments!).attachments.single.url,
         '${assets('new').path}/imported/$me/$dm/IMG-1.jpg');
   });
 }
