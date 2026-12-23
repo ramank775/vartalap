@@ -163,8 +163,10 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
                 ),
               ),
               const SizedBox(height: kSpaceSm),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              // Wraps: "Resend code in 0:30" does not fit beside it on a
+              // narrow phone with large text.
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
