@@ -30,8 +30,6 @@ const kBackupSchedules = [1, 7, 30, 0];
 String backupError(String code) => switch (code) {
       'gone' || 'no_password' => "Vartalap can't get to the backup file any "
           'more. Choose where to keep it again.',
-      'damaged' => "The backup didn't read back right. Try again, or keep it "
-          'somewhere else.',
       _ => "Couldn't write the backup. Check that there is space where you "
           'keep it, and your connection.',
     };

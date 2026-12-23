@@ -56,7 +56,7 @@ class BackupConfig {
   /// May it run by itself over mobile data (347)? Else it waits for Wi-Fi.
   final bool mobileData;
 
-  /// The last one that was written and read back: when, and how big.
+  /// The last one that was written: when, and how big.
   final int? lastMs;
   final int? lastBytes;
 

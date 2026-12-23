@@ -168,9 +168,8 @@ object ChatBackup {
 
     /**
      * "header", then the zip of "manifest", the database at "chats" and
-     * "files" (their name in the zip, their path), sealed with "key". Then
-     * all of it is read back: a backup that does not open is found out now,
-     * while the phone still has everything. The file's size.
+     * "files" (their name in the zip, their path), sealed with "key". The
+     * file's size.
      */
     private fun write(context: Context, call: MethodCall, progress: (Long) -> Unit): Long {
         val uri = uri(call)
@@ -200,13 +199,9 @@ object ChatBackup {
             sealed.finish()
             size = header.size + sealed.written
         }
-        var entries = 0
-        entries(context, call) { _, bytes ->
-            val buffer = ByteArray(PIECE)
-            while (bytes.read(buffer) >= 0) Unit
-            entries++
-        }
-        if (entries != files.size + 2) throw IOException("read back $entries of ${files.size + 2}")
+        // Not read back here: a cloud app uploads what it was given only
+        // after the close, and Nextcloud's answers a read before that by
+        // downloading the old copy over the new one, which it then uploads.
         return size
     }
 
