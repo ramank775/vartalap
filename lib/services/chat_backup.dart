@@ -15,6 +15,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier, listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/services/asset_cache.dart';
@@ -227,8 +228,10 @@ class ChatBackup {
   // ---- setting it up --------------------------------------------------
 
   /// Where to keep the backup, picked by the user; null when they backed out.
-  Future<BackupPlace?> pickNew() =>
-      _pick('create', 'Vartalap chats.vartalapbackup');
+  /// Named for when it was made, so it is not taken for another one; no
+  /// colon, which an SD card does not allow.
+  Future<BackupPlace?> pickNew() => _pick('create',
+      'Vartalap chats ${DateFormat('yyyy-MM-dd HH.mm').format(_now())}.vartalapbackup');
 
   Future<BackupPlace?> pickExisting() => _pick('open', null);
 
@@ -497,8 +500,8 @@ class ChatBackup {
     }
     final Map<String, dynamic> manifest;
     try {
-      manifest = jsonDecode(utf8.decode((await _channel.invokeMethod<Uint8List>(
-          'manifest', {
+      manifest = jsonDecode(
+          utf8.decode((await _channel.invokeMethod<Uint8List>('manifest', {
         'uri': place.uri,
         'header': header,
         'key': _fileKey(master, header),
