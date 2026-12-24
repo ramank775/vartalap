@@ -1,5 +1,5 @@
 /// The in-app camera (decision 292): with no camera it says so, and the
-/// gallery button still brings a photo or video back.
+/// gallery button still brings photos and videos back, all of them.
 library;
 
 import 'package:camera_platform_interface/camera_platform_interface.dart';
@@ -17,14 +17,15 @@ void main() {
 
   testWidgets('no camera: it says so, and Gallery picks instead',
       (tester) async {
-    final popped = <XFile?>[];
+    final popped = <List<XFile>?>[];
     await tester.pumpWidget(MaterialApp(
       home: Builder(
         builder: (context) => TextButton(
           onPressed: () async => popped.add(
-            await Navigator.of(context).push<XFile>(MaterialPageRoute(
+            await Navigator.of(context).push<List<XFile>>(MaterialPageRoute(
               builder: (_) => CameraScreen(
-                  pickFromGallery: () async => XFile('/picked/clip.mp4')),
+                  pickFromGallery: () async =>
+                      [XFile('/picked/clip.mp4'), XFile('/picked/goa.jpg')]),
             )),
           ),
           child: const Text('open'),
@@ -40,6 +41,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Gallery'));
     await tester.pumpAndSettle();
-    expect(popped.single?.path, '/picked/clip.mp4');
+    expect([for (final f in popped.single!) f.path],
+        ['/picked/clip.mp4', '/picked/goa.jpg']);
   });
 }

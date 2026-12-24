@@ -161,22 +161,21 @@ class _PostComposerScreenState extends State<PostComposerScreen> {
   }
 
   Future<List<String>> _pick(bool camera, int max) async {
+    // photos at the chat's quality; videos as they are
+    Future<List<XFile>> gallery() => ImagePicker().pickMultipleMedia(
+          maxWidth: 2048,
+          maxHeight: 2048,
+          imageQuality: 85,
+          limit: max < 2 ? null : max,
+        );
     final picked = camera
-        ? [
-            await Navigator.of(context).push<XFile>(MaterialPageRoute(
-              fullscreenDialog: true,
-              builder: (_) => const CameraScreen(),
-            )),
-          ].nonNulls
-        // photos at the chat's quality; videos as they are
-        : await ImagePicker().pickMultipleMedia(
-            maxWidth: 2048,
-            maxHeight: 2048,
-            imageQuality: 85,
-            limit: max < 2 ? null : max,
-          );
+        ? await Navigator.of(context).push<List<XFile>>(MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => CameraScreen(pickFromGallery: gallery),
+          ))
+        : await gallery();
     return [
-      for (final p in picked.take(max))
+      for (final p in (picked ?? []).take(max))
         await widget.chatService.assets.importPicked(p.path),
     ];
   }
