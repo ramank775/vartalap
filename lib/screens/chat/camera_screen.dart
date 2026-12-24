@@ -8,20 +8,17 @@ import 'dart:async';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/screens/chat/voice_note.dart' show mmss;
 
-Future<XFile?> _gallery() => ImagePicker().pickMedia();
-
-/// Pops the photo or video taken, or the one picked from the gallery;
-/// null on close.
+/// Pops the photo or video taken, or those picked from the gallery; null
+/// on close.
 class CameraScreen extends StatefulWidget {
-  /// The gallery (the system photo picker); tests replace it.
-  final Future<XFile?> Function() pickFromGallery;
+  /// The caller's own gallery pick: as many, and sized, as it takes them.
+  final Future<List<XFile>> Function() pickFromGallery;
 
-  const CameraScreen({super.key, this.pickFromGallery = _gallery});
+  const CameraScreen({super.key, required this.pickFromGallery});
 
   @override
   State<CameraScreen> createState() => _CameraScreenState();
@@ -134,7 +131,7 @@ class _CameraScreenState extends State<CameraScreen>
     try {
       if (!_video) {
         final photo = await camera.takePicture();
-        if (mounted) Navigator.of(context).pop(photo);
+        if (mounted) Navigator.of(context).pop([photo]);
       } else if (!_recording.isRunning) {
         await camera.startVideoRecording();
         _recording
@@ -146,7 +143,7 @@ class _CameraScreenState extends State<CameraScreen>
         _tick?.cancel();
         _recording.stop();
         final video = await camera.stopVideoRecording();
-        if (mounted) Navigator.of(context).pop(video);
+        if (mounted) Navigator.of(context).pop([video]);
       }
     } on CameraException catch (e) {
       logFailure('Camera capture', e);
@@ -161,7 +158,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _fromGallery() async {
     final picked = await widget.pickFromGallery();
-    if (picked != null && mounted) Navigator.of(context).pop(picked);
+    if (picked.isNotEmpty && mounted) Navigator.of(context).pop(picked);
   }
 
   @override

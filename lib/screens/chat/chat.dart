@@ -1540,18 +1540,18 @@ class _ChatScreenState extends State<ChatScreen> with RouteAware {
     // gets a thumbnail. A file picked as a file goes byte for byte.
     final media = choice != 'file' && choice != 'audio';
     try {
-      // The original: the preview's HD choice sizes it (decision 130).
-      if (choice == 'camera') {
-        final shot = await Navigator.of(context).push<XFile>(MaterialPageRoute(
-          fullscreenDialog: true,
-          builder: (_) => const CameraScreen(),
-        ));
-        paths = [if (shot != null) shot.path];
-      } else if (media) {
-        // Several at once, each its own message (WhatsApp's 30).
-        final picked =
-            await ImagePicker().pickMultipleMedia(limit: kMaxShareFiles);
-        paths = [for (final f in picked.take(kMaxShareFiles)) f.path];
+      if (media) {
+        // The originals: the preview's HD choice sizes them (decision
+        // 130). Several at once, each its own message (WhatsApp's 30).
+        Future<List<XFile>> gallery() =>
+            ImagePicker().pickMultipleMedia(limit: kMaxShareFiles);
+        final picked = choice == 'camera'
+            ? await Navigator.of(context).push<List<XFile>>(MaterialPageRoute(
+                fullscreenDialog: true,
+                builder: (_) => CameraScreen(pickFromGallery: gallery),
+              ))
+            : await gallery();
+        paths = [for (final f in (picked ?? []).take(kMaxShareFiles)) f.path];
       } else {
         final picked = await FilePicker.pickFile(
           type: choice == 'audio' ? FileType.audio : FileType.any,
