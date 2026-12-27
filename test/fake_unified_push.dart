@@ -69,6 +69,11 @@ class FakeUnifiedPush implements UnifiedPushApi {
   @override
   Future<void> unregister() async => unregisterCalls++;
 
+  int wakesDone = 0;
+
+  @override
+  Future<void> wakeDone() async => wakesDone++;
+
   // The plugin's callbacks are `void Function(...)`, so the async work
   // they kick off is not awaited by the caller. Tests need it settled
   // before asserting — one microtask drain does it.

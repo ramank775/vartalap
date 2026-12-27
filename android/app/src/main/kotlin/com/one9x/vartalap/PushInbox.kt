@@ -6,6 +6,9 @@ import android.os.Looper
 import android.os.SystemClock
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.CountDownLatch
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
@@ -28,6 +31,17 @@ object PushInbox {
     private var wake: FlutterEngine? = null
     private var wakeStartedAt = 0L
 
+    /** Set while a wake is waited for (FcmWakeService). */
+    @Volatile
+    var wakeDone: CountDownLatch? = null
+
+    /** Dart says it is done with a wake: `PluginUnifiedPush.wakeDone`. */
+    fun listen(messenger: BinaryMessenger) =
+        MethodChannel(messenger, "vartalap/wake").setMethodCallHandler { _, result ->
+            wakeDone?.countDown()
+            result.success(null)
+        }
+
     /** Main thread only. */
     fun ensureReader(context: Context) {
         if (Plugin.calls.subscriptionCount.value > 0) return
@@ -42,6 +56,7 @@ object PushInbox {
             localizationPlugin.sendLocalesToFlutter(context.resources.configuration)
             // A contact's "turn on my live location" arrives on a wake.
             LiveLocationService.register(this, context)
+            listen(dartExecutor.binaryMessenger)
             dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint.createDefault(),
                 listOf("--unifiedpush-bg")

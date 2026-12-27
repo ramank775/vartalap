@@ -131,6 +131,9 @@ abstract class UnifiedPushApi {
   Future<void> register({required String vapid});
 
   Future<void> unregister();
+
+  /// A wake is dealt with: Android need not keep us running for it.
+  Future<void> wakeDone();
 }
 
 /// The real plugin.
@@ -183,6 +186,11 @@ class PluginUnifiedPush implements UnifiedPushApi {
 
   @override
   Future<void> unregister() => UnifiedPush.unregister();
+
+  /// PushInbox.kt's, in the app's engine and a wake's own.
+  @override
+  Future<void> wakeDone() =>
+      const MethodChannel('vartalap/wake').invokeMethod<void>('done');
 }
 
 typedef _Endpoint = ({String url, String p256dh, String auth});
@@ -436,7 +444,13 @@ class PushService {
     } catch (e) {
       debugPrint('Push wake pull failed: $e');
     }
-    await _notifyWake?.call(pulled);
+    try {
+      await _notifyWake?.call(pulled);
+    } finally {
+      // Firebase holds the next message back until this one is done.
+      await _push.wakeDone().catchError(
+          (Object e) => debugPrint('Push wake: done not taken: $e'));
+    }
   }
 
   // ---- server registration ---------------------------------------------

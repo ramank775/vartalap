@@ -249,12 +249,13 @@ class ChatService with TimelineService, AlbumService {
     _deliveryTimers.clear();
     if (source == null) return;
     _deliverySub = source.listen((channelId) {
-      // ponytail: in-memory 500 ms debounce per channel; a receipt still
-      // pending when the process dies is lost, and the next peer message
-      // or the read receipt covers it.
+      // ponytail: in-memory 100 ms debounce per channel, which every
+      // double tick waits for: long enough to make one receipt of a pull's
+      // burst. A receipt still pending when the process dies is lost, and
+      // the next peer message or the read receipt covers it.
       _deliveryTimers[channelId]?.cancel();
       _deliveryTimers[channelId] = Timer(
-        const Duration(milliseconds: 500),
+        const Duration(milliseconds: 100),
         () {
           _deliveryTimers.remove(channelId);
           // Fire-and-forget: a failed receipt only costs the grey tick.
@@ -269,7 +270,7 @@ class ChatService with TimelineService, AlbumService {
   }
 
   /// The delivery receipts still waiting out their debounce, queued now:
-  /// a push wake's engine may not live the 500 ms.
+  /// a push wake's engine may not live that long.
   Future<void> queueDeliveryReceiptsNow() async {
     final channels = _deliveryTimers.keys.toList();
     for (final t in _deliveryTimers.values) {

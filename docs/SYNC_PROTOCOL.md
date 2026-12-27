@@ -1469,13 +1469,22 @@ Push is **independent of the sync wire**. UnifiedPush + Web Push per
 
 ### 12.1 Wake notification
 
-When the server stores an envelope for a device that has no active
-WS connection, or when a device's socket dies without a close frame
-(§5.9, or the app was killed) after a push that no pong has confirmed,
-the server MUST publish a minimal wake notification to the device's
-registered Web Push endpoint (AUTH_CONTRACT §5). A close the client
-sent itself needs no wake: it pulls from its pointer when it comes
-back.
+The server MUST publish a minimal wake notification to the device's
+registered Web Push endpoint (AUTH_CONTRACT §5) when it stores an
+envelope for a device:
+
+- that has no active WS connection;
+- whose app said it is off screen (§22), connected or not: Android
+  cuts or freezes its socket within seconds. The envelope is still
+  pushed into the socket, which may be alive;
+- that does not answer (a pong or any frame) within 3 s of the push:
+  the server pings after pushing, rather than waiting for the keepalive
+  (§5.9) to give up 30 to 60 s later;
+- whose socket dies without a close frame (§5.9, or the app was killed)
+  after a push that no pong has confirmed and no wake has covered.
+
+A close the client sent itself needs no wake: it pulls from its pointer
+when it comes back.
 
 - Only for an envelope without the SILENT bit (decisions 212, 215,
   218, 220; `flags`, §5.4). The sender sets it on whatever shows no
