@@ -822,9 +822,15 @@ Future<AppServices> initializeApp({
   );
   await notifications.init();
 
+  // What a wake sends, the receipts for what it pulled first: the wake is
+  // not done before that is out.
+  Future<void> wakeSends = Future.value();
   final pushService = PushService(
     authClient: authClient,
-    notifyWake: notifications.afterWake,
+    notifyWake: (pulled) async {
+      await notifications.afterWake(pulled);
+      await wakeSends;
+    },
   );
 
   services = AppServices(
@@ -856,13 +862,18 @@ Future<AppServices> initializeApp({
   pushService.onWake = () async {
     TesterLog.instance?.add('push', 'wake');
     // alongside, not first: the pull has 5 s before its notification
-    if (!background) unawaited(wsTransport.start());
+    if (!background) {
+      unawaited(wsTransport.start());
+      // Up since before Android froze us, it may be dead and not show it:
+      // the receipts would sit on it for [WsTransport.ackSilence].
+      wsTransport.checkAlive();
+    }
     await accountOpened.future;
     final pulled = await services.pullPendingSync();
-    // A wake's own engine has no socket: the delivery receipts for what
-    // came, and anything else queued, go over https, without holding up
-    // the notifications.
-    if (background) unawaited(services.sendQueued());
+    // The delivery receipts for what came, and anything else queued,
+    // without holding up the notifications. A wake's own engine has no
+    // socket: there they go over https.
+    wakeSends = services.sendQueued();
     return pulled;
   };
   // AUTH_CONTRACT §5.1 — deregister while the accesskey still works.

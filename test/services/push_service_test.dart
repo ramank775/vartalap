@@ -335,6 +335,23 @@ void main() {
       await f.push.emitMessage();
 
       expect(f.wakes, [null]);
+      expect(f.push.wakesDone, 1);
+    });
+
+    test('a wake is done once its notifications and sends are, no sooner: '
+        'Firebase holds the next message back until then', () async {
+      final f = _Fixture(distributors: const [_ntfy]);
+      f.service.onWake = () async => 1;
+      final sent = Completer<void>();
+      f.notified = () => sent.future;
+      await f.service.start();
+
+      await f.push.emitMessage();
+      expect(f.push.wakesDone, 0);
+
+      sent.complete();
+      await pumpEventQueue();
+      expect(f.push.wakesDone, 1);
     });
   });
 }

@@ -5,6 +5,8 @@ import android.util.Log
 import android.os.Looper
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.unifiedpush.flutter.connector.Call
 import org.unifiedpush.flutter.connector.PLUGIN_ARG_INSTANCE
 import org.unifiedpush.flutter.connector.PLUGIN_ARG_MESSAGE_CONTENT
@@ -25,6 +27,8 @@ class FcmWakeService : FirebaseMessagingService() {
         // (decision 212). `adb logcat -s VartalapPush` shows it.
         Log.i("VartalapPush", "wake: priority ${message.priority} sent as " +
             "${message.originalPriority}, ${System.currentTimeMillis() - message.sentTime} ms after send")
+        val done = CountDownLatch(1)
+        PushInbox.wakeDone = done
         Handler(Looper.getMainLooper()).post {
             PushInbox.ensureReader(applicationContext)
             Plugin.calls.tryEmit(
@@ -38,10 +42,13 @@ class FcmWakeService : FirebaseMessagingService() {
                 )
             )
         }
-        // ponytail: keeps this service, and so the process, alive while the
-        // Dart wake pulls (5 s budget) and posts notifications, so Android
-        // does not freeze it halfway. A done-signal from Dart would be exact.
-        Thread.sleep(9_000)
+        // Keeps this service, and so the process, alive while the Dart wake
+        // pulls (5 s budget), posts notifications and sends the receipts, so
+        // Android does not freeze it halfway. No longer than that: Firebase
+        // hands over one message at a time, so the next one waits for this.
+        // A fixed 9 s here made each further message to a closed app, and
+        // its double tick, up to 9 s late.
+        done.await(9, TimeUnit.SECONDS)
     }
 
     // ponytail: a rotated token is posted on the next app start
