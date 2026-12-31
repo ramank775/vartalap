@@ -527,7 +527,8 @@ class AppServices {
   Future<int> pullPendingSync() => _pull();
 
   /// A background engine's sends: the delivery receipts for what it
-  /// pulled, then the queue, until nothing is due or [within] runs out.
+  /// pulled, then the queue, until nothing is due within 3 s (a send cut
+  /// off is tried again after 1 s, then 2) or [within] runs out.
   /// True when nothing is left; otherwise, with [scheduleRest], the rest
   /// waits for [scheduleSend].
   Future<bool> sendQueued({
@@ -545,7 +546,7 @@ class AppServices {
       // signal if this ever has to react faster.
       while (DateTime.now().isBefore(deadline) &&
           await store.hasUnsentOps(
-              dueBy: DateTime.now().millisecondsSinceEpoch)) {
+              dueBy: DateTime.now().millisecondsSinceEpoch + 3000)) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
       if (!await store.hasUnsentOps()) return true;
@@ -719,7 +720,10 @@ Future<int> pullPendingPages(
     final from = receiver.syncPointer;
     while (true) {
       final since = receiver.syncPointer;
+      final asked = Stopwatch()..start();
       final page = await rest.pullPendingSync(since: since);
+      debugPrint('Sync: ${page == null ? 'no answer' : 'answered'} after '
+          '${asked.elapsedMilliseconds} ms');
       if (page == null) {
         onUnanswered?.call();
         break;
@@ -889,7 +893,7 @@ Future<AppServices> initializeApp({
   // and the real pull lands after Android has frozen the app.
   final accountOpened = Completer<void>();
   pushService.onWake = () async {
-    TesterLog.instance?.add('push', 'wake');
+    unawaited(logWake());
     // alongside, not first: the pull has 5 s before its notification
     if (!background) {
       unawaited(wsTransport.start());
@@ -956,6 +960,7 @@ Future<AppServices> initializeApp({
   try {
     if (restoredUserId != null) {
       await services.openAccount(restoredUserId, adoptGroups: !background);
+      TesterLog.instance?.add('start', 'account opened');
       // Shares still running get their service back (a restart, or
       // Android stopped it).
       if (!background) unawaited(LiveLocation.instance?.resume());

@@ -3,6 +3,7 @@
 /// login and logout.
 library vartalap.services.account_db_test;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -81,7 +82,7 @@ void main() {
     Object? openError;
     var unreadable = false; // opens, and then every query fails
 
-    AppServices build(Uri api) {
+    AppServices build(Uri api, {Transport? opTransport}) {
       final client = AuthClient(baseUrl: api)..setDeviceId('device-test');
       storage = InMemorySecureStorage();
       return AppServices(
@@ -90,6 +91,7 @@ void main() {
         wsTransport:
             WsTransport(endpoint: Uri.parse('ws://127.0.0.1:9'), auth: client),
         restTransport: RestTransport(baseUrl: client.baseUrl, auth: client),
+        opTransport: opTransport,
         pushService: PushService(authClient: client),
         notifications: MessageNotifications(
             store: () => services.store, selfUserId: () => null),
@@ -170,6 +172,38 @@ void main() {
       final before = asked();
       await services.mirrorServer(ifMissing: true);
       expect(asked(), before, reason: 'a reconnect does not ask again');
+    });
+
+    test('a wake repeats a receipt that was cut off, before it ends', () async {
+      // It used to end at once and leave the repeat, due in a second, to a
+      // job or the next push: a tick 9 s late in a tester's log.
+      final cutOnce = _CutOnce();
+      services = build(Uri.parse('http://127.0.0.1:9'), opTransport: cutOnce);
+      await services.openAccount(alice, adoptGroups: false);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await services.store!.enqueueOutboundOp(OutboundOpRow(
+        opId: 'receipt-1',
+        transport: OpTransport.ws,
+        kind: OpKind.chatPayload,
+        restMethod: null,
+        restPath: null,
+        resourceId: 'c-1',
+        payload: const [1],
+        sealedPayload: const [2],
+        status: OpStatus.pending,
+        attempts: 0,
+        nextRetryAt: now,
+        dispatchedAt: null,
+        lastError: null,
+        acknowledgedAt: null,
+        createdAt: now,
+        targetMessageId: null,
+        targetChannelId: 'c-1',
+      ));
+      final took = Stopwatch()..start();
+      expect(await services.sendQueued(scheduleRest: false), isTrue);
+      expect(cutOnce.sent, ['receipt-1', 'receipt-1']);
+      expect(took.elapsed, lessThan(const Duration(seconds: 4)));
     });
 
     test('the timed-message sweeper runs once an account is open', () async {
@@ -257,4 +291,30 @@ void main() {
       expect(files(), {'vartalap_v3_$bob.db'});
     });
   });
+}
+
+/// The first send loses its connection, the next is taken.
+class _CutOnce implements Transport {
+  final sent = <String>[];
+  final _acks = StreamController<AckFrame>.broadcast();
+
+  @override
+  Stream<AckFrame> get acks => _acks.stream;
+  @override
+  Stream<TransportState> get state => const Stream.empty();
+  @override
+  TransportState get currentState => TransportState.connected;
+
+  @override
+  Future<void> send(OutboundFrame frame) async {
+    for (final op in frame.ops) {
+      sent.add(op.opId);
+      final cut = sent.length == 1;
+      Timer.run(() => _acks.add(AckFrame(
+          opId: op.opId,
+          outcome: cut
+              ? const AckTransientReject(reason: 'network_error')
+              : const AckSuccess(serverTimestampMs: 1))));
+    }
+  }
 }

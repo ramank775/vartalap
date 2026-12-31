@@ -3,6 +3,7 @@ package com.one9x.vartalap
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -31,15 +32,40 @@ object PushInbox {
     private var wake: FlutterEngine? = null
     private var wakeStartedAt = 0L
 
+    /** The last wake for the tester log, ms since 1970: when Google took it
+     *  (0: not Google's) and when it got here. */
+    @Volatile
+    private var sentAt = 0L
+
+    @Volatile
+    private var receivedAt = 0L
+
+    fun received(sent: Long = 0) {
+        sentAt = sent
+        receivedAt = System.currentTimeMillis()
+    }
+
+    /** What happened before Dart could log anything: `PushService.logWake`. */
+    private fun times(): String {
+        val boot = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+        return "sent=$sentAt received=$receivedAt " +
+            "process=${boot + Process.getStartElapsedRealtime()} engine=${boot + wakeStartedAt}"
+    }
+
     /** Set while a wake is waited for (FcmWakeService). */
     @Volatile
     var wakeDone: CountDownLatch? = null
 
-    /** Dart says it is done with a wake: `PluginUnifiedPush.wakeDone`. */
+    /** Dart says it is done with a wake (`PluginUnifiedPush.wakeDone`), or
+     *  asks for its [times]. */
     fun listen(messenger: BinaryMessenger) =
-        MethodChannel(messenger, "vartalap/wake").setMethodCallHandler { _, result ->
-            wakeDone?.countDown()
-            result.success(null)
+        MethodChannel(messenger, "vartalap/wake").setMethodCallHandler { call, result ->
+            if (call.method == "times") {
+                result.success(times())
+            } else {
+                wakeDone?.countDown()
+                result.success(null)
+            }
         }
 
     /** Main thread only. */
@@ -84,8 +110,10 @@ class WakePushService : UnifiedPushService() {
         }
     }
 
-    override fun onMessage(message: PushMessage, instance: String) =
+    override fun onMessage(message: PushMessage, instance: String) {
+        PushInbox.received()
         withReader { super.onMessage(message, instance) }
+    }
 
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) =
         withReader { super.onNewEndpoint(endpoint, instance) }

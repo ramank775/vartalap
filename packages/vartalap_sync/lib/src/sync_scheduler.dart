@@ -402,7 +402,9 @@ class SyncScheduler {
 
     final outcome = ack.outcome;
     print('SyncScheduler: ack op=${op.opId} ${switch (outcome) {
-      AckSuccess() => 'ok',
+      // the server's stamp: a delivery receipt's, less the message's, is
+      // how long the double tick took
+      AckSuccess(:final serverTimestampMs) => 'ok at $serverTimestampMs',
       AckTransientReject(:final reason) =>
         'retry later (${reason ?? 'transient'})',
       AckPermanentReject(:final reason) => 'rejected ($reason)',
@@ -463,6 +465,9 @@ class SyncScheduler {
       nextRetryAt: clock.nowMs() + delay.inMilliseconds,
       reason: ack.reason ?? 'transient',
     );
+    // On time, not at the next sweep: a wake that has a receipt to repeat
+    // is over by then. A longer wait can be a sweep late.
+    if (delay < sweepInterval) Timer(delay, tickSoon);
   }
 
   Future<void> _handlePermanent(
@@ -517,8 +522,8 @@ class SyncScheduler {
     // Always tick: a `retrying` op whose next_retry_at has come round has
     // nothing else to wake it (no enqueue, ACK or reconnect on an idle
     // chat), so a failed upload or a transient reject sat there forever.
-    // ponytail: retries fire up to one sweepInterval (10 s) late; arm a
-    // timer for the earliest next_retry_at if that ever matters.
+    // ponytail: such a retry fires up to one sweepInterval (10 s) late,
+    // but for a short transient one ([_handleTransient] times it).
     tickSoon();
   }
 
