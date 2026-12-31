@@ -670,6 +670,51 @@ file can also learn whether the server stores it, and the server sees who
 fetches each stored file (decision 190). A phone's own copy of its chats is plaintext
 in its app sandbox.
 
+### 6a.8 Several devices to one account (decision 397; not switched on)
+
+The Rust core (`rust/crypto`) reads and writes this; no app build uses it
+yet and the server links no devices. Every build with the core must read
+it, so that linking can be opened later without a forced update.
+
+**Device list.** An account's main phone signs the list of its devices with
+its identity key:
+
+```
+signed list = signature (64) | list
+list        = protobuf { 1: user_id, 2: revision,
+                         3: repeated { 1: device_id, 2: identity key (33) } }
+signature over "VartalapDevices1" | list
+```
+
+The main phone comes first and its key checks the signature, so the server
+cannot add a device unseen. The revision goes up with every change; a list
+older than the one held is refused, so a removed device does not come back.
+A list from another main phone is accepted and puts "X's security code
+changed" in the chat, like a new phone today. A listed device's messages say
+nothing; one from a device that is not on the list says the same as a new
+phone.
+
+**1:1 message to several devices** (kind 6): the peer's devices and the
+sender's own others, in one stored envelope.
+
+```
+payload = 0x45 | 2 | 6 | count (1)
+          count × ( device_id (16) | kind 1 or 2 | length (2, big endian)
+                    | Signal message )
+          | content
+```
+
+Each device finds its own part by its id and opens it on its own session.
+Inside is the frame of §6a.7, whose payload is `0` and the ChatPayload
+bytes, with no content after the parts, or, above 64 bytes, `1`, a random
+32-byte key and the SHA-256 of the content: the ChatPayload bytes sealed
+once with ChaCha20-Poly1305 under that key (nonce 0, the key is used once).
+A device that finds no part for itself asks for the message again (kind 5).
+With one device to reach a phone sends kind 1 or 2, which every build reads.
+
+**Groups** keep kind 3: the sender's key is handed to every device of every
+member, and to the sender's own others, with a kind 6 message.
+
 ## 6b. Out-of-order arrival
 
 Without server sequencing, arrival order is whatever the network,
