@@ -490,7 +490,10 @@ void main() {
       final damaged = [...first.payload]..[first.payload.length - 1] ^= 4;
       await b.receive(first.withPayload(damaged));
       expect(await b.rows('e2ee_records'), keys);
-      expect(await b.rows('messages'), hasLength(1));
+      // this one decrypts, and only then turns out to be another op's
+      await b.receive(first.as('01a3185c-0000-7000-8284-738000000010'));
+      expect(await b.rows('e2ee_records'), keys);
+      expect(await b.rows('messages'), hasLength(2));
     }, skip: rust ? skip : null);
   }
 
