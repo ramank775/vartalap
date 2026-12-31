@@ -90,6 +90,52 @@ void main() {
         reason: 'the app hears of it, for the gallery');
   });
 
+  // A push wake and the hourly check pull the same message at once: the
+  // slower one cannot open it any more, and it showed "Waiting for this
+  // message" and asked for a re-send of a message already in the chat.
+  test('an op another engine stored meanwhile is not waited for', () async {
+    await receiver.stop();
+    final asked = <String>[];
+    receiver = InboundReceiver(
+      store: store,
+      pushes: pushes.stream,
+      localUserId: _selfUserId,
+      clock: clock,
+      open: (env) async {
+        await store.applyInboundMessage(
+          localUserId: _selfUserId,
+          channelId: _channelId,
+          opId: env.opId,
+          messageId: 'm-raced',
+          senderUserId: _peerUserId,
+          body: 'hello',
+          contentType: null,
+          attachments: null,
+          forwardSource: null,
+          replyToMessageId: null,
+          clientTimestampMs: 1,
+          serverTimestampMs: env.serverTimestampMs,
+          nowMs: 2,
+        );
+        return null;
+      },
+      undecryptable: (env) async => asked.add(env.opId),
+    );
+    await receiver.start();
+
+    pushes.add(_makeEnvelope(
+      opId: 'op-raced',
+      senderUserId: _peerUserId,
+      payload: const [1],
+      serverTimestampMs: 5000,
+    ));
+    await receiver.drainPending();
+
+    final rows = await store.db.query('messages');
+    expect(rows.map((r) => r['message_id']), ['m-raced']);
+    expect(asked, isEmpty);
+  });
+
   test('duplicate op_id is deduped (§7.2)', () async {
     final env = _makeEnvelope(
       opId: 'op-dup',
