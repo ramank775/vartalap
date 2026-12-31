@@ -512,13 +512,7 @@ impl Op<'_> {
         self.unnamed([&sender_user[..]])
     }
 
-    fn store_chat(
-        &self,
-        chat: &Chat,
-        author: &str,
-        client_ms: i64,
-        server_ms: i64,
-    ) -> Result<()> {
+    fn store_chat(&self, chat: &Chat, author: &str, client_ms: i64, server_ms: i64) -> Result<()> {
         // a secure message's body is its title and nothing else (§20.4)
         let title = chat.secure_title();
         let secure = chat.secure();

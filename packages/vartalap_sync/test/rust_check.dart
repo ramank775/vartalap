@@ -10,8 +10,6 @@ import 'dart:io';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:test/test.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
-import 'package:vartalap_transport/vartalap_transport.dart'
-    show InboundEnvelope;
 
 final _binary = Platform.environment['RUST_RECEIVE'] ??
     '../../rust/target/debug/examples/receive';
@@ -26,93 +24,132 @@ Future<Map<String, List<String>>> _rows(Database db) async => {
         ]..sort()
     };
 
+/// What the receiver told the app of the op, in the words of the Rust
+/// `Effect`s; null leaves them unchecked.
+List<String>? told;
+
+late Directory _dir;
+int _copies = 0;
+
+/// Run after each test: some count how often the server is asked.
+final _checks = <Future<void> Function()>[];
+
+final _built = File(_binary).existsSync();
+
+/// Runs [apply] on [r]'s database and leaves [job] to do the same, by Rust, on
+/// a copy from before.
+Future<void> against(InboundReceiver r, Map<String, Object?> job,
+    Future<void> Function() apply) async {
+  if (!_built) return apply();
+  final path = '${_dir.path}/${_copies++}.db';
+  await r.store.db.execute('VACUUM INTO ?', [path]);
+  job = {
+    ...job,
+    'db': path,
+    'user': r.localUserId,
+    'read_receipts': r.dmReadReceipts?.call() ?? true,
+    'asked': [
+      for (final MapEntry(:key, :value) in r.asked.entries)
+        [...key.split('|'), value.since, value.upTo]
+    ],
+    'now': r.clock.nowMs(),
+  };
+  told?.clear();
+  final before = await _rows(r.store.db);
+  Object? refused;
+  try {
+    await apply();
+  } catch (e) {
+    refused = e;
+    rethrow;
+  } finally {
+    // the app fetches a profile meanwhile, which is no part of the op
+    final skipped = r.resolveProfile == null ? '' : 'contacts';
+    // one that fails is not stored at all; Dart may leave a part of it
+    final want = refused == null ? await _rows(r.store.db) : before
+      ..remove(skipped);
+    await Future<void>(() {}); // the streams' turn
+    final effects = told?.toList();
+    _checks.add(() async {
+      var answer = await _receive(job);
+      // refused: the server could not be asked for the group
+      if (answer['unknown_group'] case final String id when refused == null) {
+        answer = await _receive(
+            {...job, 'group': rosterJson(await r.resolveGroup?.call(id))});
+      }
+      final db = await databaseFactoryFfi.openDatabase(path,
+          options: OpenDatabaseOptions(singleInstance: false));
+      final got = await _rows(db)..remove(skipped);
+      await db.close();
+      expect(answer['effects'] == null, refused != null,
+          reason: 'Rust said $answer, Dart $refused, of $job');
+      expect(got, want, reason: 'Rust, after $job');
+      if (effects == null || refused != null) return;
+      final unnamed = (answer['effects'] as List)
+        ..removeWhere((e) => (e as String).startsWith('Unnamed'));
+      expect(unnamed, effects, reason: 'Rust tells the app, of $job');
+    });
+  }
+}
+
+/// False for a group the server does not show us.
+Object rosterJson(GroupRoster? roster) => roster == null
+    ? false
+    : {
+        'name': roster.name,
+        'avatar_url': roster.avatarUrl,
+        'roles': roster.roles,
+        'created_at': roster.createdAt,
+      };
+
 /// Call at the top of `main`.
 void checkRust() {
-  // CI builds it; a silent skip there would hide a break
-  if (!File(_binary).existsSync() && Platform.environment['CI'] != 'true') {
+  if (!_built) {
+    // CI builds it; a silent skip there would hide a break
+    if (Platform.environment['CI'] == 'true') {
+      test('the Rust receiver is built', () => fail('$_binary is missing'));
+    }
     print('Not checked against Rust: $_binary is not built');
     return;
   }
-  // run after each test: some count how often the server is asked
-  final checks = <Future<void> Function()>[];
-  late Directory dir;
   setUpAll(() async {
-    dir = await Directory.systemTemp.createTemp('rust_check');
-    var n = 0;
-    InboundReceiver.check = (r, env, apply) async {
-      // sealed payloads: test/services/rust_receive_test.dart
-      if (r.open != null) return apply();
-      final path = '${dir.path}/${n++}.db';
-      await r.store.db.execute('VACUUM INTO ?', [path]);
-      final job = {
-        'db': path,
-        'user': r.localUserId,
-        'read_receipts': r.dmReadReceipts?.call() ?? true,
-        'asked': [
-          for (final MapEntry(:key, :value) in r.asked.entries)
-            [...key.split('|'), value.since, value.upTo]
-        ],
-        'now': r.clock.nowMs(),
-        'env': {
-          'op': env.opId,
-          'channel': env.channelId,
-          'user': env.senderUserId,
-          'device': env.senderDeviceId,
-          'peer': env.peer,
-          'payload': env.payload,
-          'ephemeral': env.ephemeral,
-          'ttl': env.ttlSec,
-          'flags': env.flags,
-          'at': env.serverTimestampMs,
-        },
-      };
-      Object? refused;
-      try {
-        await apply();
-      } catch (e) {
-        refused = e;
-        rethrow;
-      } finally {
-        // the app fetches a profile meanwhile, which is no part of the op
-        final skipped = r.resolveProfile == null ? '' : 'contacts';
-        final want = await _rows(r.store.db)..remove(skipped);
-        checks.add(() async {
-          var answer = await _receive(job);
-          // refused: the server could not be asked for the group
-          if (answer['unknown_group'] case final String id
-              when refused == null) {
-            final roster = await r.resolveGroup?.call(id);
-            answer = await _receive({
-              ...job,
-              'group': roster == null
-                  ? false
-                  : {
-                      'name': roster.name,
-                      'avatar_url': roster.avatarUrl,
-                      'roles': roster.roles,
-                      'created_at': roster.createdAt,
-                    },
-            });
-          }
-          final db = await databaseFactoryFfi.openDatabase(path,
-              options: OpenDatabaseOptions(singleInstance: false));
-          final got = await _rows(db)..remove(skipped);
-          await db.close();
-          expect(answer['effects'] == null, refused != null,
-              reason: 'Rust said $answer, Dart $refused, of $env');
-          expect(got, want, reason: 'Rust, after op ${env.opId}');
-        });
-      }
-    };
+    _dir = await Directory.systemTemp.createTemp('rust_check');
+    InboundReceiver.check = (r, env, apply) => r.open != null
+        ? apply() // sealed payloads: test/services/rust_receive_test.dart
+        : against(
+            r,
+            {
+              'env': {
+                'op': env.opId,
+                'channel': env.channelId,
+                'user': env.senderUserId,
+                'device': env.senderDeviceId,
+                'peer': env.peer,
+                'payload': env.payload,
+                'ephemeral': env.ephemeral,
+                'ttl': env.ttlSec,
+                'flags': env.flags,
+                'at': env.serverTimestampMs,
+              },
+            },
+            apply);
   });
   tearDown(() async {
-    final all = checks.toList();
-    checks.clear();
-    await Future.wait([for (final check in all) check()]);
+    final all = _checks.toList();
+    _checks.clear();
+    // a few at a time: each is a process of its own
+    await Future.wait([
+      for (var lane = 0; lane < 4; lane++)
+        () async {
+          for (var i = lane; i < all.length; i += 4) {
+            await all[i]();
+          }
+        }()
+    ]);
   });
   tearDownAll(() async {
     InboundReceiver.check = null;
-    await dir.delete(recursive: true);
+    await _dir.delete(recursive: true);
   });
 }
 

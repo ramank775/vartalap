@@ -132,10 +132,8 @@ pub fn set(
 ) -> Result<()> {
     for (column, value) in values {
         if let Some(value) = value {
-            db.prepare_cached(&format!(
-                "UPDATE {table} SET {column} = ? WHERE {key} = ?"
-            ))?
-            .execute(params![some(value), row])?;
+            db.prepare_cached(&format!("UPDATE {table} SET {column} = ? WHERE {key} = ?"))?
+                .execute(params![some(value), row])?;
         }
     }
     Ok(())

@@ -3,7 +3,7 @@
 //! op is JSON on stdin; what is left for the app to do comes out.
 
 use serde_json::{json, Value};
-use vartalap_store::{Envelope, Error, Group, Opening, Roster, Store};
+use vartalap_store::{Effect, Envelope, Error, Group, Opening, Result, Roster, Store};
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().into()
@@ -19,7 +19,9 @@ fn roster(value: &Value) -> Roster {
     Roster {
         name: value["name"].as_str().map(Into::into),
         avatar_url: value["avatar_url"].as_str().map(Into::into),
-        roles: roles.map(|(user, role)| (user.clone(), text(role))).collect(),
+        roles: roles
+            .map(|(user, role)| (user.clone(), text(role)))
+            .collect(),
         created_ms: value["created_at"].as_i64().unwrap(),
     }
 }
@@ -36,7 +38,28 @@ fn main() {
         store.asked.insert(key, times);
     }
     let now = job["now"].as_i64().unwrap();
-    let env = &job["env"];
+    let group = match &job["group"] {
+        Value::Null => Group::NotAsked,
+        Value::Bool(_) => Group::Gone,
+        group => Group::Is(roster(group)),
+    };
+    let answer = if let (Some(channel), Group::Is(roster)) = (job["adopt"].as_str(), &group) {
+        store.adopt_group(channel, roster, now)
+    } else {
+        receive(&mut store, &job["env"], &group, now)
+    };
+    let answer = match answer {
+        Ok(effects) => {
+            let effects: Vec<_> = effects.iter().map(|e| format!("{e:?}")).collect();
+            json!({ "effects": effects })
+        }
+        Err(Error::UnknownGroup(id)) => json!({ "unknown_group": id }),
+        Err(why) => json!({ "error": why.to_string() }),
+    };
+    println!("{answer}");
+}
+
+fn receive(store: &mut Store, env: &Value, group: &Group, now: i64) -> Result<Vec<Effect>> {
     let env = Envelope {
         op_id: text(&env["op"]),
         channel_id: text(&env["channel"]),
@@ -49,11 +72,6 @@ fn main() {
         flags: env["flags"].as_u64().unwrap() as u32,
         server_ms: env["at"].as_i64().unwrap(),
     };
-    let group = match &job["group"] {
-        Value::Null => Group::NotAsked,
-        Value::Bool(_) => Group::Gone,
-        group => Group::Is(roster(group)),
-    };
     // these tests send payloads that are not sealed
     let as_is = |_: &_, env: &Envelope| {
         Ok(Opening::Read {
@@ -61,13 +79,5 @@ fn main() {
             retry_of: String::new(),
         })
     };
-    let answer = match store.receive_with(&env, &group, now, as_is) {
-        Ok(effects) => {
-            let effects: Vec<_> = effects.iter().map(|e| format!("{e:?}")).collect();
-            json!({ "effects": effects })
-        }
-        Err(Error::UnknownGroup(id)) => json!({ "unknown_group": id }),
-        Err(why) => json!({ "error": why.to_string() }),
-    };
-    println!("{answer}");
+    store.receive_with(&env, group, now, as_is)
 }
