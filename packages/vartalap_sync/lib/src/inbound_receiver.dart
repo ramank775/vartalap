@@ -488,17 +488,9 @@ class InboundReceiver {
       );
       return;
     }
-    if (dm) {
-      // A group's receipt comes to its authors over 1:1 (decision 218):
-      // it makes no chat here.
-      if (chat.groupId.isNotEmpty) {
-        await _groupReceipt(env, chat);
-        return;
-      }
-      await _ensureDmChannel(channelId, env.senderUserId, env);
-    }
     // The re-send of an op this phone could not decrypt takes its place,
-    // in the chat too: it applies at the placeholder's server time.
+    // in the chat too: it applies at the placeholder's server time. A group's
+    // receipt had one as well, in the DM it came over.
     if (retryOf.isNotEmpty) {
       final placeholderId = undecryptedMessageId(env.senderUserId, retryOf);
       final placeholder = await store.fetchMessage(placeholderId);
@@ -507,6 +499,15 @@ class InboundReceiver {
         final at = placeholder.serverTimestampMs;
         if (at != null) env = env.at(at);
       }
+    }
+    if (dm) {
+      // A group's receipt comes to its authors over 1:1 (decision 218):
+      // it makes no chat here.
+      if (chat.groupId.isNotEmpty) {
+        await _groupReceipt(env, chat);
+        return;
+      }
+      await _ensureDmChannel(channelId, env.senderUserId, env);
     }
 
     switch (chat.type) {

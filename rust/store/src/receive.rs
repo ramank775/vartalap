@@ -349,6 +349,14 @@ impl Op<'_> {
         let Some(chat) = Chat::read(&payload) else {
             return Ok(());
         };
+        // the re-send of one this phone could not open takes its place in the
+        // chat too; a group's receipt had one as well, in the DM it came over
+        if !retry_of.is_empty() {
+            let placeholder = format!("undecrypted:{}:{retry_of}", env.sender_user);
+            if let Some(at) = messages::remove_placeholder(self.db, &placeholder)? {
+                self.env.server_ms = at;
+            }
+        }
         if dm {
             if !chat.p.group_id.is_empty() {
                 // a group's receipt comes to its authors over 1:1 (decision
@@ -356,14 +364,6 @@ impl Op<'_> {
                 return self.group_receipt(&chat);
             }
             self.ensure_dm()?;
-        }
-        // the re-send of one this phone could not open takes its place in the
-        // chat too
-        if !retry_of.is_empty() {
-            let placeholder = format!("undecrypted:{}:{retry_of}", env.sender_user);
-            if let Some(at) = messages::remove_placeholder(self.db, &placeholder)? {
-                self.env.server_ms = at;
-            }
         }
         self.chat(&chat, &payload, &retry_of, dm)
     }
