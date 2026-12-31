@@ -114,6 +114,10 @@ object PushInbox {
             localizationPlugin.sendLocalesToFlutter(context.resources.configuration)
             // A contact's "turn on my live location" arrives on a wake.
             LiveLocationService.register(this, context)
+            // A photo that comes goes to the gallery (Media visibility).
+            MethodChannel(dartExecutor.binaryMessenger, "vartalap/media").setMethodCallHandler {
+                call, result -> MediaPrep.handle(context.applicationContext, call, result)
+            }
             listen(dartExecutor.binaryMessenger)
             dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint.createDefault(),

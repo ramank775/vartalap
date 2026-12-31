@@ -68,6 +68,9 @@ def rows(lines):
         elif text.startswith('wake times: ') and w and 'received' not in w:
             for key, value in re.findall(r'(\w+)=(\S+)', text):
                 w[key] = int(value) if value.isdigit() else value
+            if engine == 'native':
+                # no start line of its own: the push started its process, or not
+                w['cold'] = w['received'] - w['process'] < 3000
         elif text.startswith('account opened') and w and 'opened' not in w:
             w['opened'] = at
             w['steps'] = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', text)}
@@ -113,7 +116,7 @@ def rows(lines):
                     if w['sent']:
                         row['to_google'] = w['sent'] - r['marker']
                         row['google'] = came + off - w['sent']
-                if w['cold'] and 'opened' in w:
+                if (w['cold'] or engine == 'native') and 'opened' in w:
                     row['open'] = w['opened'] - w['wake']
                     for key in ('info', 'files', 'session', 'plugins', 'push'):
                         if key in w['steps']:
@@ -126,8 +129,10 @@ def rows(lines):
                 else:  # opening, fetching and storing in one
                     row['pull'] = stored[engine]['at'] - w['wake']
                 row['seal'] = r['sent'] - stored[engine]['at']
-            if engine == 'wake':
+            if engine in ('wake', 'native'):
                 case = 'closed, app started for it' if w and w['cold'] else 'closed, already started'
+                if engine == 'native':
+                    case += ', without Flutter'
             else:
                 case = state
             row['case'] = case + (', idle over an hour' if quiet else '')
@@ -188,6 +193,25 @@ def selftest():
            if not re.search('wake times|account|answered|receipt', l)]
     (row,) = rows(old)
     assert round(row['tick']) == 2500 and round(row['pull']) == 750, row
+    # a wake by NativeWake.kt: no engine, and it logs no more than this
+    native = [
+        line(900, '[native/push] wake'),
+        line(910, f'[native/push] wake times: sent={t0 + 200} received={t0 + 890} '
+                  f'process={t0 + 500} network=wifi'),
+        line(930, '[native/start] account opened session=18'),
+        line(1330, '[native/print] Sync: answered after 390 ms'),
+        line(1340, f'[native/print] Sync: pulled 2 frames, pointer {t0 - 9} -> {t0}'),
+        line(1342, f'[native/print] ChatService: delivery receipt op=a-1 up to {t0}'),
+        line(1345, '[native/print] SyncScheduler: sent op=a-1'),
+        line(1445, f'[native/print] SyncScheduler: ack op=a-1 ok at {t0 + 1395}'),
+        line(1460, '[native/push] done'),
+    ]
+    (row,) = rows(native)
+    want = dict(push=900, to_google=200, google=300, start=400, open=30, session=18, pull=390,
+                store=10, seal=5, send=100, tick=1395, net='wifi', off=0,
+                case='closed, app started for it, without Flutter, idle over an hour')
+    got = {k: round(v) if isinstance(v, float) else v for k, v in row.items() if k != 'when'}
+    assert got == want, got
     # a read receipt is no tick
     assert not list(rows([l.replace('delivery receipt', 'read receipt').replace('wake/', 'app/')
                           for l in new]))
