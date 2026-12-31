@@ -18,7 +18,8 @@ import org.unifiedpush.flutter.connector.Plugin
  * Decision 209: an FCM wake takes the path a UnifiedPush message does
  * (the plugin's UnifiedPushService.onMessage), so the Dart side has one
  * wake handler: start the background engine if the app is not running,
- * then hand the plugin a message. The wake carries nothing else.
+ * then hand the plugin a message. The wake carries nothing else. Most of
+ * them need no engine at all ([PushInbox.withoutEngine]).
  */
 class FcmWakeService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
@@ -28,6 +29,7 @@ class FcmWakeService : FirebaseMessagingService() {
         Log.i("VartalapPush", "wake: priority ${message.priority} sent as " +
             "${message.originalPriority}, ${System.currentTimeMillis() - message.sentTime} ms after send")
         PushInbox.received(message.sentTime)
+        if (PushInbox.withoutEngine(this)) return
         val done = CountDownLatch(1)
         PushInbox.wakeDone = done
         Handler(Looper.getMainLooper()).post {

@@ -57,6 +57,7 @@ import 'package:vartalap/services/device_contacts.dart';
 import 'package:vartalap/services/live_location.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap/services/message_crypto.dart';
+import 'package:vartalap/services/native_wake.dart';
 import 'package:vartalap/services/notifications.dart';
 import 'package:vartalap/services/v2_archive.dart';
 import 'package:vartalap/services/push_service.dart';
@@ -114,7 +115,7 @@ Future<void> _main(List<String> args) async {
   }
   final background = args.contains('--unifiedpush-bg');
   final services = await initializeApp(background: background);
-  if (background) return;
+  if (background) return showWakesMedia(args, services.store);
 
   runApp(App(services: services));
 }
@@ -373,6 +374,16 @@ class AppServices {
     // A push wake has seconds; the foreground publishes.
     if (adoptGroups) unawaited(publishKeys());
     if (adoptGroups) {
+      // Best effort: without it pushes come the slower way.
+      unawaited(allowNativeWake(
+        userId: userId,
+        dbPath: path,
+        assets: '$dbDir/assets',
+        api: authClient.baseUrl,
+        ws: wsTransport.endpoint,
+        build: configStore.appBuild.build,
+      ).catchError(
+          (Object e) => debugPrint('Native wake not set up: $e')));
       unawaited(_relinkSentOnce(userId));
       final backup = this.backup = ChatBackup(
         userId: userId,
@@ -937,6 +948,7 @@ Future<AppServices> initializeApp({
   };
   // AUTH_CONTRACT §5.1 — deregister while the accesskey still works.
   authService.onBeforeLogout = () async {
+    await forbidNativeWake();
     await notifications.cancelAll();
     await pushService.deregister();
     // the message check and any queued send were this account's
@@ -959,6 +971,10 @@ Future<AppServices> initializeApp({
     debugPrint('Push init failed: $e');
   }
   if (!background) {
+    onNativeWake(() => services.store?.notifyChanged(const {
+          'channels', 'channel_members', 'contacts', 'invites', //
+          'messages', 'reactions', 'event_rsvps', 'outbound_ops',
+        }));
     handleLiveLocationCalls();
     unawaited(refreshBackgroundAccess());
     // Decision 201: the message check keeps pace with push.

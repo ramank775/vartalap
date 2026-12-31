@@ -9,15 +9,18 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import java.io.Serializable
 import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 import org.unifiedpush.android.connector.FailedReason
+import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
-import org.unifiedpush.flutter.connector.Plugin
-import org.unifiedpush.flutter.connector.UnifiedPushService
+import org.unifiedpush.flutter.connector.*
 
 /**
- * Every push event (FCM or a UnifiedPush app) goes into the push plugin's
+ * Every push event (FCM or a UnifiedPush app) that is not dealt with here
+ * ([withoutEngine]) goes into the push plugin's
  * one inbox, `Plugin.calls`, read by the engine whose Dart side
  * initialized the plugin last (unifiedpush_android 3.5.0). Once that
  * engine is gone (the app's, after its activity finishes) nobody reads it,
@@ -45,10 +48,12 @@ object PushInbox {
         receivedAt = System.currentTimeMillis()
     }
 
+    fun arrived() = "sent=$sentAt received=$receivedAt"
+
     /** What happened before Dart could log anything: `PushService.logWake`. */
     private fun times(): String {
         val boot = System.currentTimeMillis() - SystemClock.elapsedRealtime()
-        return "sent=$sentAt received=$receivedAt " +
+        return "${arrived()} " +
             "process=${boot + Process.getStartElapsedRealtime()} engine=${boot + wakeStartedAt}"
     }
 
@@ -59,17 +64,44 @@ object PushInbox {
     /** Dart says it is done with a wake (`PluginUnifiedPush.wakeDone`), or
      *  asks for its [times]. */
     fun listen(messenger: BinaryMessenger) =
-        MethodChannel(messenger, "vartalap/wake").setMethodCallHandler { call, result ->
-            if (call.method == "times") {
-                result.success(times())
-            } else {
-                wakeDone?.countDown()
-                result.success(null)
+        MethodChannel(messenger, "vartalap/wake").apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "times") {
+                    result.success(times())
+                } else {
+                    wakeDone?.countDown()
+                    result.success(null)
+                }
             }
         }
 
-    /** Main thread only. */
-    fun ensureReader(context: Context) {
+    /** The app's own engine, once it has a screen. */
+    @Volatile
+    private var app: MethodChannel? = null
+
+    fun listenApp(messenger: BinaryMessenger) {
+        app = listen(messenger)
+    }
+
+    /**
+     * Deals with a wake without Flutter ([NativeWake]) if no engine is there to:
+     * one that runs already is as quick, and the app on screen shows what came.
+     * False: an engine has to. Not on the main thread, which it would block.
+     */
+    fun withoutEngine(context: Context): Boolean {
+        if (Plugin.calls.subscriptionCount.value > 0) return false
+        val done = NativeWake.run(context.applicationContext) ?: return false
+        Handler(Looper.getMainLooper()).post {
+            // the app may have been opened meanwhile, and not know of it
+            app?.invokeMethod("stored", null)
+            if (done.media.length() > 0) ensureReader(context, "--gallery=${done.media}")
+        }
+        return true
+    }
+
+    /** Main thread only. [work]: something for the engine to do, if it is
+     *  started for it. */
+    fun ensureReader(context: Context, work: String? = null) {
         if (Plugin.calls.subscriptionCount.value > 0) return
         val now = SystemClock.elapsedRealtime()
         // ponytail: a wake engine still starting reads nothing yet; 30 s for
@@ -85,7 +117,7 @@ object PushInbox {
             listen(dartExecutor.binaryMessenger)
             dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint.createDefault(),
-                listOf("--unifiedpush-bg")
+                listOfNotNull("--unifiedpush-bg", work)
             )
         }
         wakeStartedAt = now
@@ -93,37 +125,47 @@ object PushInbox {
 }
 
 /**
- * The plugin's service for UnifiedPush apps (foss builds), making sure the
- * inbox has a reader before each event it forwards (see [PushInbox]).
- * Replaces the plugin's own in AndroidManifest.xml.
+ * The service for UnifiedPush apps (foss builds). The plugin's own starts an
+ * engine as soon as it is created; this one tries without first
+ * ([PushInbox.withoutEngine]), and else makes sure the inbox has a reader
+ * before each event it hands on, in the plugin's words. Replaces the plugin's
+ * in AndroidManifest.xml.
  */
-class WakePushService : UnifiedPushService() {
-    override fun onCreate() {
-        PushInbox.ensureReader(this)
-        super.onCreate()
-    }
-
-    private fun withReader(forward: () -> Unit) {
+class WakePushService : PushService() {
+    private fun handOn(method: String, instance: String, vararg data: Pair<String, Serializable?>) {
         Handler(Looper.getMainLooper()).post {
             PushInbox.ensureReader(this)
-            forward()
+            // never suspends: the inbox keeps the last 20 for a reader to come
+            Plugin.calls.tryEmit(Call(method, mapOf(PLUGIN_ARG_INSTANCE to instance, *data)))
         }
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
         PushInbox.received()
-        withReader { super.onMessage(message, instance) }
+        thread {
+            if (PushInbox.withoutEngine(this)) return@thread
+            handOn(
+                PLUGIN_CALL_MESSAGE, instance,
+                PLUGIN_ARG_MESSAGE_CONTENT to message.content,
+                PLUGIN_ARG_MESSAGE_DECRYPTED to message.decrypted
+            )
+        }
     }
 
-    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) =
-        withReader { super.onNewEndpoint(endpoint, instance) }
+    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) = handOn(
+        PLUGIN_CALL_NEW_ENDPOINT, instance,
+        PLUGIN_ARG_ENDPOINT_URL to endpoint.url,
+        PLUGIN_ARG_ENDPOINT_KEY_PUBKEY to endpoint.pubKeySet?.pubKey,
+        PLUGIN_ARG_ENDPOINT_KEY_AUTH to endpoint.pubKeySet?.auth,
+        PLUGIN_ARG_ENDPOINT_TEMP to endpoint.temporary
+    )
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) =
-        withReader { super.onRegistrationFailed(reason, instance) }
+        handOn(PLUGIN_CALL_REGISTRATION_FAILED, instance, PLUGIN_ARG_REASON to reason.name)
 
     override fun onUnregistered(instance: String) =
-        withReader { super.onUnregistered(instance) }
+        handOn(PLUGIN_CALL_UNREGISTERED, instance)
 
     override fun onTempUnavailable(instance: String) =
-        withReader { super.onTempUnavailable(instance) }
+        handOn(PLUGIN_CALL_TEMP_UNAVAILABLE, instance)
 }
