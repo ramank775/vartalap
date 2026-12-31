@@ -175,6 +175,12 @@ class InboundReceiver {
   /// dropped. Persist it if answers turn out to come that late.
   final Map<String, ({int since, int upTo})> _asked = {};
 
+  /// Tests only: runs every apply, so that the Rust receiver (rust/store) can
+  /// be held against this one, on the same op and database.
+  static Future<void> Function(InboundReceiver receiver, InboundEnvelope env,
+      Future<void> Function() apply)? check;
+  Map<String, ({int since, int upTo})> get asked => _asked;
+
   final Set<Future<void>> _inFlight = <Future<void>>{};
 
   /// user_ids with a [resolveProfile] call currently in flight — a
@@ -262,7 +268,7 @@ class InboundReceiver {
     _syncPointer = await store.syncPointer();
     _sub = pushes.listen(
       (env) => _track(_chain = _chain.then((_) async {
-            await _apply(env);
+            await (check?.call(this, env, () => _apply(env)) ?? _apply(env));
             // Not running: [stop] landed mid-apply, which returns early
             // without storing. Ephemeral envelopes are never stored
             // server-side, so no pull would bring them.

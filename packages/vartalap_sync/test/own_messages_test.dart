@@ -14,11 +14,14 @@ import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart'
     show InboundEnvelope, uuidBytes;
 
+import 'rust_check.dart';
+
 const _channel = 'c-own-1';
 const _me = '0abcdef12';
 const _peer = '0aabbccdd';
 
 void main() {
+  checkRust();
   late ChatStore store;
   late StreamController<InboundEnvelope> pushes;
   late InboundReceiver receiver;

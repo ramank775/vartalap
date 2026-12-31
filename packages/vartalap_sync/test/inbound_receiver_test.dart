@@ -10,12 +10,15 @@ import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart'
     show InboundEnvelope, uuidBytes, uuidText;
 
+import 'rust_check.dart';
+
 const _channelId = 'c-inbound-1';
 const _selfUserId = '0abcdef12';
 const _peerUserId = '0aabbccdd';
 const _thirdUserId = '0a1b2c3d4';
 
 void main() {
+  checkRust();
   late ChatStore store;
   late StreamController<InboundEnvelope> pushes;
   late InboundReceiver receiver;
