@@ -13,7 +13,7 @@ use crate::proto::payload::{
     server_event_payload::Body, ChatPayload, ChatPayloadType as Type, EventRsvp, InviteAnswer,
     MessageStateValue, ServerEventPayload,
 };
-use crate::{sealed, Error, Result, Store};
+use crate::{live, sealed, Error, Result, Store};
 
 /// What an op leaves for the app to do, once it is stored.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +21,9 @@ pub enum Effect {
     /// Something from someone else is new in this chat: a message to tell its
     /// author we have, or an invite. Both notify.
     New { channel: String },
+    /// With [`Store::alone`]: a photo or video came that may go to the gallery
+    /// (Settings › Chats › Media visibility).
+    Media { channel: String, message: String },
     /// No name for this person yet: ask the server for their profile.
     Unnamed { user: String },
     Typing {
@@ -139,6 +142,14 @@ impl Chat {
         (!kept.attachments.is_empty()).then(|| kept.encode_to_vec())
     }
 
+    /// Has a photo or video, and is not meant to go again (decision 222).
+    fn may_be_kept(&self) -> bool {
+        let is_media = |mime: &str| mime.starts_with("image/") || mime.starts_with("video/");
+        self.p.timer_sec == 0
+            && self.p.secure_box.is_empty()
+            && self.p.attachments.iter().any(|a| is_media(&a.mime_type))
+    }
+
     /// The same for a secure message's box and key (decision 222).
     fn secure(&self) -> Option<Vec<u8>> {
         let kept = Raw {
@@ -195,6 +206,7 @@ impl Store {
             now,
             me: &self.me.user,
             read_receipts: self.read_receipts,
+            alone: self.alone,
             asked: &mut self.asked,
             effects: vec![],
         };
@@ -206,6 +218,9 @@ impl Store {
         for effect in &effects {
             if let Effect::NewIdentity { user } = effect {
                 channels::note_new_identity(&tx, user, now)?;
+            }
+            if self.alone && !live::without_app(&tx, &self.me.user, env, effect, now)? {
+                return Err(Error::NeedsApp);
             }
         }
         tx.commit()?;
@@ -296,6 +311,7 @@ struct Op<'a> {
     now: i64,
     me: &'a str,
     read_receipts: bool,
+    alone: bool,
     asked: &'a mut HashMap<(String, String), (i64, i64)>,
     effects: Vec<Effect>,
 }
@@ -384,6 +400,11 @@ impl Op<'_> {
                 let from = self.env.sender_user.clone();
                 self.store_chat(chat, &from, self.env.client_ms(), self.env.server_ms)?;
                 if from != self.me {
+                    if self.alone && chat.may_be_kept() {
+                        let channel = channel.clone();
+                        let message = chat.message.clone();
+                        self.effects.push(Effect::Media { channel, message });
+                    }
                     self.effects.push(Effect::New { channel });
                 }
                 None

@@ -463,6 +463,17 @@ pub fn seal_group(
     Ok([&[MARKER, FORMAT, kind], &message[..]].concat())
 }
 
+/// Someone left [group]: the next message to it is on a new key, which only
+/// those who get it then can read.
+pub fn drop_group_key(
+    records: &mut impl Records,
+    group: &str,
+    user: &str,
+    device: &str,
+) -> Result<()> {
+    records.remove("sender_key", &group::name(group, user, device))
+}
+
 /// The 1:1 payload that hands a member our key for the group, made if there
 /// is none yet.
 pub fn group_key(

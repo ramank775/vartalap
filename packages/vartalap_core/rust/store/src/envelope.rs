@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use prost::Message;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -33,8 +32,7 @@ pub const SERVER_EVENT: u8 = 0x53;
 impl Envelope {
     /// None for a malformed one: the server never sends it, and nothing could
     /// apply it.
-    pub fn from_wire(bytes: &[u8]) -> Option<Envelope> {
-        let env = wire::Envelope::decode(bytes).ok()?;
+    pub fn from_wire(env: wire::Envelope) -> Option<Envelope> {
         let op_id = Uuid::from_slice(&env.op_id).ok()?;
         // a server event carries the server's own op id, whose user bits name
         // someone only in a UUIDv7 it minted with them
@@ -101,6 +99,15 @@ pub fn new_id(user: &str, now: i64) -> String {
         | user << 26
         | chance;
     Uuid::from_u128(bits).to_string()
+}
+
+/// A user id as the wire has it: 9 hex digits in 5 bytes. Another text has none,
+/// which the server refuses.
+pub fn user_bytes(user: &str) -> Vec<u8> {
+    let id = u64::from_str_radix(user, 16)
+        .ok()
+        .filter(|_| user.len() == 9);
+    id.map_or(vec![], |id| id.to_be_bytes()[3..].to_vec())
 }
 
 fn user_text(bytes: &[u8]) -> Option<String> {

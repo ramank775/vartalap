@@ -1,0 +1,17 @@
+[package]
+name = "vartalap-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+description = "What the app calls: the library the phone loads"
+
+[lib]
+name = "vartalap_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+prost = "0.14"
+serde_json = "1"
+vartalap-store = { path = "../store" }

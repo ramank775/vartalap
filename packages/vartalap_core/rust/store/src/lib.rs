@@ -8,14 +8,19 @@
 
 mod channels;
 mod envelope;
+mod live;
+#[macro_use]
 mod messages;
+mod notify;
 mod receive;
 mod sealed;
 mod sending;
 
 pub use channels::{Group, Roster};
 pub use envelope::Envelope;
+pub use notify::{Chat, Line, Unread};
 pub use receive::{Effect, Opening};
+pub use sending::Batch;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -44,6 +49,9 @@ pub struct Store {
     /// Settings › Privacy › Read receipts (decision 223): while off, a DM
     /// peer's read receipt counts as delivered only.
     pub read_receipts: bool,
+    /// No app is running to do what an [`Effect`] asks, as for a push that
+    /// finds it closed: see [`Error::NeedsApp`].
+    pub alone: bool,
     /// §28: what we asked whom for, by channel and peer: the times between
     /// which a returned copy of our own message is kept.
     pub asked: HashMap<(String, String), (i64, i64)>,
@@ -66,6 +74,9 @@ pub enum Error {
     /// We hold no such group. Nothing was stored: ask the server for it and
     /// receive the op again with its answer.
     UnknownGroup(String),
+    /// With [`Store::alone`]: only the app can deal with this op. Nothing was
+    /// stored, so it finds it as new.
+    NeedsApp,
     Database(rusqlite::Error),
     Crypto(vartalap_crypto::Error),
 }
@@ -75,6 +86,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Schema(found) => write!(f, "schema {found}, not {SCHEMA}"),
             Error::UnknownGroup(id) => write!(f, "unknown group {id}"),
+            Error::NeedsApp => write!(f, "only the app can do this"),
             Error::Database(why) => write!(f, "database: {why}"),
             Error::Crypto(why) => write!(f, "crypto: {why}"),
         }
@@ -124,6 +136,7 @@ impl Store {
                 cipher: RecordCipher::new(user, key),
             }),
             read_receipts: true,
+            alone: false,
             asked: HashMap::new(),
         })
     }

@@ -105,7 +105,8 @@ pub fn ask_again(db: &Connection, me: &str, env: &Envelope, now: i64) -> Result<
         kind: "chat_payload",
         retry_of: None,
     };
-    sending::queue(db, me, op, now)
+    sending::queue(db, me, op, now)?;
+    Ok(())
 }
 
 /// [env]'s sender could not open one of ours: once more, sealed afresh for the
@@ -143,7 +144,8 @@ fn send_again(records: &mut Table, me: &str, env: &Envelope, asked: &[u8], now: 
         kind: sent["kind"].as_str().unwrap_or("chat_payload"),
         retry_of: Some(&op_id),
     };
-    sending::queue(records.db, me, op, now)
+    sending::queue(records.db, me, op, now)?;
+    Ok(())
 }
 
 fn damaged(what: &str) -> Error {
@@ -169,16 +171,44 @@ fn take_sent(records: &mut Table, op_id: &str, now: i64) -> Result<Option<Value>
     Ok(Some(sent))
 }
 
-/// [member] gets our key for [group] again with the next message to it.
-fn forget_holder(records: &mut Table, group: &str, member: &str) -> Result<()> {
-    let Some(holders) = records.read("group_key_holders", group)? else {
-        return Ok(());
-    };
-    let mut holders: Vec<String> =
-        serde_json::from_slice(&holders).map_err(|_| damaged("group_key_holders"))?;
-    holders.retain(|holder| holder != member);
+/// Who has our key for [group]; none if it was never sent to.
+pub fn holders(records: &Table, group: &str) -> Result<Option<Vec<String>>> {
+    let holders = records.read("group_key_holders", group)?;
+    let holders = holders
+        .map(|json| serde_json::from_slice(&json))
+        .transpose();
+    holders.map_err(|_| damaged("group_key_holders"))
+}
+
+pub fn set_holders(records: &mut Table, group: &str, holders: Vec<String>) -> Result<()> {
     let holders = Value::from(holders).to_string();
     Ok(records.write("group_key_holders", group, holders.as_bytes())?)
+}
+
+/// [member] has our key for [group].
+pub fn add_holder(records: &mut Table, group: &str, member: &str) -> Result<()> {
+    let mut held = holders(records, group)?.unwrap_or_default();
+    if !held.iter().any(|holder| holder == member) {
+        held.push(member.into());
+        held.sort();
+        set_holders(records, group, held)?;
+    }
+    Ok(())
+}
+
+/// [member] gets our key for [group] again with the next message to it.
+fn forget_holder(records: &mut Table, group: &str, member: &str) -> Result<()> {
+    let Some(mut held) = holders(records, group)? else {
+        return Ok(());
+    };
+    held.retain(|holder| holder != member);
+    set_holders(records, group, held)
+}
+
+/// Keeps what we send as [op_id] for 30 days, in case it must be sent again.
+pub fn remember_sent(records: &mut Table, op_id: &str, mut sent: Value, now: i64) -> Result<()> {
+    sent["at"] = now.into();
+    Ok(records.write("sent", op_id, sent.to_string().as_bytes())?)
 }
 
 /// The op is stored, so its opened copy can go.

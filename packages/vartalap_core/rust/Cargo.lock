@@ -1758,6 +1758,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vartalap-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "prost",
+ "serde_json",
+ "vartalap-store",
+]
+
+[[package]]
 name = "vartalap-crypto"
 version = "0.1.0"
 dependencies = [

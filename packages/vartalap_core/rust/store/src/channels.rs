@@ -115,6 +115,11 @@ pub fn members(db: &Connection, channel: &str) -> Result<Vec<String>> {
 }
 
 /// Shown in the chat list, or not: a deleted group, or one we are back in.
+/// A DM's other person; none for a chat this phone does not know.
+pub fn dm_peer(db: &Connection, me: &str, channel: &str) -> Result<Option<String>> {
+    Ok(members(db, channel)?.into_iter().find(|user| user != me))
+}
+
 pub fn set_gone(db: &Connection, channel: &str, gone: bool) -> Result<()> {
     db.prepare_cached("UPDATE channels SET tombstoned = ? WHERE channel_id = ?")?
         .execute(params![gone, channel])?;
