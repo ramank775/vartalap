@@ -911,6 +911,11 @@ class InboundReceiver {
     } else {
       await _handleReceipt(env, chat, state!, group);
     }
+    // No chat with its sender to remember it by ([ChatStore.hasSeenOpId]): a
+    // second delivery would not open, and made one that waits for a message.
+    if (!await store.channelExists(env.channelId)) {
+      await store.markOpIdSeen(group, env.opId, clock.nowMs());
+    }
     await applied?.call(env);
   }
 
