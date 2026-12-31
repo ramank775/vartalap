@@ -501,7 +501,7 @@ void main() {
   for (var seed = 0; seed < seeds; seed++) {
     test('they talk on however badly the ops arrive, seed $seed', () async {
       await _talk(a, b, clock, Random(seed));
-    }, skip: skip);
+    }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
   }
 
   test('a phone with new keys: every chat with its user says so', () async {

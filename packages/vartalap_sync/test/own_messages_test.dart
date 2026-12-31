@@ -63,9 +63,7 @@ void main() {
       senderUserId: from,
       serverTimestampMs: 9000 + op,
     ));
-    for (var i = 0; i < 10; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
+    await receiver.drainPending();
   }
 
   Future<String> ownAt(int at) async {

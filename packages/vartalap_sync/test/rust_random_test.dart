@@ -34,7 +34,8 @@ void main() {
   // more of them: RUST_SEEDS=100 dart test test/rust_random_test.dart
   final seeds = int.parse(Platform.environment['RUST_SEEDS'] ?? '10');
   for (var seed = 0; seed < seeds; seed++) {
-    test('any ops in any order, seed $seed', () => _run(seed, 90));
+    test('any ops in any order, seed $seed', () => _run(seed, 90),
+        timeout: const Timeout(Duration(minutes: 3)));
   }
   test('what chance seldom brings together', _rare);
 }

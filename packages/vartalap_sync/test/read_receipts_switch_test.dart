@@ -73,9 +73,7 @@ void main() {
         ).writeToBuffer(),
         serverTimestampMs: 400 + n,
       ));
-      for (var i = 0; i < 10; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await receiver.drainPending();
       return (await store.fetchMessage('own-$channel'))!.state;
     }
 
