@@ -88,6 +88,8 @@ jobs:
             | grep -q "SHA-256 digest: $(echo "$UPLOAD_CERT_SHA256" | tr -d : | tr A-F a-f)"
           bash scripts/degoogle_gate.sh apk "$AAB" gms
           bash scripts/degoogle_gate.sh apk "$APK" foss
+          bash scripts/core_gate.sh "$AAB"
+          bash scripts/core_gate.sh "$APK"
       - uses: actions/upload-artifact@v7
         with:
           name: vartalap-${{ github.ref_name }}

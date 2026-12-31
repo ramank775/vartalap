@@ -6,7 +6,7 @@ use std::io::{stdin, stdout, BufRead, Write};
 
 use base64::{prelude::BASE64_STANDARD, Engine};
 use serde_json::{json, Value};
-use vartalap_core::wake::{run, Answer, End, Host};
+use vartalap_core::wake::{run, to_json, Answer, End, Host};
 use vartalap_store::{Store, Unread};
 
 struct Pipe {
@@ -49,7 +49,7 @@ impl Host for Pipe {
     }
 
     fn show(&mut self, unread: &Unread, unexplained: bool) {
-        self.ask(json!({ "show": shown(unread), "unexplained": unexplained }));
+        self.ask(json!({ "show": to_json(unread), "unexplained": unexplained }));
     }
 
     fn log(&mut self, line: &str) {
@@ -59,23 +59,6 @@ impl Host for Pipe {
     fn wait(&mut self, ms: i64) {
         self.ask(json!({ "wait": ms }));
     }
-}
-
-fn shown(unread: &Unread) -> Value {
-    let chats = unread.chats.iter().map(|chat| {
-        let lines = chat
-            .lines
-            .iter()
-            .map(|line| json!([line.text, line.at_ms, line.author, line.name, line.photo]));
-        json!({
-            "channel": chat.channel, "title": chat.title, "group": chat.group,
-            "photo": chat.photo, "until": chat.until_ms, "lines": lines.collect::<Vec<_>>(),
-        })
-    });
-    json!({
-        "chats": chats.collect::<Vec<_>>(), "in_chats": unread.in_chats,
-        "messages": unread.messages, "invites": unread.invites, "shown": unread.shown,
-    })
 }
 
 fn main() {

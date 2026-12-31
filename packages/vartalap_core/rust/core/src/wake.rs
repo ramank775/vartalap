@@ -299,3 +299,21 @@ fn frame_of(body: &[u8]) -> Option<Vec<u8>> {
     let json: Value = serde_json::from_slice(body).ok()?;
     BASE64_STANDARD.decode(json["frame"].as_str()?).ok()
 }
+
+/// For the platform to draw.
+pub fn to_json(unread: &Unread) -> Value {
+    let chats = unread.chats.iter().map(|chat| {
+        let lines = chat
+            .lines
+            .iter()
+            .map(|line| json!([line.text, line.at_ms, line.author, line.name, line.photo]));
+        json!({
+            "channel": chat.channel, "title": chat.title, "group": chat.group,
+            "photo": chat.photo, "until": chat.until_ms, "lines": lines.collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "chats": chats.collect::<Vec<_>>(), "in_chats": unread.in_chats,
+        "messages": unread.messages, "invites": unread.invites, "shown": unread.shown,
+    })
+}
