@@ -1,7 +1,7 @@
 //! The wire messages and stored records of libsignal_protocol_dart
 //! (`protobuf/*.proto` there), field for field. Stored fields nothing of ours
-//! ever set (pendingKeyExchange, needsRefresh) are left out. The last two are
-//! our own.
+//! ever set (pendingKeyExchange, needsRefresh) are left out. The last three
+//! are our own.
 
 use prost::Message;
 
@@ -213,4 +213,11 @@ pub struct DeviceList {
     pub revision: Option<u32>,
     #[prost(message, repeated, tag = "3")]
     pub devices: Vec<DeviceEntry>,
+}
+
+/// The one field of `ChatPayload` that is ours to write and read.
+#[derive(Clone, PartialEq, Message)]
+pub struct QuantumFlag {
+    #[prost(bool, tag = "80")]
+    pub accepts_quantum: bool,
 }

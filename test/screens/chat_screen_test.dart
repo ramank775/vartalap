@@ -245,8 +245,12 @@ void main() {
     );
     await settle(tester);
 
-    expect(find.text('5:53 PM'), findsOneWidget);
-    expect(find.text('5:47 PM'), findsNothing);
+    // in its own row: the seeded messages show the time the test runs at
+    Finder shown(String time) => find.descendant(
+        of: find.byKey(const ValueKey('swipe-m-late')),
+        matching: find.text(time));
+    expect(shown('5:53 PM'), findsOneWidget);
+    expect(shown('5:47 PM'), findsNothing);
   });
 
   testWidgets('long-pressing my own message offers Edit and Delete; a '

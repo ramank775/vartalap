@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
+import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 const _binary = 'rust/target/debug/examples/phone';
@@ -394,6 +395,36 @@ void main() {
       expect(await _read(to, typing), 'typing');
       await expectLater(to.open(typing), throwsA(anything),
           reason: 'not staged, and its key is used');
+    }
+  }, skip: skip);
+
+  test('the Dart code reads a message of a phone that takes the new encryption',
+      () async {
+    final rust = alice = await _Rust.from(alice);
+    await rust.ask(['quantum']);
+    final sent = pb.ChatPayload(
+        version: 1,
+        type: pb.ChatPayloadType.TYPE_MESSAGE_CREATE,
+        messageId: List.filled(16, 7),
+        body: 'hello');
+    for (final group in [false, true]) {
+      if (group) {
+        final key = rust.env('', to: bob.user, payload: await rust.groupKey());
+        expect(
+            (await bob.open(_with(key, await rust.seal(bob.user, key))))
+                .payload,
+            isEmpty);
+      }
+      final env = rust.env('',
+          to: group ? '' : bob.user, payload: sent.writeToBuffer());
+      final sealed =
+          group ? await rust.sealGroup(env) : await rust.seal(bob.user, env);
+      final got = (await bob.open(_with(env, sealed))).payload;
+      expect(got, [...sent.writeToBuffer(), 0x80, 5, 1], reason: 'the flag');
+      final read = pb.ChatPayload.fromBuffer(got);
+      expect(read.body, 'hello');
+      expect(read.type, sent.type);
+      expect(read.messageId, sent.messageId);
     }
   }, skip: skip);
 

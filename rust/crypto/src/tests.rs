@@ -94,6 +94,9 @@ fn phone(user: &'static str, number: u8) -> Phone {
     phone
 }
 
+/// `accepts_quantum: true` in a ChatPayload.
+const FLAG: [u8; 3] = [0x80, 5, 1];
+
 /// A phone that speaks the new version too.
 fn new_phone(user: &'static str, number: u8) -> Phone {
     let mut phone = phone(user, number);
@@ -194,9 +197,15 @@ impl Phone {
     fn open(&mut self, context: &Context, sealed: &[u8]) -> Result<Opened> {
         let me = self.id.clone();
         let before = self.rows.clone();
-        let opened = open(self, &me, context, sealed);
+        let mut opened = open(self, &me, context, sealed);
         if opened.is_err() {
             self.rows = before;
+        }
+        // what was sealed, without the flag a new phone adds
+        if let Ok(opened) = &mut opened {
+            if let Some(sent) = opened.payload.strip_suffix(&FLAG) {
+                opened.payload = sent.to_vec();
+            }
         }
         opened
     }
@@ -268,7 +277,7 @@ fn nothing_unseen(phone: Make) {
     let (long, other) = (vec![b'x'; 500], vec![b'y'; 500]);
     let first = a.seal(&one, &long, &[&b, &tablet]);
     let second = a.seal(&two, &other, &[&b, &tablet]);
-    let content = 500 + 16;
+    let content = 500 + 16 + if a.quantum.is_some() { FLAG.len() } else { 0 };
     let cut = first[..first.len() - content].to_vec();
     let swapped = [&cut[..], &second[second.len() - content..]].concat();
     for bad in [cut, swapped] {
@@ -415,6 +424,44 @@ fn a_chat_moves_to_the_new_version_and_back() {
     assert_eq!((kinds(&sealed.0), sealed.1), (vec![1], false));
     assert_eq!(b.open(&context, &sealed.0).unwrap().payload, b"back");
     assert_eq!([say(&mut b, &mut a, 9), say(&mut a, &mut b, 10)], [2, 2]);
+}
+
+#[test]
+fn a_message_says_its_phone_takes_the_new_version() {
+    // a ChatPayload of nothing but its type
+    let payload = [0x10, 1];
+    let (mut a, mut b) = (phone("alice", 1), phone("bob", 2));
+    let mut op = 0;
+    let mut send = |from: &mut Phone, to: &mut Phone, claimed: Option<&Bundle>| {
+        op += 1;
+        let context = from.context(op, to.user);
+        let claimed = claimed.map(|bundle| (&to.id[..], bundle));
+        let (sealed, _) = seal_dm(from, &context, &payload, "", claimed).unwrap();
+        let opened = to.open(&context, &sealed).unwrap();
+        assert_eq!(opened.payload, payload);
+        // a second delivery says the same
+        assert_eq!(to.open(&context, &sealed).unwrap(), opened);
+        (sealed[2], opened.can_move)
+    };
+    let bundle = b.bundle();
+    assert_eq!(send(&mut a, &mut b, Some(&bundle)), (1, false));
+    assert_eq!(send(&mut b, &mut a, None), (2, false));
+    // b updates: its next message on the old session says so
+    b.quantum = Some(quantum_key(&mut b, SystemTime::now()).unwrap());
+    assert_eq!(send(&mut a, &mut b, None), (2, false));
+    assert_eq!(send(&mut b, &mut a, None), (2, true));
+    // the server hides the key: still the old one, and the next one says it again
+    let hidden = Bundle {
+        quantum: None,
+        ..b.bundle()
+    };
+    assert_eq!(send(&mut a, &mut b, Some(&hidden)).0, 1);
+    assert_eq!(send(&mut b, &mut a, None), (2, true));
+    // a claims b's keys: moved, and nothing more to do
+    let bundle = b.bundle();
+    assert_eq!(send(&mut a, &mut b, Some(&bundle)), (7, false));
+    assert_eq!(send(&mut b, &mut a, None), (8, false));
+    assert_eq!(send(&mut a, &mut b, None), (8, false));
 }
 
 #[test]
