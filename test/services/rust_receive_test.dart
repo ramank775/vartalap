@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vartalap/services/chat_service.dart';
 import 'package:vartalap/services/message_crypto.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
@@ -20,7 +21,8 @@ import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
-const _binary = 'rust/target/debug/examples/receive';
+final _binary = Platform.environment['RUST_RECEIVE'] ??
+    'rust/target/debug/examples/receive';
 const _group = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001';
 const _start = 1800000000000;
 
@@ -117,6 +119,7 @@ class _Phone {
 
   Future<void> close() async {
     await receiver.stop();
+    await _stored.close();
     await pushes.close();
     await keys.close();
     await store.close();
@@ -145,6 +148,47 @@ class _Phone {
     await db.close();
     expect(got, await _all(store.db), reason: 'Rust, after ${env.opId}');
   }
+
+  /// The receipts for [channel]: both queue them, Rust on a copy, and must
+  /// leave the same database.
+  Future<void> receipts(String channel,
+      {required bool read, bool shown = true}) async {
+    if (read) await store.markChannelRead(channel, clock.nowMs());
+    final copy = '$path.copy';
+    if (File(copy).existsSync()) File(copy).deleteSync();
+    await store.db.execute('VACUUM INTO ?', [copy]);
+    chat.readReceipts.value = shown;
+    if (read) {
+      await chat.markRead(channel);
+    } else {
+      _stored.add(channel);
+      await chat.queueDeliveryReceiptsNow();
+    }
+    await ask({'receipts': channel, 'read': read, 'read_receipts': shown},
+        path: copy);
+    final db = await databaseFactoryFfi.openDatabase(copy,
+        options: OpenDatabaseOptions(singleInstance: false));
+    final got = await _all(db);
+    await db.close();
+    expect(got, await _all(store.db), reason: 'Rust, receipts read=$read');
+  }
+
+  final _stored = StreamController<String>.broadcast(sync: true);
+  late final chat = ChatService(
+    store: store,
+    scheduler: SyncScheduler(
+        store: store,
+        wsTransport: _Wire(),
+        restTransport: _Wire(),
+        backoff: const FixedBackoff(Duration(milliseconds: 10))),
+    authClient: AuthClient(baseUrl: Uri.parse('http://localhost'))
+      ..restoreSession(accesskey: 'a', userId: user),
+    wsTransport: WsTransport(
+        endpoint: Uri.parse('ws://example.invalid/wss'),
+        auth: AuthClient(baseUrl: Uri.parse('http://example.invalid'))),
+    uuidGen: Uuid7Gen(userIdBits: Uuid7Gen.parseUserIdHex(user)),
+    clock: clock,
+  )..bindDeliverySource(_stored.stream);
 
   /// Every row of every table, but for what is chance: the ids of ops this
   /// phone makes, and what is in the key records.
@@ -181,7 +225,6 @@ class _Phone {
   Future<List<String>> ask(Map<String, Object?> job, {String? path}) async {
     final process = await Process.start(_binary, []);
     process.stdin.write(jsonEncode({
-      ...job,
       'db': path ?? this.path,
       'user': user,
       'device': device,
@@ -189,6 +232,7 @@ class _Phone {
       'read_receipts': true,
       'asked': <Object>[],
       'now': clock.nowMs(),
+      ...job,
     }));
     await process.stdin.close();
     final [out, error] = await Future.wait([
@@ -200,6 +244,14 @@ class _Phone {
     expect(answer['effects'], isNotNull, reason: '$answer');
     return (answer['effects'] as List).cast<String>();
   }
+
+  Future<List<Object?>> held(String namespace) async => [
+        for (final row in await rows('e2ee_records'))
+          if (row['namespace'] == namespace) row['record_key']
+      ];
+
+  Future<void> lose(String namespace) => store.db
+      .delete('e2ee_records', where: 'namespace = ?', whereArgs: [namespace]);
 
   Future<List<Map<String, Object?>>> rows(String table) =>
       store.db.query(table);
@@ -386,6 +438,59 @@ void main() {
           [_group]);
       expect(await b.rows('messages'), isEmpty);
       expect(await b.rows('outbound_ops'), isEmpty);
+      expect(await b.held('inbox'), isEmpty);
+    }, skip: rust ? skip : null);
+
+    test(
+        'a phone that lost its keys gets a message again, once, '
+        'received by ${rust ? 'Rust' : 'Dart'}', () async {
+      final dm = dmChannelId(alice, bob);
+      a.rust = b.rust = rust;
+      for (final phone in [a, b]) {
+        await phone.group([alice, bob]);
+        await phone.dm(phone == a ? bob : alice);
+      }
+      Future<List<InboundEnvelope>> pass(_Phone from, _Phone to) async {
+        final ops = [for (final op in await from.flush()) ...op.ops];
+        for (final op in ops) {
+          await to.receive(op);
+        }
+        return ops;
+      }
+
+      for (final channel in [dm, _group]) {
+        await a.write(channel, 'hello');
+        await pass(a, b);
+        await b.write(channel, 'hello too');
+        await pass(b, a);
+        await b.lose(channel == dm ? 'session' : 'sender_key');
+        final id = await a.write(channel, 'and now?');
+        await pass(a, b);
+        expect(await b.store.fetchMessage(id), isNull);
+        final [request] = await pass(b, a);
+        // asked again by another op: it was sent again already
+        await a.receive(request.as('01a3185c-0000-7000-82c2-c00000000010'));
+        expect(await a.rows('outbound_ops'), hasLength(1));
+        await pass(a, b);
+        expect((await b.store.fetchMessage(id))?.body, 'and now?');
+      }
+      expect((await b.rows('messages')).map((m) => m['content_type']),
+          isNot(contains(kUndecryptedType)));
+    }, skip: rust ? skip : null);
+
+    test(
+        'an op that does not open changes no key, '
+        'received by ${rust ? 'Rust' : 'Dart'}', () async {
+      b.rust = rust;
+      final dm = dmChannelId(alice, bob);
+      await a.dm(bob);
+      await a.write(dm, 'hello');
+      final [(again: _, ops: [first])] = await a.flush();
+      final keys = await b.rows('e2ee_records');
+      final damaged = [...first.payload]..[first.payload.length - 1] ^= 4;
+      await b.receive(first.withPayload(damaged));
+      expect(await b.rows('e2ee_records'), keys);
+      expect(await b.rows('messages'), hasLength(1));
     }, skip: rust ? skip : null);
   }
 
@@ -474,7 +579,7 @@ Future<void> _talk(_Phone a, _Phone b, FakeClock clock, Random random) async {
         where: 'content_type = ?', whereArgs: [kUndecryptedType]);
     if (waiting.isNotEmpty) asked++;
     if (once(2)) {
-      await phone.ask({'receipts': ops.last.channelId, 'read': once(2)});
+      await phone.receipts(ops.last.channelId, read: once(2), shown: !once(4));
     }
   }
 
@@ -512,7 +617,7 @@ Future<void> _talk(_Phone a, _Phone b, FakeClock clock, Random random) async {
   for (var round = 0; round < 12; round++) {
     for (final phone in [a, b]) {
       for (final channel in [dm, _group]) {
-        await phone.ask({'receipts': channel, 'read': false});
+        await phone.receipts(channel, read: false);
       }
       await send(phone);
     }
@@ -536,6 +641,9 @@ Future<void> _talk(_Phone a, _Phone b, FakeClock clock, Random random) async {
   expect(onB.difference(onA), isEmpty, reason: 'only on the second');
   expect(onA.join(), isNot(contains('?')));
   for (final phone in [a, b]) {
+    expect(await phone.held('inbox'), isEmpty, reason: 'opened copies stay');
+  }
+  for (final phone in [a, b]) {
     final own = await phone.store.db.query('messages',
         where: 'author_user_id = ?', whereArgs: [phone.user]);
     expect(
@@ -546,7 +654,10 @@ Future<void> _talk(_Phone a, _Phone b, FakeClock clock, Random random) async {
 }
 
 extension on InboundEnvelope {
-  InboundEnvelope withPayload(List<int> payload) => InboundEnvelope(
+  InboundEnvelope withPayload(List<int> payload) => _with(payload, opId);
+  InboundEnvelope as(String opId) => _with(payload, opId);
+
+  InboundEnvelope _with(List<int> payload, String opId) => InboundEnvelope(
       opId: opId,
       channelId: channelId,
       senderUserId: senderUserId,
