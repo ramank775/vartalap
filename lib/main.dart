@@ -60,6 +60,7 @@ import 'package:vartalap/services/message_crypto.dart';
 import 'package:vartalap/services/notifications.dart';
 import 'package:vartalap/services/v2_archive.dart';
 import 'package:vartalap/services/push_service.dart';
+import 'package:vartalap/services/wake_client.dart';
 import 'package:vartalap/theme/theme.dart';
 import 'package:vartalap/widgets/Inherited/app_services.dart';
 import 'package:vartalap_store/vartalap_store.dart';
@@ -69,6 +70,22 @@ import 'package:workmanager/workmanager.dart' hide BackoffPolicy;
 import 'package:workmanager/workmanager.dart' as wm show BackoffPolicy;
 
 final ConfigStore configStore = ConfigStore();
+
+/// How long each part of this engine's start took, for the tester log: a
+/// push to a closed app waits for all of it (docs/TICK_LATENCY.md).
+class _StartSteps {
+  final int at = DateTime.now().millisecondsSinceEpoch;
+  final _watch = Stopwatch()..start();
+  final _took = StringBuffer();
+
+  void done(String step) {
+    _took.write(' $step=${_watch.elapsedMilliseconds}');
+    _watch.reset();
+  }
+
+  @override
+  String toString() => 'dart=$at$_took';
+}
 
 // Each entry point runs in TesterLog.zoned: tester mode logs its prints
 // (decision 281).
@@ -542,12 +559,12 @@ class AppServices {
       await chatService.queueDeliveryReceiptsNow();
       scheduler.tickSoon();
       final deadline = DateTime.now().add(within);
-      // ponytail: polls every 250 ms; give the scheduler a "drained"
-      // signal if this ever has to react faster.
+      // ponytail: polls; Google holds the next push back until this is over.
+      // Give the scheduler a "drained" signal if it shows in a profile.
       while (DateTime.now().isBefore(deadline) &&
           await store.hasUnsentOps(
               dueBy: DateTime.now().millisecondsSinceEpoch + 3000)) {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
       }
       if (!await store.hasUnsentOps()) return true;
     } catch (e) {
@@ -770,12 +787,18 @@ Future<AppServices> initializeApp({
   bool pushEvents = true,
   @visibleForTesting Uri? server,
 }) async {
+  final steps = _StartSteps();
+  final apiUrl = server ?? Uri.parse(ConfigStore.apiUrl);
+  // First thing in a push wake: the double tick waits for its fetch.
+  final early = background && pushEvents ? connectingClient(apiUrl) : null;
   await configStore.init();
   final info = configStore.packageInfo;
   await CrashReports.install(build: '${info.version}+${info.buildNumber}');
   await TesterLog.install(
       engine: background ? (pushEvents ? 'wake' : 'bg') : 'app',
       build: '${info.version}+${info.buildNumber}');
+
+  steps.done('info');
 
   // --- config / secure-storage bootstrapping --------------------------------
   final prefs = await SharedPreferences.getInstance();
@@ -790,19 +813,21 @@ Future<AppServices> initializeApp({
 
   // --- local store: one file per account, opened once we know who ---------
   final docsDir = await getApplicationDocumentsDirectory();
+  steps.done('files');
 
   // --- transport + auth -----------------------------------------------------
-  final apiUrl = server ?? Uri.parse(ConfigStore.apiUrl);
   final wsUrl = server?.replace(scheme: 'ws', path: '/wss') ??
       Uri.parse(ConfigStore.wsUrl);
 
   // Every call to our server says which build this is (decision 192).
-  final httpClient = AppBuildClient(configStore.appBuild, apiUrl.host);
+  final httpClient = AppBuildClient(configStore.appBuild, apiUrl.host, early);
+  final repeating = repeatingClient(httpClient);
   final authClient = AuthClient(baseUrl: apiUrl, httpClient: httpClient);
   final authService = AuthService(client: authClient);
   await authService.init(
       hasAccountDatabase: (userId) =>
           File(accountDbPath(docsDir.path, userId)).exists());
+  steps.done('session');
 
   final wsTransport = WsTransport(
       endpoint: wsUrl, auth: authClient, appBuild: configStore.appBuild);
@@ -813,7 +838,7 @@ Future<AppServices> initializeApp({
   final restTransport = RestTransport(
     baseUrl: apiUrl,
     auth: authClient,
-    httpClient: httpClient,
+    httpClient: repeating,
     connectivityStream: Connectivity()
         .onConnectivityChanged
         .map((results) => !results.contains(ConnectivityResult.none)),
@@ -854,6 +879,7 @@ Future<AppServices> initializeApp({
     onAction: notificationAction,
   );
   await notifications.init();
+  steps.done('plugins');
 
   // What a wake sends, the receipts for what it pulled first: the wake is
   // not done before that is out.
@@ -873,7 +899,7 @@ Future<AppServices> initializeApp({
     restTransport: restTransport,
     opTransport: background
         ? OpsTransport(
-            wsEndpoint: wsUrl, auth: authClient, httpClient: httpClient)
+            wsEndpoint: wsUrl, auth: authClient, httpClient: repeating)
         : null,
     pushService: pushService,
     notifications: notifications,
@@ -953,6 +979,7 @@ Future<AppServices> initializeApp({
   // currentUserId), open its store and stand up the inbound receiver now
   // so push frames apply from first WS connection. Otherwise it lands on
   // login. A wake with no one signed in leaves the disk alone.
+  steps.done('push');
   final restoredUserId = authClient.currentUserId;
   if (restoredUserId != null || !background) {
     await migrateLegacyDb(docsDir.path, restoredUserId);
@@ -960,7 +987,8 @@ Future<AppServices> initializeApp({
   try {
     if (restoredUserId != null) {
       await services.openAccount(restoredUserId, adoptGroups: !background);
-      TesterLog.instance?.add('start', 'account opened');
+      steps.done('account');
+      TesterLog.instance?.add('start', 'account opened $steps');
       // Shares still running get their service back (a restart, or
       // Android stopped it).
       if (!background) unawaited(LiveLocation.instance?.resume());
