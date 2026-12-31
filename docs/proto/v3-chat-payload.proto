@@ -153,6 +153,13 @@ message ChatPayload {
   // SYNC_PROTOCOL §27.
   ChatLinkPreview link_preview = 75;
 
+  // The sending phone takes the new encryption (SYNC_PROTOCOL.md §6a.9,
+  // decision 400): a receiver that does too claims its keys and moves the
+  // chat over. On every payload of such a phone, whatever its type. The
+  // Rust core sets and reads it, not the app; older builds ignore it. Goes
+  // when the old encryption does.
+  bool accepts_quantum = 80;
+
   // Live location (SYNC_PROTOCOL.md §21, decision 223; fields 130-139).
   // For TYPE_LIVE_LOCATION_UPDATE: the sharer's newest position.
   LiveLocationPoint live_location_point = 130;

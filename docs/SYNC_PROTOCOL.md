@@ -735,9 +735,15 @@ message can reach an old and a new device.
 - **Which one.** A phone that speaks the new one publishes a quantum prekey
   (AUTH_CONTRACT §17.6). A sender that speaks it too starts a kind 7 session on
   claimed keys that have one, a kind 1 session on keys that do not. Without a
-  claim it stays on the session it has, the new one first. An old session is
-  worth a look at the peer's published keys now and then: once there is a
-  quantum prekey, a claim moves the chat over.
+  claim it stays on the session it has, the new one first.
+- **Moving a chat over** (decision 400). A phone that has published a quantum
+  prekey says so in everything it seals, receipts too: `accepts_quantum`,
+  field 80 of ChatPayload, 3 bytes, which older builds ignore. A phone that
+  speaks the new one and still has an old session with the sender claims its
+  keys, and its next message starts the new session. The flag is inside the
+  encryption, not in `Envelope.flags`: the server can neither see nor clear it.
+  A claim that brings no quantum prekey for a phone that said it has one stays
+  on the old session; the next flag is the next try.
 - **Messages under way** still open: both sessions are kept. The identity key
   is the same one, so moving over changes no security code.
 - **Going back.** A phone back on an older build publishes keys without a

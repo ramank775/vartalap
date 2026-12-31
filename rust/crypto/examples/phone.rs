@@ -97,6 +97,8 @@ fn run(table: &mut Table, me: &str, command: &str, a: &[&str]) -> Result<String>
                 opened.identity_changed
             ))
         }
+        // publishes a key for the new encryption
+        "quantum" => quantum_key(table, std::time::SystemTime::now()).map(|_| String::new()),
         "applied" => applied(table, &context(a)).map(|()| String::new()),
         "device" => Ok(session_device(table, a[0])?.unwrap_or("-".into())),
         // … payload retry_of [device registration identity signed_id signed signature one_time_id one_time]
