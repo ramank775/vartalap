@@ -204,6 +204,23 @@ pub fn note(
     refresh_last(db, id)
 }
 
+/// Decision 184: [user]'s phone has new keys, and every chat with them says so.
+pub fn note_new_identity(db: &Connection, user: &str, now: i64) -> Result<()> {
+    let mut query = db.prepare_cached(
+        "SELECT c.channel_id FROM channels c JOIN channel_members cm
+             ON cm.channel_id = c.channel_id AND cm.user_id = ? AND cm.removed_at IS NULL
+          WHERE c.tombstoned = 0",
+    )?;
+    let chats = query.query_map([user], |row| row.get::<_, String>(0))?;
+    for channel in chats.collect::<rusqlite::Result<Vec<_>>>()? {
+        // a message's id is its own in all chats, so the chat is in it
+        let id = format!("sc-{user}-{channel}-{now}");
+        let event = ("securityCode", &[user.to_string()][..], None);
+        note(db, &id, &channel, user, event, now)?;
+    }
+    Ok(())
+}
+
 pub fn put_invite(
     db: &Connection,
     channel: &str,

@@ -431,6 +431,24 @@ pub fn receipt(
     Ok(())
 }
 
+/// The server time of the newest message in [channel] from someone else: what a
+/// receipt of ours is up to.
+pub fn latest_from_others(db: &Connection, me: &str, channel: &str) -> Result<Option<i64>> {
+    let latest = db
+        .prepare_cached(concat!(
+            "SELECT COALESCE(server_timestamp_ms, 0) FROM messages
+              WHERE channel_id = ? AND tombstoned = 0 AND author_user_id != ?
+                AND content_type IS NOT 'application/x-vartalap-group-event'
+                AND message_state != 'imported'
+              ORDER BY ",
+            newest_first!(),
+            " LIMIT 1"
+        ))?
+        .query_row([channel, me], |row| row.get(0))
+        .optional()?;
+    Ok(latest)
+}
+
 /// §28, decision 305: a receipt covers a message of ours at [marker] that this
 /// phone does not hold, though it holds older ones: a power cut took its newest.
 /// The time after which to ask for them; none if nothing is missing.

@@ -42,6 +42,10 @@ Future<void> against(InboundReceiver r, Map<String, Object?> job,
     Future<void> Function() apply) async {
   if (!_built) return apply();
   final path = '${_dir.path}/${_copies++}.db';
+  // as every account has it (E2eeRecordStore.createSchema); empty here
+  await r.store.db.execute('CREATE TABLE IF NOT EXISTS e2ee_records '
+      '(namespace TEXT, record_key TEXT, value BLOB, '
+      'PRIMARY KEY (namespace, record_key))');
   await r.store.db.execute('VACUUM INTO ?', [path]);
   job = {
     ...job,

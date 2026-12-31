@@ -10,6 +10,8 @@ mod channels;
 mod envelope;
 mod messages;
 mod receive;
+mod sealed;
+mod sending;
 
 pub use channels::{Group, Roster};
 pub use envelope::Envelope;
@@ -17,6 +19,7 @@ pub use receive::{Effect, Opening};
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use vartalap_crypto::{RecordCipher, Records};
@@ -37,15 +40,20 @@ pub const SCHEMA: i64 = 15;
 
 pub struct Store {
     db: Connection,
-    cipher: RecordCipher,
-    user: String,
-    device: String,
+    me: Arc<Me>,
     /// Settings › Privacy › Read receipts (decision 223): while off, a DM
     /// peer's read receipt counts as delivered only.
     pub read_receipts: bool,
     /// §28: what we asked whom for, by channel and peer: the times between
     /// which a returned copy of our own message is kept.
     pub asked: HashMap<(String, String), (i64, i64)>,
+}
+
+/// This phone's account, and the cipher of its key records.
+struct Me {
+    user: String,
+    device: String,
+    cipher: RecordCipher,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -110,9 +118,11 @@ impl Store {
         }
         Ok(Store {
             db,
-            cipher: RecordCipher::new(user, key),
-            user: user.into(),
-            device: device.into(),
+            me: Arc::new(Me {
+                user: user.into(),
+                device: device.into(),
+                cipher: RecordCipher::new(user, key),
+            }),
             read_receipts: true,
             asked: HashMap::new(),
         })
@@ -121,9 +131,9 @@ impl Store {
 
 /// The `e2ee_records` table (the Dart `E2eeRecordStore`), in the transaction
 /// open on [db].
-pub(crate) struct Table<'a> {
-    pub db: &'a Connection,
-    pub cipher: &'a RecordCipher,
+struct Table<'a> {
+    db: &'a Connection,
+    cipher: &'a RecordCipher,
 }
 
 fn storage(why: rusqlite::Error) -> vartalap_crypto::Error {

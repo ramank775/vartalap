@@ -13,7 +13,7 @@ use crate::proto::payload::{
     server_event_payload::Body, ChatPayload, ChatPayloadType as Type, EventRsvp, InviteAnswer,
     MessageStateValue, ServerEventPayload,
 };
-use crate::{Error, Result, Store};
+use crate::{sealed, Error, Result, Store};
 
 /// What an op leaves for the app to do, once it is stored.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +31,11 @@ pub enum Effect {
     },
     /// A live location's position, stop or permission: its `ChatPayload`.
     LiveLocation { payload: Vec<u8> },
+    /// This person's phone has new keys. Their chats say so already.
+    NewIdentity { user: String },
+    /// This phone of theirs takes the new encryption (§6a.9): claim its keys,
+    /// and the next message moves over.
+    CanMove { user: String, device: String },
     /// Someone in the address book has an account now: look it up again.
     ContactJoined { user: String },
     /// §28: this phone lost messages of its own in [channel]: ask [peer] for
@@ -177,7 +182,7 @@ impl Store {
         env: &Envelope,
         group: &Group,
         now: i64,
-        open: impl FnOnce(&Connection, &Envelope) -> Result<Opening>,
+        open: impl FnOnce(&Connection, &Envelope, &mut Vec<Effect>) -> Result<Opening>,
     ) -> Result<Vec<Effect>> {
         // Immediate: another engine of the app may be receiving the same op
         let tx = self
@@ -188,13 +193,21 @@ impl Store {
             env: env.clone(),
             group,
             now,
-            me: &self.user,
+            me: &self.me.user,
             read_receipts: self.read_receipts,
             asked: &mut self.asked,
             effects: vec![],
         };
         op.apply(open)?;
+        if op.is_seen()? {
+            sealed::applied(&tx, &self.me, env)?;
+        }
         let effects = op.effects;
+        for effect in &effects {
+            if let Effect::NewIdentity { user } = effect {
+                channels::note_new_identity(&tx, user, now)?;
+            }
+        }
         tx.commit()?;
         Ok(effects)
     }
@@ -230,9 +243,9 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut effects = vec![];
-        if channels::adopt(&tx, &self.user, channel, roster, now)? {
+        if channels::adopt(&tx, &self.me.user, channel, roster, now)? {
             let users = roster.roles.iter().map(|(user, _)| &user[..]);
-            unnamed(&tx, &self.user, users, &mut effects)?;
+            unnamed(&tx, &self.me.user, users, &mut effects)?;
         }
         tx.commit()?;
         Ok(effects)
@@ -290,7 +303,7 @@ struct Op<'a> {
 impl Op<'_> {
     fn apply(
         &mut self,
-        open: impl FnOnce(&Connection, &Envelope) -> Result<Opening>,
+        open: impl FnOnce(&Connection, &Envelope, &mut Vec<Effect>) -> Result<Opening>,
     ) -> Result<()> {
         let env = self.env.clone();
         if env.channel_id.is_empty() || env.op_id.is_empty() || env.payload.is_empty() {
@@ -322,7 +335,7 @@ impl Op<'_> {
             return Ok(());
         }
         // Opened before the chat is made: a group key never makes one.
-        let (payload, retry_of) = match open(self.db, &env)? {
+        let (payload, retry_of) = match open(self.db, &env, &mut self.effects)? {
             Opening::Read { payload, retry_of } => (payload, retry_of),
             Opening::Taken => return Ok(()),
             Opening::Never if is_lossy(&env) => return Ok(()),
@@ -447,23 +460,33 @@ impl Op<'_> {
         self.mark_seen()
     }
 
+    /// A group's receipt may be remembered in the group ([`Op::group_receipt`]):
+    /// with no chat for this op, those are looked through too.
     fn is_seen(&self) -> Result<bool> {
         Ok(self
             .db
-            .prepare_cached("SELECT 1 FROM op_id_seen WHERE channel_id = ? AND op_id = ?")?
+            .prepare_cached(
+                "SELECT 1 FROM op_id_seen WHERE op_id = ?2 AND channel_id IN (
+                   SELECT ?1 UNION ALL
+                   SELECT channel_id FROM channels WHERE kind = 'group'
+                      AND NOT EXISTS (SELECT 1 FROM channels WHERE channel_id = ?1))",
+            )?
             .exists([&self.env.channel_id, &self.env.op_id])?)
     }
 
-    /// An op is applied once (§7.2). In a channel we do not hold there is
-    /// nothing to remember it by, and nothing it could do twice.
+    /// An op is applied once (§7.2).
     fn mark_seen(&self) -> Result<()> {
+        self.mark_seen_in(&self.env.channel_id)
+    }
+
+    fn mark_seen_in(&self, channel: &str) -> Result<()> {
         self.db
             .prepare_cached(
                 "INSERT OR IGNORE INTO op_id_seen (channel_id, op_id, seen_at)
                  SELECT ?1, ?2, ?3
                   WHERE EXISTS (SELECT 1 FROM channels WHERE channel_id = ?1)",
             )?
-            .execute(params![self.env.channel_id, self.env.op_id, self.now])?;
+            .execute(params![channel, self.env.op_id, self.now])?;
         Ok(())
     }
 
@@ -547,7 +570,8 @@ impl Op<'_> {
         messages::insert(self.db, self.me, &message, self.now)
     }
 
-    /// "Waiting for this message", where it would be (decision 188).
+    /// "Waiting for this message", where it would be, and its sender asked for it
+    /// again (decision 188).
     fn placeholder(&mut self) -> Result<()> {
         let env = &self.env;
         let message = Message {
@@ -560,13 +584,14 @@ impl Op<'_> {
             ..Default::default()
         };
         messages::insert(self.db, self.me, &message, self.now)?;
-        self.mark_seen()
+        self.mark_seen()?;
+        sealed::ask_again(self.db, self.me, &self.env, self.now)
     }
 
     /// Typing: told, never stored. One that does not open is dropped.
     fn ephemeral(
         &mut self,
-        open: impl FnOnce(&Connection, &Envelope) -> Result<Opening>,
+        open: impl FnOnce(&Connection, &Envelope, &mut Vec<Effect>) -> Result<Opening>,
     ) -> Result<()> {
         let env = &self.env;
         let on = if env.payload[0] == SERVER_EVENT {
@@ -575,7 +600,7 @@ impl Op<'_> {
                 _ => return Ok(()),
             }
         } else {
-            let Opening::Read { payload, .. } = open(self.db, env)? else {
+            let Opening::Read { payload, .. } = open(self.db, env, &mut self.effects)? else {
                 return Ok(());
             };
             match ChatPayload::decode(&payload[..]) {
@@ -609,7 +634,13 @@ impl Op<'_> {
             }
             _ => return Ok(()),
         }
-        self.mark_seen()
+        // with no chat with its sender it is remembered in the group: given
+        // again it would not open, and look like a message to wait for
+        if channels::exists(self.db, &self.env.channel_id)? {
+            self.mark_seen()
+        } else {
+            self.mark_seen_in(&group)
+        }
     }
 
     fn receipt(&mut self, chat: &Chat, state: State, channel: &str) -> Result<()> {
@@ -662,7 +693,7 @@ impl Op<'_> {
             let own_channel = std::mem::replace(&mut self.env.channel_id, channel.into());
             let made = made_ms(&chat.message).unwrap_or(at);
             self.store_chat(chat, self.me, made, at)?;
-            self.mark_seen()?;
+            self.mark_seen_in(channel)?;
             self.env.channel_id = own_channel;
             // the sender had it, so it got there
             let state = State::Delivered;

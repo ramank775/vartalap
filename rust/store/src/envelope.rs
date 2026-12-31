@@ -1,5 +1,7 @@
 //! An op as the server sends it, its ids in text, and what the ids say.
 
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use prost::Message;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -80,11 +82,25 @@ impl Envelope {
 
 /// The user id in a UUIDv7 of ours: the 36 bits after the variant.
 pub fn user_of(id: &Uuid) -> String {
-    let bits = id
-        .as_bytes()
-        .iter()
-        .fold(0u128, |all, b| all << 8 | u128::from(*b));
-    format!("{:09x}", (bits >> 26) & 0xf_ffff_ffff)
+    format!("{:09x}", (id.as_u128() >> 26) & 0xf_ffff_ffff)
+}
+
+/// A new op or message id of [user]'s, in the layout of the Dart `Uuid7Gen`:
+/// the time, a counter, the user, their device (always 0), and chance.
+pub fn new_id(user: &str, now: i64) -> String {
+    static MADE: AtomicU16 = AtomicU16::new(0);
+    let user = u128::from_str_radix(user, 16).unwrap_or_default() & 0xf_ffff_ffff;
+    let count = u128::from(MADE.fetch_add(1, Ordering::Relaxed) & 0xfff);
+    let mut chance = [0; 4];
+    getrandom::fill(&mut chance).expect("the phone has randomness");
+    let chance = u128::from(u32::from_be_bytes(chance) >> 10);
+    let bits = (now as u128 & 0xffff_ffff_ffff) << 80
+        | 7 << 76
+        | count << 64
+        | 2 << 62
+        | user << 26
+        | chance;
+    Uuid::from_u128(bits).to_string()
 }
 
 fn user_text(bytes: &[u8]) -> Option<String> {
@@ -100,10 +116,7 @@ fn user_text(bytes: &[u8]) -> Option<String> {
 /// When a UUIDv7 was made; none for another id.
 pub fn made_ms(id: &str) -> Option<i64> {
     let id = Uuid::parse_str(id).ok()?;
-    let ms = id.as_bytes()[..6]
-        .iter()
-        .fold(0, |all, b| all << 8 | i64::from(*b));
-    (id.get_version_num() == 7).then_some(ms)
+    (id.get_version_num() == 7).then_some((id.as_u128() >> 80) as i64)
 }
 
 /// The id of two people's chat, which both sides work out from their user ids.

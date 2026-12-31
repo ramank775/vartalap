@@ -7,6 +7,8 @@ license = "GPL-3.0-only"
 description = "The account's database and what an op from the server does to it: the Dart ChatStore and InboundReceiver, in Rust"
 
 [dependencies]
+base64 = "0.22"
+getrandom = "0.4"
 prost = "0.14"
 # Never `bundled`: the app has its own libsqlite3.so, and two copies of SQLite
 # in one process break each other's file locks.

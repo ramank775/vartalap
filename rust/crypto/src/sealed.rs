@@ -311,6 +311,15 @@ pub fn session_device(records: &impl Records, user: &str) -> Result<Option<Strin
     Ok(version(records, user, &device)?.map(|_| device))
 }
 
+/// [user]'s phone [device] could not open what we sent: the next message to it
+/// starts a new session.
+pub fn reset_session(records: &mut impl Records, user: &str, device: &str) -> Result<()> {
+    let to = address(user, device);
+    session::archive(records, &to)?;
+    signal::archive(records, &to)?;
+    records.write("peer_device", user, device.as_bytes())
+}
+
 /// The version we would seal in for this phone; none without a session.
 pub fn version(records: &impl Records, user: &str, device: &str) -> Result<Option<Version>> {
     let to = address(user, device);
