@@ -242,24 +242,27 @@ class CrashReports {
   }
 
   /// Every report leaves through here. A tester's carries the log too
-  /// (decision 325); with no app to take the file, it goes without.
+  /// (decision 325), given up before an email app is: the share sheet is
+  /// for a phone that has none.
   Future<bool> _send(Map<String, String> mail) async {
     final tester = TesterLog.instance;
     final log = mail.containsKey('file') || !(tester?.enabled.value ?? false)
         ? null
         : tester!.export();
-    Future<bool> go(Map<String, String> m) async {
-      final kind = m.containsKey('file') ? 'File' : '';
-      try {
-        return await handOff('email$kind', m) ||
-            await handOff('share$kind', m);
-      } catch (_) {
-        return false;
+    final mails = [
+      if (log != null) {...mail, 'file': log.path},
+      mail,
+    ];
+    for (final how in const ['email', 'share']) {
+      for (final m in mails) {
+        try {
+          if (await handOff(m.containsKey('file') ? '${how}File' : how, m)) {
+            return true;
+          }
+        } catch (_) {} // the next one may
       }
     }
-
-    return (log != null && await go({...mail, 'file': log.path})) ||
-        await go(mail);
+    return false;
   }
 
   static String deviceLine(Map<String, String> device) =>

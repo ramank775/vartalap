@@ -331,11 +331,15 @@ class E2eeCrypto {
           peer: env.peer,
           ttlSec: env.ttlSec,
         );
-        if (await _records.read('keys_taken', _inboxKey(env)) != null) {
-          return (payload: Uint8List(0), retryOf: '');
+        Future<({Uint8List payload, String retryOf})?> opened() async {
+          if (await _records.read('keys_taken', _inboxKey(env)) != null) {
+            return (payload: Uint8List(0), retryOf: '');
+          }
+          final staged = await _records.read('inbox', _inboxKey(env));
+          return staged == null ? null : context.decodeAuthenticated(staged);
         }
-        final staged = await _records.read('inbox', _inboxKey(env));
-        if (staged != null) return context.decodeAuthenticated(staged);
+
+        if (await opened() case final before?) return before;
         try {
           final (opened, changed) = await _open(env, context);
           changed.forEach(_identityChanges.add);
@@ -343,6 +347,9 @@ class E2eeCrypto {
         } on DatabaseException {
           rethrow;
         } catch (e) {
+          // Another engine (a push wake beside the hourly check) may have
+          // opened it since we looked, and an op opens only once.
+          if (await opened() case final since?) return since;
           throw E2eeUndecryptable(e);
         }
       });

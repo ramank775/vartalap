@@ -230,10 +230,10 @@ class AppServices {
   /// [CryptoLockedScreen] until [retryAccount] or [resetCrypto] opens it.
   final cryptoLocked = ValueNotifier<String?>(null);
 
-  /// The account whose database would not open (locked, a full disk): the
-  /// app shows [CryptoLockedScreen], without its Reset, until
+  /// The account whose database would not open (locked, a full disk), and
+  /// why: the app shows [CryptoLockedScreen], with Report for Reset, until
   /// [retryAccount] opens it.
-  final openFailed = ValueNotifier<String?>(null);
+  final openFailed = ValueNotifier<OpenFailure?>(null);
 
   /// Unset until the first [openAccount]. [closeAccount] leaves the last
   /// one in place, over its closed store, so a widget built while the
@@ -275,8 +275,8 @@ class AppServices {
   Future<void> openAccount(String userId, {bool adoptGroups = true}) async {
     try {
       await _openAccount(userId, adoptGroups: adoptGroups);
-    } catch (_) {
-      openFailed.value = userId;
+    } catch (e, st) {
+      openFailed.value = (userId: userId, error: e, stack: st);
       rethrow;
     }
   }
@@ -469,9 +469,14 @@ class AppServices {
 
   /// [CryptoLockedScreen]'s Try again.
   Future<void> retryAccount() async {
-    final userId = cryptoLocked.value ?? openFailed.value;
+    final userId = cryptoLocked.value ?? openFailed.value?.userId;
     if (userId == null) return;
-    await openAccount(userId);
+    try {
+      await openAccount(userId);
+    } catch (e) {
+      debugPrint('Account not opened: $e'); // the screen says why
+      return;
+    }
     if (store != null) unawaited(pullPendingSync());
   }
 
@@ -964,12 +969,11 @@ Future<AppServices> initializeApp({
         unawaited(authService.attestOnLaunch().catchError((Object _) {}));
       }
     }
-  } catch (e, st) {
+  } catch (e) {
     // A job fails and WorkManager tries it again; the app opens all the
-    // same and says so ([AppServices.openFailed]).
+    // same and says why ([AppServices.openFailed]).
     if (background) rethrow;
     debugPrint('Account not opened: $e');
-    CrashReports.instance?.record(e, st);
   } finally {
     accountOpened.complete();
   }
@@ -1372,8 +1376,9 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         onReset: widget.services.resetCrypto,
       );
     }
-    if (widget.services.openFailed.value != null) {
-      return CryptoLockedScreen(onRetry: widget.services.retryAccount);
+    if (widget.services.openFailed.value case final failure?) {
+      return CryptoLockedScreen(
+          onRetry: widget.services.retryAccount, failure: failure);
     }
     if (_username == null) {
       // A new account has no backup to bring back.

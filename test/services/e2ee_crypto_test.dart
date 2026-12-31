@@ -170,6 +170,25 @@ void main() {
     expect(await bob.open(reply), 'on the new session');
   });
 
+  // A push wake and the hourly check are two engines on one database: both
+  // look, neither has it yet, and the op opens only once.
+  test('two engines that open the same message both get it', () async {
+    final other = E2eeCrypto(
+      db: bob.db,
+      records: bob.records,
+      selfUserId: bob.userId,
+      selfDeviceId: bob.deviceId,
+      directory: directory.devices,
+      claim: directory.claim,
+    );
+    for (final (i, text) in ['first', 'second'].indexed) {
+      final env = await alice.send(bob, text, opId: 'op-$i');
+      final opened =
+          await Future.wait([bob.crypto.open(env), other.open(env)]);
+      expect(opened.map((o) => utf8.decode(o.payload)), [text, text]);
+    }
+  });
+
   test('first message claims a prekey; replies ride the session', () async {
     final first = await alice.send(bob, 'hi bob');
     expect(first.payload.sublist(0, 3), [kSealedMarker, kSealedVersion, 1]);

@@ -215,7 +215,10 @@ void main() {
       openError = StateError('database is locked');
       await expectLater(services.openAccount(alice, adoptGroups: false),
           throwsStateError);
-      expect(services.openFailed.value, alice);
+      expect(services.openFailed.value?.userId, alice);
+      await services.retryAccount();
+      expect(services.openFailed.value?.userId, alice,
+          reason: 'still locked: the screen stays, nothing is thrown');
       expect(services.cryptoLocked.value, isNull,
           reason: 'its keys are fine: no offer to reset them');
 
