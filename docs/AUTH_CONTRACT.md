@@ -2535,5 +2535,23 @@ still holds the database while the foreground deletes the account writes into
 the unlinked file, which goes when it closes; its accesskey is already revoked
 and its copy of the wrapping key dies with its isolate seconds later.
 
+### 17.6 The quantum prekey (SYNC_PROTOCOL §6a.9)
+
+`PUT /keys/me` also takes an optional
+
+```json
+"quantumPreKey": {"id": 1, "publicKey": "<base64 1569 bytes, first 0x08>", "signature": "<base64 64-byte signature>"}
+```
+
+a Kyber-1024 key signed by the identity key; one per device, not used up by a
+claim. A higher id replaces it, a lower one is ignored, the same id with other
+bytes is `409 KEY_CONFLICT`. An upload without one removes it: that phone is
+back on a build that cannot use it.
+
+The key is returned, as `quantumPreKey` (`null` when there is none), only to a
+caller that asks: `GET /keys/{userId}?quantum=true`, `"quantum": true` in the
+claim's body, or an upload that carried one. Apps from before it refuse a
+bundle with a field they do not know, so it must never be sent unasked.
+
 ---
 

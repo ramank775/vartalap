@@ -1,0 +1,5 @@
+# The compiler Signal's library is built with, for CI and the app alike.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
