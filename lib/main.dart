@@ -27,6 +27,7 @@ import 'package:image_picker_android/image_picker_android.dart';
 import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show DatabaseException;
 import 'package:vartalap/config/config_store.dart';
 import 'package:vartalap/screens/battery/background_access.dart';
 import 'package:vartalap/screens/chat/chat.dart';
@@ -229,6 +230,11 @@ class AppServices {
   /// [CryptoLockedScreen] until [retryAccount] or [resetCrypto] opens it.
   final cryptoLocked = ValueNotifier<String?>(null);
 
+  /// The account whose database would not open (locked, a full disk), and
+  /// why: the app shows [CryptoLockedScreen], with Report for Reset, until
+  /// [retryAccount] opens it.
+  final openFailed = ValueNotifier<OpenFailure?>(null);
+
   /// Unset until the first [openAccount]. [closeAccount] leaves the last
   /// one in place, over its closed store, so a widget built while the
   /// logout is still landing reads nothing rather than throwing.
@@ -267,19 +273,32 @@ class AppServices {
   /// Open [userId]'s own database and start what reads and writes it.
   /// [AuthService.onLogin] at login, `initializeApp` for a restored session.
   Future<void> openAccount(String userId, {bool adoptGroups = true}) async {
+    try {
+      await _openAccount(userId, adoptGroups: adoptGroups);
+    } catch (e, st) {
+      openFailed.value = (userId: userId, error: e, stack: st);
+      rethrow;
+    }
+  }
+
+  Future<void> _openAccount(String userId, {required bool adoptGroups}) async {
     await closeAccount();
-    cryptoLocked.value = null;
     final path = accountDbPath(dbDir, userId);
     final isNew = !await File(path).exists();
     final store = await openDb(path, userId);
     offerRestore = adoptGroups && isNew;
     try {
       cryptoRecords = await authService.openCryptoRecords(store.db, userId);
+    } on DatabaseException {
+      // Not the keys: no reason to offer starting encryption over.
+      await store.close();
+      rethrow;
     } catch (e) {
       // Never a crash on every launch: the user decides (a wake just skips).
       debugPrint('Crypto records unavailable: $e');
       await store.close();
       cryptoLocked.value = userId;
+      openFailed.value = null;
       return;
     }
     await store.initSyncPointer(freshSyncPointer(authClient.signedInAt));
@@ -346,6 +365,9 @@ class AppServices {
       await backup.load();
       backUpSoon();
     }
+    // Last: the screen behind these is built from what was opened here.
+    cryptoLocked.value = null;
+    openFailed.value = null;
   }
 
   /// [ensureKeysPublished] for the open account. Best effort: the next
@@ -447,9 +469,14 @@ class AppServices {
 
   /// [CryptoLockedScreen]'s Try again.
   Future<void> retryAccount() async {
-    final userId = cryptoLocked.value;
+    final userId = cryptoLocked.value ?? openFailed.value?.userId;
     if (userId == null) return;
-    await openAccount(userId);
+    try {
+      await openAccount(userId);
+    } catch (e) {
+      debugPrint('Account not opened: $e'); // the screen says why
+      return;
+    }
     if (store != null) unawaited(pullPendingSync());
   }
 
@@ -884,7 +911,17 @@ Future<AppServices> initializeApp({
     await Workmanager().cancelAll().catchError((Object _) {});
   };
   try {
-    if (pushEvents) await pushService.start(reconcile: !background);
+    if (pushEvents) {
+      final started = pushService.start(reconcile: !background);
+      // The app's first screen does not wait for it: registering asks
+      // Google or our server.
+      if (background) {
+        await started;
+      } else {
+        unawaited(started.catchError(
+            (Object e) => debugPrint('Push init failed: $e')));
+      }
+    }
   } catch (e) {
     // No distributor plugin (desktop, tests) — push is simply off.
     debugPrint('Push init failed: $e');
@@ -932,6 +969,11 @@ Future<AppServices> initializeApp({
         unawaited(authService.attestOnLaunch().catchError((Object _) {}));
       }
     }
+  } catch (e) {
+    // A job fails and WorkManager tries it again; the app opens all the
+    // same and says why ([AppServices.openFailed]).
+    if (background) rethrow;
+    debugPrint('Account not opened: $e');
   } finally {
     accountOpened.complete();
   }
@@ -1081,6 +1123,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     });
     _isLogin = widget.services.authService.isLoggedIn;
     widget.services.cryptoLocked.addListener(_onCryptoLocked);
+    widget.services.openFailed.addListener(_onCryptoLocked);
     _username = widget.services.authService.username;
     _usernameSub = widget.services.authService.usernameChange.listen((u) {
       setState(() => _username = u);
@@ -1172,12 +1215,18 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     return true;
   }
 
+  /// Signed in, with a username, and its database open: what a link, a
+  /// notification's chat or a share waits for.
+  bool get _accountOpen =>
+      _isLogin &&
+      _username != null &&
+      widget.services.cryptoLocked.value == null &&
+      widget.services.openFailed.value == null;
+
   void _openPendingLink() {
     final link = _pendingLink;
     final context = _navKey.currentContext;
-    if (link == null || context == null || !_isLogin || _username == null) {
-      return;
-    }
+    if (link == null || context == null || !_accountOpen) return;
     _pendingLink = null;
     unawaited(openUsernameLink(
       context,
@@ -1189,7 +1238,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
 
   Future<void> _openPendingChat() async {
     final channelId = _pendingChat;
-    if (channelId == null || !_isLogin || _username == null) return;
+    if (channelId == null || !_accountOpen) return;
     _pendingChat = null;
     if (channelId == kInvitesNotification) {
       final navigator = _navKey.currentState;
@@ -1222,10 +1271,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     final navigator = _navKey.currentState;
     if (share == null ||
         navigator == null ||
-        !_isLogin ||
-        _username == null ||
-        _askDiscoverability ||
-        widget.services.cryptoLocked.value != null) {
+        !_accountOpen ||
+        _askDiscoverability) {
       return;
     }
     _pendingShare = null;
@@ -1328,6 +1375,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         onRetry: widget.services.retryAccount,
         onReset: widget.services.resetCrypto,
       );
+    }
+    if (widget.services.openFailed.value case final failure?) {
+      return CryptoLockedScreen(
+          onRetry: widget.services.retryAccount, failure: failure);
     }
     if (_username == null) {
       // A new account has no backup to bring back.
@@ -1490,6 +1541,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     IsolateNameServer.removePortNameMapping(_actionPort);
     _actions.close();
     widget.services.cryptoLocked.removeListener(_onCryptoLocked);
+    widget.services.openFailed.removeListener(_onCryptoLocked);
     _authSub.cancel();
     _usernameSub.cancel();
     _wsStateSub?.cancel();

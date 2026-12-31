@@ -690,6 +690,9 @@ class InboundReceiver {
   /// this message" in its place, recorded as handled so the pointer moves
   /// on, and its sender is asked to re-send it.
   Future<void> _placeholder(InboundEnvelope env) async {
+    // Another engine (a push wake beside the hourly check) pulled the same
+    // op, opened it and stored it since we looked: nothing is missing.
+    if (await store.hasSeenOpId(env.channelId, env.opId)) return;
     // ignore: avoid_print
     print('InboundReceiver: cannot decrypt channel=${env.channelId} '
         'op_id=${env.opId}; asking for a re-send');

@@ -264,7 +264,10 @@ class MainActivity: FlutterActivity() {
                         // the grant travels with the clip, through a chooser too
                         send.clipData = ClipData.newRawUri("", uri)
                         if (call.method == "emailFile") {
-                            send.apply { selector = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")) }
+                            toEmailApp(send) ?: run {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
                         } else {
                             Intent.createChooser(send, null)
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -296,6 +299,28 @@ class MainActivity: FlutterActivity() {
                     false
                 })
             }
+    }
+
+    /**
+     * [send], an ACTION_SEND with a file, for the phone's email apps only:
+     * the only one or the user's default, else a choice between them; null
+     * when there is none. Not by a `mailto:` selector: Android holds [send]'s
+     * type against it, so no app ever matched.
+     */
+    private fun toEmailApp(send: Intent): Intent? {
+        val mailto = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
+        @Suppress("DEPRECATION")
+        val apps = packageManager.queryIntentActivities(mailto, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { Intent(send).setPackage(it.activityInfo.packageName) }
+            .distinctBy { it.`package` }
+            .filter { it.resolveActivity(packageManager) != null }
+        val usual = mailto.resolveActivity(packageManager)?.packageName
+        apps.singleOrNull { it.`package` == usual }?.let { return it }
+        if (apps.size < 2) return apps.firstOrNull()
+        // ponytail: a chooser takes two more apps, so three in all
+        return Intent.createChooser(apps[0], null)
+            .putExtra(Intent.EXTRA_INITIAL_INTENTS, apps.drop(1).toTypedArray())
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
