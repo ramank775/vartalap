@@ -23,6 +23,8 @@ runs:
       shell: bash
       working-directory: rust
       run: |
+        # Signal's library compiles its .proto files
+        sudo apt-get install -y -q protobuf-compiler
         cargo fmt --check
         cargo clippy --locked --all-targets -- -D warnings
         cargo test --locked
