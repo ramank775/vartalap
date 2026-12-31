@@ -175,7 +175,7 @@ class InboundReceiver {
   /// dropped. Persist it if answers turn out to come that late.
   final Map<String, ({int since, int upTo})> _asked = {};
 
-  /// Tests only: runs every apply, so that the Rust receiver (rust/store) can
+  /// Tests only: runs every apply, so that the Rust receiver (vartalap_core) can
   /// be held against this one, on the same op and database.
   static Future<void> Function(InboundReceiver receiver, InboundEnvelope env,
       Future<void> Function() apply)? check;

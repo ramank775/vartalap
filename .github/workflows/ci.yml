@@ -1,18 +1,16 @@
 name: "ci"
 
-# A pull request or a push to master is checked; a v* tag is checked and
-# released in one job (decisions 211, 216).
+# A pull request is checked, merged with master as it is then; a v* tag is
+# checked and released in one job (decisions 211, 216).
 on:
   push:
-    branches:
-      - "master"
     tags:
       - "v*"
   pull_request:
     branches:
       - "master"
 
-# A newer push to the same branch or pull request makes an older run moot.
+# A newer push to the same pull request makes an older run moot.
 # Tag runs are never cancelled.
 concurrency:
   group: ci-${{ github.ref }}

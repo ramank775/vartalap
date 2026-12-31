@@ -1,7 +1,7 @@
 /// Two phones that talk over real encryption and lose, repeat and damage ops,
-/// one of them receiving with the Rust core (rust/store) on the database the
+/// one of them receiving with the Rust core (vartalap_core) on the database the
 /// Dart code reads and sends from. Needs
-/// `cargo build --manifest-path rust/Cargo.toml --examples`.
+/// `cargo build --manifest-path packages/vartalap_core/rust/Cargo.toml --examples`.
 library vartalap.services.rust_receive_test;
 
 import 'dart:async';
@@ -22,7 +22,7 @@ import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 final _binary = Platform.environment['RUST_RECEIVE'] ??
-    'rust/target/debug/examples/receive';
+    'packages/vartalap_core/rust/target/debug/examples/receive';
 const _group = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001';
 const _start = 1800000000000;
 
@@ -395,7 +395,7 @@ void main() {
   // CI builds it; a silent skip there would hide a break
   final skip = built || Platform.environment['CI'] == 'true'
       ? null
-      : 'cargo build --manifest-path rust/Cargo.toml --examples';
+      : 'cargo build --manifest-path packages/vartalap_core/rust/Cargo.toml --examples';
 
   const alice = '0a11ce001', bob = '0b0b00002';
   late Directory dir;

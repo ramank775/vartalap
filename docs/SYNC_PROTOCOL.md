@@ -672,7 +672,7 @@ in its app sandbox.
 
 ### 6a.8 Several devices to one account (decision 397; not switched on)
 
-The Rust core (`rust/crypto`) reads and writes this; no app build uses it
+The Rust core (`packages/vartalap_core/rust/crypto`) reads and writes this; no app build uses it
 yet and the server links no devices. Every build with the core must read
 it, so that linking can be opened later without a forced update.
 

@@ -1,7 +1,7 @@
-/// A phone on the Rust crypto (rust/crypto) and a phone on ours in Dart: each
+/// A phone on the Rust crypto (vartalap_core) and a phone on ours in Dart: each
 /// opens what the other seals, and a phone can move from one to the other and
 /// back with its stored sessions. Needs
-/// `cargo build --manifest-path rust/Cargo.toml --example phone`.
+/// `cargo build --manifest-path packages/vartalap_core/rust/Cargo.toml --example phone`.
 library vartalap.services.rust_crypto_test;
 
 import 'dart:async';
@@ -16,7 +16,7 @@ import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_transport/vartalap_transport.dart';
 
-const _binary = 'rust/target/debug/examples/phone';
+const _binary = 'packages/vartalap_core/rust/target/debug/examples/phone';
 const _group = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001';
 const _dm = 'd-alice-bob';
 
@@ -299,7 +299,7 @@ void main() {
   // CI builds it; a silent skip there would hide a break
   final skip = built || Platform.environment['CI'] == 'true'
       ? null
-      : 'cargo build --manifest-path rust/Cargo.toml --example phone';
+      : 'cargo build --manifest-path packages/vartalap_core/rust/Cargo.toml --example phone';
 
   late _Phone alice, bob;
   setUp(() async {

@@ -21,7 +21,7 @@ runs:
     # test/services/rust_crypto_test.dart talks to.
     - name: Rust core
       shell: bash
-      working-directory: rust
+      working-directory: packages/vartalap_core/rust
       run: |
         # Signal's library compiles its .proto files
         sudo apt-get install -y -q protobuf-compiler

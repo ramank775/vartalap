@@ -1,5 +1,5 @@
 /// Every kind of op, from anyone, in any order, late, twice, on messages and
-/// groups that may not be here: the Rust receiver (rust/store) must do with it
+/// groups that may not be here: the Rust receiver (vartalap_core) must do with it
 /// what the Dart one does, and tell the app the same.
 library;
 

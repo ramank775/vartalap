@@ -1,7 +1,7 @@
-/// Holds the Rust receiver (rust/store) against the Dart one: every op a test
+/// Holds the Rust receiver (vartalap_core) against the Dart one: every op a test
 /// pushes is also given to Rust, on a copy of the database from just before,
 /// and must leave the same rows in every table. Needs
-/// `cargo build --manifest-path rust/Cargo.toml --examples`.
+/// `cargo build --manifest-path packages/vartalap_core/rust/Cargo.toml --examples`.
 library;
 
 import 'dart:convert';
@@ -12,7 +12,7 @@ import 'package:test/test.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
 
 final _binary = Platform.environment['RUST_RECEIVE'] ??
-    '../../rust/target/debug/examples/receive';
+    '../vartalap_core/rust/target/debug/examples/receive';
 
 /// Every row of every table, in an order of its own.
 Future<Map<String, List<String>>> _rows(Database db) async => {

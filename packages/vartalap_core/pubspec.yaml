@@ -1,0 +1,7 @@
+name: vartalap_core
+description: The app's core in Rust (rust/), which no app build uses yet. The Dart calls to it will be in lib/.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
