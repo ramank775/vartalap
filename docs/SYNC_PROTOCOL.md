@@ -1517,7 +1517,7 @@ service learns nothing but timing. The client reconnects WS and
 pulls its timeline (§10.6), which carries the full payload.
 
 Coalescing: if multiple envelopes are enqueued in quick succession,
-the server MAY debounce the publish (no more than one wake per
+the server MAY debounce the publish (no more than one wake per half
 second per recipient; per 5 seconds for an app build before 107, which
 spends 9 s on each wake). A wake the window holds back is sent when
 it ends, never dropped: the phone may have pulled before that

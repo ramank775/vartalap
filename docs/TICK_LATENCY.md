@@ -14,7 +14,9 @@ How long a sender waits for ✓✓, step by step, measured on the receiving phon
 scripts/tick_times.py vartalap-log.txt
 ```
 
-It prints the median and the 95th percentile of every step for each case.
+It prints the median and the 95th percentile of every step for each case. For
+an app Android had to start, that includes loading the Flutter engine and each
+part of our own start.
 The tick itself is exact: both ends are stamps by the server. Builds up to 108
 do not log every step, and their times rest on the phone's own clock.
 
@@ -57,6 +59,11 @@ app's own steps apart, not for how long they take on a phone. Medians, ms.
 | Make the receipt | 43 | 75 | |
 | Send the receipt | 13 | 11 | 6 |
 | **Tick** | **1,354** | **449** | **143** |
+
+Where the start goes when the app is closed (8 pushes, 31 Dec 2026, same
+emulator): Android starts the process 29, the Flutter engine 64, our own start
+until the first request 42, fetch and store 46. A phone's secure storage is a
+separate chip and its processor is slower, so its shares will differ.
 
 ## Still to measure
 

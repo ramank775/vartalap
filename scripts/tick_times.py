@@ -22,6 +22,12 @@ STEPS = [
     ('to_google', '  server to Google'),
     ('google', '  Google to phone'),
     ('start', '  app start to our code'),
+    ('engine', '    load the Flutter engine'),
+    ('info', '    app info, logs'),
+    ('files', '    settings, folders'),
+    ('session', '    sign-in from secure storage'),
+    ('plugins', '    jobs, notifications'),
+    ('register', '    take the push'),
     ('open', 'open the chats'),
     ('pull', 'fetch from the server'),
     ('store', 'decrypt and store'),
@@ -62,8 +68,9 @@ def rows(lines):
         elif text.startswith('wake times: ') and w and 'received' not in w:
             for key, value in re.findall(r'(\w+)=(\S+)', text):
                 w[key] = int(value) if value.isdigit() else value
-        elif text == 'account opened' and w:
-            w.setdefault('opened', at)
+        elif text.startswith('account opened') and w and 'opened' not in w:
+            w['opened'] = at
+            w['steps'] = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', text)}
         elif (a := re.match(r'Sync: answered after (\d+) ms', text)) and w:
             w.setdefault('pull', int(a[1]))
             w.setdefault('answered', at)
@@ -108,6 +115,11 @@ def rows(lines):
                         row['google'] = came + off - w['sent']
                 if w['cold'] and 'opened' in w:
                     row['open'] = w['opened'] - w['wake']
+                    for key in ('info', 'files', 'session', 'plugins', 'push'):
+                        if key in w['steps']:
+                            row['register' if key == 'push' else key] = w['steps'][key]
+                    if 'dart' in w['steps'] and 'engine' in w:
+                        row['engine'] = w['steps']['dart'] - w['engine']
                 if 'pull' in w:
                     row['pull'] = w['pull']
                     row['store'] = stored[engine]['at'] - w['answered']
@@ -155,7 +167,8 @@ def selftest():
         line(1600, '[wake/push] wake'),
         line(1605, f'[wake/push] wake times: sent={t0 + 200} received={t0 + 900} '
                    f'process={t0 + 800} engine={t0 + 950} network=mobile'),
-        line(1900, '[wake/start] account opened'),
+        line(1900, f'[wake/start] account opened dart={t0 + 1200} info=60 files=20 '
+                   'session=250 plugins=30 push=45 account=290'),
         line(2300, '[wake/print] Sync: answered after 390 ms'),
         line(2350, f'[wake/print] Sync: pulled 2 frames, pointer {t0 - 9} -> {t0}'),
         line(2360, f'[wake/print] ChatService: delivery receipt op=a-1 up to {t0}'),
@@ -164,6 +177,7 @@ def selftest():
     ]
     (row,) = rows(new)
     want = dict(push=1600, to_google=200, google=600, start=800, open=300,
+                engine=250, info=60, files=20, session=250, plugins=30, register=45,
                 pull=390, store=50, seal=50, send=100, tick=2450, net='mobile',
                 off=0, case='closed, app started for it, idle over an hour')
     got = {k: round(v) if isinstance(v, float) else v for k, v in row.items() if k != 'when'}
