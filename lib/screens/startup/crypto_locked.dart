@@ -136,24 +136,34 @@ class _CryptoLockedScreenState extends State<CryptoLockedScreen> {
           padding: const EdgeInsets.all(kSpaceLg),
           child: Column(
             children: [
-              const Spacer(),
-              const AppLogo(size: 40),
-              const SizedBox(height: kSpaceLg),
-              Text(
-                title,
-                style: textTheme.headlineSmall,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: kSpaceMd),
-              Text(
-                text,
-                textAlign: TextAlign.center,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  height: 1.5,
+              // Scrolls: a large font on a small phone does not fit.
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        const AppLogo(size: 40),
+                        const SizedBox(height: kSpaceLg),
+                        Text(
+                          title,
+                          style: textTheme.headlineSmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: kSpaceMd),
+                        Text(
+                          text,
+                          textAlign: TextAlign.center,
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(height: kSpaceMd),
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(

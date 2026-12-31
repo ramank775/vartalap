@@ -50,6 +50,13 @@ void main() {
       });
     addTearDown(() => CrashReports.instance = null);
 
+    // a small phone with a large font: the test fails on an overflow
+    tester.view.physicalSize = const Size(320, 480);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
     var retries = 0;
     Future<void> show(Object error) => tester.pumpWidget(MaterialApp(
           home: CryptoLockedScreen(
