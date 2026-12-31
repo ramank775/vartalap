@@ -79,6 +79,7 @@ void main() {
     final keepers = <String, Database>{};
     final opened = <String>[];
     Object? openError;
+    var unreadable = false; // opens, and then every query fails
 
     AppServices build(Uri api) {
       final client = AuthClient(baseUrl: api)..setDeviceId('device-test');
@@ -102,7 +103,9 @@ void main() {
           final uri = 'file:$path?vfs=memdb';
           keepers[path] ??= await databaseFactoryFfi.openDatabase(uri,
               options: OpenDatabaseOptions(singleInstance: false));
-          return ChatStore.open(path: uri, selfUserId: userId);
+          final store = await ChatStore.open(path: uri, selfUserId: userId);
+          if (unreadable) await store.close();
+          return store;
         },
       );
     }
@@ -229,6 +232,20 @@ void main() {
       expect(services.openFailed.value, isNull);
       expect(whenCleared, [isNotNull],
           reason: 'the chat list is built the moment this clears');
+    });
+
+    test('a database error while the keys are read is not a lost key',
+        () async {
+      unreadable = true;
+      await expectLater(services.openAccount(alice, adoptGroups: false),
+          throwsA(isA<DatabaseException>()));
+      expect(services.cryptoLocked.value, isNull,
+          reason: 'resetting encryption would be offered for nothing');
+      expect(services.openFailed.value?.userId, alice);
+
+      unreadable = false;
+      await services.retryAccount();
+      expect(services.openFailed.value, isNull);
     });
 
     test('deleting the account erases its file', () async {

@@ -102,6 +102,29 @@ void main() {
     );
   });
 
+  test('starting does not wait for the first send: the app\'s first screen '
+      'waits for the start', timeout: const Timeout(Duration(seconds: 15)),
+      () async {
+    final store = await storeWithPendingOp('op-keys', 'c-keys');
+    final scheduler = schedulerFor(store, _ScriptedTransport(connected: true),
+        _ScriptedTransport(connected: true));
+    // The peer's keys, asked of a server that does not answer.
+    final asked = Completer<void>();
+    final keys = Completer<List<int>>();
+    scheduler.seal = (op, peer) {
+      asked.complete();
+      return keys.future;
+    };
+    addTearDown(() async {
+      keys.complete(const [0x01]);
+      await scheduler.stop();
+      await store.close();
+    });
+
+    await scheduler.start().timeout(const Duration(seconds: 5));
+    await asked.future; // the send is under way all the same
+  });
+
   test('the REST transport reconnecting wakes the dispatcher too',
       timeout: const Timeout(Duration(seconds: 15)), () async {
     final store = await ChatStore.open(path: inMemoryDatabasePath);

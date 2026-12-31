@@ -764,6 +764,7 @@ Future<int> pullPendingPages(
 Future<AppServices> initializeApp({
   bool background = false,
   bool pushEvents = true,
+  @visibleForTesting Uri? server,
 }) async {
   await configStore.init();
   final info = configStore.packageInfo;
@@ -787,8 +788,9 @@ Future<AppServices> initializeApp({
   final docsDir = await getApplicationDocumentsDirectory();
 
   // --- transport + auth -----------------------------------------------------
-  final apiUrl = Uri.parse(ConfigStore.apiUrl);
-  final wsUrl = Uri.parse(ConfigStore.wsUrl);
+  final apiUrl = server ?? Uri.parse(ConfigStore.apiUrl);
+  final wsUrl = server?.replace(scheme: 'ws', path: '/wss') ??
+      Uri.parse(ConfigStore.wsUrl);
 
   // Every call to our server says which build this is (decision 192).
   final httpClient = AppBuildClient(configStore.appBuild, apiUrl.host);
