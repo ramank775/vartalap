@@ -17,6 +17,15 @@ runs:
         for d in packages/*/ tools/; do (cd "$d" && dart pub get); done
     - shell: bash
       run: flutter analyze
+    # Rust comes with the runner. Its tests build the phone that
+    # test/services/rust_crypto_test.dart talks to.
+    - name: Rust core
+      shell: bash
+      working-directory: rust
+      run: |
+        cargo fmt --check
+        cargo clippy --locked --all-targets -- -D warnings
+        cargo test --locked
     # On the Dart VM of the runner: no Android build, no NDK.
     - name: flutter test (not test/integration, which needs a live server)
       shell: bash
