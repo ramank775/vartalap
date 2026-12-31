@@ -6,9 +6,10 @@ use chacha20poly1305::{
     ChaCha20Poly1305,
 };
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::session::{self, address, Bundle};
-use crate::{curve, group, Error, Records, Result};
+use crate::{curve, group, signal, Error, Records, Result};
 
 const MARKER: u8 = 0x45;
 const FORMAT: u8 = 2;
@@ -16,9 +17,13 @@ const FIRST: u8 = 1;
 const MESSAGE: u8 = 2;
 const GROUP: u8 = 3;
 /// A 1:1 message to several devices: how many, then for each its id (16
-/// bytes), its kind (FIRST or MESSAGE), a 2-byte length and the Signal
+/// bytes), its kind (a 1:1 one of either version), a 2-byte length and the Signal
 /// message; the rest is the content, if it was worth sealing only once.
 const DEVICES: u8 = 6;
+/// The same three of the new version ([`signal`]).
+const SIGNAL_FIRST: u8 = 7;
+const SIGNAL_MESSAGE: u8 = 8;
+const SIGNAL_GROUP: u8 = 9;
 /// What such a device finds inside: the payload itself, or the key and the
 /// SHA-256 of the content. It says which, so the server cannot take the
 /// content away unseen.
@@ -29,6 +34,17 @@ const SHARE_ABOVE: usize = 64;
 /// First byte of a 1:1 plaintext that hands over a group key: the group's id
 /// (16 bytes) and the key follow.
 const GROUP_KEY: u8 = 0x4b;
+/// The same of the new version; its key says the group itself.
+const SIGNAL_GROUP_KEY: u8 = 0x4c;
+
+/// Which of the two encryptions is in use with a phone (decision 396).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    /// Ours, as in the Dart code.
+    Old,
+    /// Signal's library, with quantum-safe keys.
+    New,
+}
 
 /// What an op's envelope says of it. It is not sent again inside: each side
 /// hashes the envelope it holds, so a moved or altered one does not open.
@@ -67,27 +83,12 @@ fn content_cipher(key: &[u8]) -> Result<ChaCha20Poly1305> {
     ChaCha20Poly1305::new_from_slice(key).map_err(|_| Error::Invalid("content key"))
 }
 
-fn uuid_bytes(text: &str) -> Result<Vec<u8>> {
-    let hex: String = text.chars().filter(|c| *c != '-').collect();
-    if text.len() != 36 || hex.len() != 32 || !hex.is_ascii() {
-        return Err(Error::Invalid("id"));
-    }
-    (0..32)
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| Error::Invalid("id")))
-        .collect()
+fn uuid(text: &str) -> Result<Uuid> {
+    Uuid::parse_str(text).map_err(|_| Error::Invalid("id"))
 }
 
-fn uuid_text(bytes: &[u8]) -> String {
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    [
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..],
-    ]
-    .join("-")
+fn id_text(bytes: &[u8]) -> String {
+    Uuid::from_slice(bytes).unwrap_or_default().to_string()
 }
 
 impl Context {
@@ -112,7 +113,7 @@ impl Context {
         let retry = if retry_of.is_empty() {
             vec![]
         } else {
-            uuid_bytes(retry_of)?
+            uuid(retry_of)?.as_bytes().to_vec()
         };
         Ok([
             &[FORMAT],
@@ -133,7 +134,7 @@ impl Context {
         }
         let (retry_of, payload) = match plain[17] {
             0 => (String::new(), &plain[18..]),
-            16 if plain.len() >= 34 => (uuid_text(&plain[18..34]), &plain[34..]),
+            16 if plain.len() >= 34 => (id_text(&plain[18..34]), &plain[34..]),
             _ => return Err(Error::Invalid("frame")),
         };
         Ok(Opened {
@@ -177,7 +178,7 @@ pub fn open(
     let sender = address(&context.sender_user, &context.sender_device);
     let (kind, body, shared) = match *kind {
         DEVICES => {
-            let (kind, body, content) = for_device(body, &uuid_bytes(me)?)?;
+            let (kind, body, content) = for_device(body, uuid(me)?.as_bytes())?;
             (kind, body, Some(content))
         }
         kind => (kind, body, None),
@@ -185,8 +186,15 @@ pub fn open(
     let (mut plain, identity_changed) = match kind {
         FIRST => session::decrypt_first(records, &sender, body)?,
         MESSAGE => session::decrypt(records, &sender, body)?,
+        SIGNAL_FIRST | SIGNAL_MESSAGE => {
+            signal::decrypt(records, &sender, body, kind == SIGNAL_FIRST)?
+        }
         GROUP => (
             group::decrypt(records, &context.own_group_key(), body)?,
+            false,
+        ),
+        SIGNAL_GROUP => (
+            signal::group_decrypt(records, uuid(&context.channel_id)?, &sender, body)?,
             false,
         ),
         _ => return Err(Error::Invalid("kind")),
@@ -207,20 +215,23 @@ pub fn open(
         plain = context.encode(&opened.payload, &opened.retry_of)?;
     }
     opened.identity_changed = identity_changed;
-    if kind != GROUP {
+    if !matches!(kind, GROUP | SIGNAL_GROUP) {
         // a message from a phone proves it is that user's current one
         records.write(
             "peer_device",
             &context.sender_user,
             context.sender_device.as_bytes(),
         )?;
-        if let [GROUP_KEY, rest @ ..] = &opened.payload[..] {
-            if rest.len() < 16 {
-                return Err(Error::Invalid("group key"));
+        if let [marker @ (GROUP_KEY | SIGNAL_GROUP_KEY), rest @ ..] = &opened.payload[..] {
+            if *marker == SIGNAL_GROUP_KEY {
+                signal::accept(records, &sender, rest)?;
+            } else {
+                let (id, key) = rest
+                    .split_at_checked(16)
+                    .ok_or(Error::Invalid("group key"))?;
+                let name = group::name(&id_text(id), &context.sender_user, &context.sender_device);
+                group::accept(records, &name, key)?;
             }
-            let (id, key) = rest.split_at(16);
-            let name = group::name(&uuid_text(id), &context.sender_user, &context.sender_device);
-            group::accept(records, &name, key)?;
             records.write("keys_taken", &inbox_key, &[0])?;
             return Ok(Opened {
                 identity_changed,
@@ -243,7 +254,8 @@ fn for_device<'a>(body: &'a [u8], me: &[u8]) -> Result<(u8, &'a [u8], &'a [u8])>
         let (head, after) = rest.split_at_checked(19).ok_or(short.clone())?;
         let length = u16::from_be_bytes([head[17], head[18]]) as usize;
         let (message, after) = after.split_at_checked(length).ok_or(short.clone())?;
-        if head[..16] == *me && matches!(head[16], FIRST | MESSAGE) {
+        if head[..16] == *me && matches!(head[16], FIRST | MESSAGE | SIGNAL_FIRST | SIGNAL_MESSAGE)
+        {
             ours = Some((head[16], message));
         }
         rest = after;
@@ -266,7 +278,55 @@ pub fn session_device(records: &impl Records, user: &str) -> Result<Option<Strin
         return Ok(None);
     };
     let device = String::from_utf8(device).map_err(|_| Error::Storage("peer_device".into()))?;
-    Ok(session::can_send(records, &address(user, &device))?.then_some(device))
+    Ok(version(records, user, &device)?.map(|_| device))
+}
+
+/// The version we would seal in for this phone; none without a session. An
+/// old one is worth a look at the phone's published keys now and then: once
+/// there is a quantum-safe one, claim them and the next message moves over.
+pub fn version(records: &impl Records, user: &str, device: &str) -> Result<Option<Version>> {
+    let to = address(user, device);
+    Ok(if signal::can_send(records, &to)? {
+        Some(Version::New)
+    } else {
+        session::can_send(records, &to)?.then_some(Version::Old)
+    })
+}
+
+/// Seals [plain] for one phone, in the version of the keys claimed from it or,
+/// with none claimed, of the session we have. The kind, the message, and
+/// whether its user's identity changed.
+fn seal_for(
+    records: &mut impl Records,
+    user: &str,
+    device: &str,
+    claimed: Option<&Bundle>,
+    plain: &[u8],
+) -> Result<(u8, Vec<u8>, bool)> {
+    let to = address(user, device);
+    let started = match claimed {
+        Some(bundle) => match &bundle.quantum {
+            Some(quantum) => signal::start(records, &to, bundle, quantum)?,
+            None => {
+                // gone back to a build without the new version
+                records.remove("signal_session", &to)?;
+                session::start(records, &to, bundle)?
+            }
+        },
+        None => false,
+    };
+    let version = version(records, user, device)?.ok_or(Error::NoSession)?;
+    let (message, first, changed) = match version {
+        Version::New => signal::encrypt(records, &to, plain)?,
+        Version::Old => session::encrypt(records, &to, plain)?,
+    };
+    let kind = match (version, first) {
+        (Version::Old, true) => FIRST,
+        (Version::Old, false) => MESSAGE,
+        (Version::New, true) => SIGNAL_FIRST,
+        (Version::New, false) => SIGNAL_MESSAGE,
+    };
+    Ok((kind, message, started || changed))
 }
 
 /// Seals [payload] for the 1:1 [context] names, and says whether the peer's
@@ -279,23 +339,17 @@ pub fn seal_dm(
     retry_of: &str,
     claimed: Option<(&str, &Bundle)>,
 ) -> Result<(Vec<u8>, bool)> {
-    let mut changed = false;
     let device = match claimed {
-        Some((device, bundle)) => {
-            changed = session::start(records, &address(&context.peer, device), bundle)?;
+        Some((device, _)) => {
             records.write("peer_device", &context.peer, device.as_bytes())?;
             device.to_string()
         }
         None => session_device(records, &context.peer)?.ok_or(Error::NoSession)?,
     };
     let plain = context.encode(payload, retry_of)?;
-    let (message, first, pinned) =
-        session::encrypt(records, &address(&context.peer, &device), &plain)?;
-    let kind = if first { FIRST } else { MESSAGE };
-    Ok((
-        [&[MARKER, FORMAT, kind], &message[..]].concat(),
-        changed || pinned,
-    ))
+    let bundle = claimed.map(|(_, bundle)| bundle);
+    let (kind, message, changed) = seal_for(records, &context.peer, &device, bundle, &plain)?;
+    Ok(([&[MARKER, FORMAT, kind], &message[..]].concat(), changed))
 }
 
 /// Seals [payload] for every one of [targets]: the peer's devices and our own
@@ -325,17 +379,13 @@ pub fn seal_devices(
     let mut sealed = vec![MARKER, FORMAT, DEVICES, count];
     let mut changed = vec![];
     for target in targets {
-        let to = address(target.user, target.device);
-        let started = match target.claimed {
-            Some(bundle) => session::start(records, &to, bundle)?,
-            None => false,
-        };
-        let (message, first, pinned) = session::encrypt(records, &to, &plain)?;
-        if (started || pinned) && !changed.iter().any(|u| u == target.user) {
+        let (kind, message, theirs_changed) =
+            seal_for(records, target.user, target.device, target.claimed, &plain)?;
+        if theirs_changed && !changed.iter().any(|u| u == target.user) {
             changed.push(target.user.to_string());
         }
-        sealed.extend(uuid_bytes(target.device)?);
-        sealed.push(if first { FIRST } else { MESSAGE });
+        sealed.extend(uuid(target.device)?.as_bytes());
+        sealed.push(kind);
         sealed.extend(
             u16::try_from(message.len())
                 .map_err(|_| Error::Invalid("too long"))?
@@ -348,15 +398,30 @@ pub fn seal_devices(
 }
 
 /// Seals [payload] for the group [context] names, on the key its members have.
+/// [version]: the new one once [`version`] says so of every device in it.
 pub fn seal_group(
     records: &mut impl Records,
     context: &Context,
     payload: &[u8],
     retry_of: &str,
+    version: Version,
 ) -> Result<Vec<u8>> {
     let plain = context.encode(payload, retry_of)?;
-    let message = group::encrypt(records, &context.own_group_key(), &plain)?;
-    Ok([&[MARKER, FORMAT, GROUP], &message[..]].concat())
+    let (kind, message) = match version {
+        Version::Old => (
+            GROUP,
+            group::encrypt(records, &context.own_group_key(), &plain)?,
+        ),
+        Version::New => {
+            let us = address(&context.sender_user, &context.sender_device);
+            let group = uuid(&context.channel_id)?;
+            (
+                SIGNAL_GROUP,
+                signal::group_encrypt(records, group, &us, &plain)?,
+            )
+        }
+    };
+    Ok([&[MARKER, FORMAT, kind], &message[..]].concat())
 }
 
 /// The 1:1 payload that hands a member our key for the group, made if there
@@ -366,7 +431,13 @@ pub fn group_key(
     group: &str,
     user: &str,
     device: &str,
+    version: Version,
 ) -> Result<Vec<u8>> {
+    let id = uuid(group)?;
+    if version == Version::New {
+        let key = signal::distribution(records, id, &address(user, device))?;
+        return Ok([&[SIGNAL_GROUP_KEY], &key[..]].concat());
+    }
     let key = group::distribution(records, &group::name(group, user, device))?;
-    Ok([&[GROUP_KEY], &uuid_bytes(group)?[..], &key].concat())
+    Ok([&[GROUP_KEY], &id.as_bytes()[..], &key].concat())
 }

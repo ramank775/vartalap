@@ -14,6 +14,7 @@ use crate::proto::{
     Chain, ChainKey, IdentityKeyPair, MessageKey, PendingPreKey, PreKeyRecord, PreKeySignalMessage,
     Session, SessionRecord, SignalMessage, SignedPreKeyRecord,
 };
+use crate::signal::QuantumKey;
 use crate::{Error, Records, Result};
 
 /// The message version in the high half, the newest we know in the low one.
@@ -35,6 +36,8 @@ pub struct Bundle {
     pub signed_pre_key: Vec<u8>,
     pub signature: Vec<u8>,
     pub pre_key: Option<(u32, Vec<u8>)>,
+    /// Of a phone that speaks the new version.
+    pub quantum: Option<QuantumKey>,
 }
 
 /// A session's record key: the library's address, whose device number is
@@ -333,7 +336,7 @@ impl SessionRecord {
     }
 }
 
-fn identity(records: &impl Records) -> Result<(IdentityKeyPair, u32)> {
+pub fn identity(records: &impl Records) -> Result<(IdentityKeyPair, u32)> {
     let read = |key| {
         records
             .read("self", key)?
@@ -352,7 +355,7 @@ fn identity(records: &impl Records) -> Result<(IdentityKeyPair, u32)> {
 /// Keeps [key] as the user's identity, whatever it was before (decision 184:
 /// never blocks). True when it changed: their chat says so. A device their main
 /// phone vouched for is no change.
-fn pin(records: &mut impl Records, address: &str, key: &[u8]) -> Result<bool> {
+pub fn pin(records: &mut impl Records, address: &str, key: &[u8]) -> Result<bool> {
     let (user, device) = address.split_once('.').unwrap_or((address, ""));
     let device = device.strip_suffix(":1").unwrap_or(device);
     if devices(records, user)?

@@ -699,7 +699,7 @@ sender's own others, in one stored envelope.
 
 ```
 payload = 0x45 | 2 | 6 | count (1)
-          count × ( device_id (16) | kind 1 or 2 | length (2, big endian)
+          count × ( device_id (16) | kind 1, 2, 7 or 8 | length (2, big endian)
                     | Signal message )
           | content
 ```
@@ -712,8 +712,48 @@ once with ChaCha20-Poly1305 under that key (nonce 0, the key is used once).
 A device that finds no part for itself asks for the message again (kind 5).
 With one device to reach a phone sends kind 1 or 2, which every build reads.
 
-**Groups** keep kind 3: the sender's key is handed to every device of every
-member, and to the sender's own others, with a kind 6 message.
+**Groups** keep kind 3 (or 9): the sender's key is handed to every device of
+every member, and to the sender's own others, with a kind 6 message.
+
+### 6a.9 The new encryption beside the old (decision 396; in no app build yet)
+
+Signal's own library (libsignal v0.110.0) replaces our port of its older
+protocol. It adds keys a quantum computer does not break, when a session
+starts (PQXDH) and while it runs (SPQR). Both are in the Rust core; the old
+one goes when every phone has the new one.
+
+```
+kind 7  first 1:1 message to a phone   body = PreKeySignalMessage, version 4
+kind 8  1:1 message                    body = SignalMessage, version 4
+kind 9  group message                  body = SenderKeyMessage, whose
+                                        distribution id is the group's id
+```
+
+The frame inside (§6a.7) and the parts of kind 6 are the same for both, so one
+message can reach an old and a new device.
+
+- **Which one.** A phone that speaks the new one publishes a quantum prekey
+  (AUTH_CONTRACT §17.6). A sender that speaks it too starts a kind 7 session on
+  claimed keys that have one, a kind 1 session on keys that do not. Without a
+  claim it stays on the session it has, the new one first. An old session is
+  worth a look at the peer's published keys now and then: once there is a
+  quantum prekey, a claim moves the chat over.
+- **Messages under way** still open: both sessions are kept. The identity key
+  is the same one, so moving over changes no security code.
+- **Going back.** A phone back on an older build publishes keys without a
+  quantum prekey. It asks for the messages it cannot open (kind 5), and the
+  claim that follows starts an old session. So during the rollout the server
+  could hold two phones on the old encryption by hiding the key, never read
+  them; removing the old one ends that.
+- **Groups** use kind 9 once every device of every member has a new session. The
+  key is handed over as `0x4C` and Signal's distribution message, which names
+  the group.
+- **Size.** Until a device answers, each message to it repeats the start of the
+  session, about 1.8 KB. So a device that opened a kind 7 message must send
+  something back on that session, its delivery receipt at the least.
+- **Replays.** One quantum prekey serves every sender for 30 days (and opens for
+  30 more). A phone remembers the sessions started on it, so an old first
+  message does not start one again.
 
 ## 6b. Out-of-order arrival
 

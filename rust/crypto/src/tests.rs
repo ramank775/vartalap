@@ -3,6 +3,7 @@
 //! (test/services/rust_crypto_test.dart).
 
 use std::collections::HashMap;
+use std::time::{Duration, SystemTime};
 
 use prost::Message;
 
@@ -14,10 +15,17 @@ struct Phone {
     user: &'static str,
     id: String,
     rows: HashMap<(String, String), Vec<u8>>,
+    /// Published by a phone that speaks the new version.
+    quantum: Option<QuantumKey>,
+    /// Its disk fails.
+    broken: bool,
 }
 
 impl Records for Phone {
     fn read(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {
+        if self.broken && namespace == "signal_session" {
+            return Err(Error::Storage("the disk".into()));
+        }
         Ok(self.rows.get(&(namespace.into(), key.into())).cloned())
     }
     fn write(&mut self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
@@ -39,6 +47,8 @@ fn phone(user: &'static str, number: u8) -> Phone {
         user,
         id,
         rows: HashMap::new(),
+        quantum: None,
+        broken: false,
     };
     let (identity, signed, one_time) = (
         KeyPair::generate(),
@@ -84,6 +94,26 @@ fn phone(user: &'static str, number: u8) -> Phone {
     phone
 }
 
+/// A phone that speaks the new version too.
+fn new_phone(user: &'static str, number: u8) -> Phone {
+    let mut phone = phone(user, number);
+    phone.quantum = Some(quantum_key(&mut phone, SystemTime::now()).unwrap());
+    phone
+}
+
+/// The kind of each device's part, or of a message to one.
+fn kinds(sealed: &[u8]) -> Vec<u8> {
+    let (mut kinds, mut rest) = (vec![], &sealed[4..]);
+    if sealed[2] != 6 {
+        return vec![sealed[2]];
+    }
+    for _ in 0..sealed[3] {
+        kinds.push(rest[16]);
+        rest = &rest[19 + u16::from_be_bytes([rest[17], rest[18]]) as usize..];
+    }
+    kinds
+}
+
 impl Phone {
     fn bundle(&self) -> Bundle {
         let get = |ns: &str, key: &str| self.read(ns, key).unwrap().unwrap();
@@ -98,6 +128,7 @@ impl Phone {
             signed_pre_key: signed.public_key().to_vec(),
             signature: signed.signature().to_vec(),
             pre_key: one_time.map(|key| (1, key.public_key().to_vec())),
+            quantum: self.quantum.clone(),
         }
     }
 
@@ -133,8 +164,17 @@ impl Phone {
         let bundles: Vec<Option<Bundle>> = to
             .iter()
             .map(|p| {
-                let known = session::can_send(self, &session::address(p.user, &p.id)).unwrap();
-                (!known).then(|| p.bundle())
+                let known = version(self, p.user, &p.id).unwrap();
+                // as the app: an old session moves over once both have a key
+                let both_new = self.quantum.is_some() && p.quantum.is_some();
+                let stay = match known {
+                    None => false,
+                    Some(Version::Old) => !both_new,
+                    Some(Version::New) => true,
+                };
+                let mut bundle = p.bundle();
+                bundle.quantum = bundle.quantum.filter(|_| both_new);
+                (!stay).then_some(bundle)
             })
             .collect();
         let targets: Vec<Target> = to
@@ -162,11 +202,19 @@ impl Phone {
     }
 }
 
+type Make = fn(&'static str, u8) -> Phone;
+
 #[test]
 fn every_device_opens_one_message_and_answers() {
-    let (mut phone_a, mut tablet_a) = (phone("alice", 1), phone("alice", 2));
-    let (mut phone_b, mut tablet_b, mut stranger) =
-        (phone("bob", 3), phone("bob", 4), phone("bob", 5));
+    every_device_opens(phone, phone);
+    every_device_opens(phone, new_phone);
+    every_device_opens(new_phone, new_phone);
+}
+
+fn every_device_opens(old: Make, new: Make) {
+    let (mut phone_a, mut tablet_a) = (new("alice", 1), old("alice", 2));
+    let (mut phone_b, mut tablet_b) = (new("bob", 3), old("bob", 4));
+    let mut stranger = new("bob", 5);
     for (op, payload) in [
         vec![],
         b"short".to_vec(),
@@ -180,8 +228,10 @@ fn every_device_opens_one_message_and_answers() {
         let context = phone_a.context(op as u8, "bob");
         let sealed = phone_a.seal(&context, payload, &[&phone_b, &tablet_b, &tablet_a]);
         if payload.len() == 5000 {
+            // until a device answers, the new version repeats its 1.6 KB key
+            let each = if phone_b.quantum.is_some() { 2000 } else { 250 };
             assert!(
-                sealed.len() < 5000 + 3 * 250,
+                sealed.len() < 5000 + 3 * each,
                 "sealed once, not three times: {}",
                 sealed.len()
             );
@@ -208,6 +258,11 @@ fn every_device_opens_one_message_and_answers() {
 
 #[test]
 fn the_server_can_change_nothing_unseen() {
+    nothing_unseen(phone);
+    nothing_unseen(new_phone);
+}
+
+fn nothing_unseen(phone: Make) {
     let (mut a, mut b, mut tablet) = (phone("alice", 1), phone("bob", 2), phone("bob", 3));
     let (one, two) = (a.context(1, "bob"), a.context(2, "bob"));
     let (long, other) = (vec![b'x'; 500], vec![b'y'; 500]);
@@ -219,14 +274,20 @@ fn the_server_can_change_nothing_unseen() {
     for bad in [cut, swapped] {
         assert_eq!(b.open(&one, &bad), Err(Error::Invalid("content")));
     }
+    let length = |at: usize| u16::from_be_bytes([first[at + 17], first[at + 18]]) as usize;
+    let other_part = 4 + 19 + length(4);
+    let other_message = other_part + 19..other_part + 19 + length(other_part);
+    assert_eq!(other_message.end, first.len() - content);
+    let before = b.rows.clone();
     for at in 0..first.len() {
+        b.rows = before.clone();
         let mut bad = first.clone();
         bad[at] ^= 1;
-        // a changed part of another device's is not ours to notice
-        if let Ok(opened) = b.open(&one, &bad) {
-            assert_eq!(opened.payload, long, "byte {at}");
+        match b.open(&one, &bad) {
+            Ok(opened) => assert_eq!(opened.payload, long, "byte {at}"),
+            // a changed message to another device is not ours to notice
+            Err(_) => assert!(!other_message.contains(&at), "byte {at}"),
         }
-        b.rows.retain(|(ns, _), _| ns != "inbox" && ns != "session");
         assert!(tablet.open(&two, &bad).is_err());
     }
     // content put on a message that had none
@@ -286,21 +347,151 @@ fn only_the_main_phone_adds_a_device() {
 
 #[test]
 fn a_group_key_reaches_every_device() {
+    group_key_reaches(phone, Version::Old);
+    group_key_reaches(new_phone, Version::New);
+}
+
+fn group_key_reaches(phone: Make, version: Version) {
     let (mut a, mut b, mut tablet) = (phone("alice", 1), phone("bob", 2), phone("bob", 3));
-    let user_device = (a.user, a.id.clone());
-    let key = group_key(&mut a, GROUP, user_device.0, &user_device.1).unwrap();
+    let id = a.id.clone();
+    let key = group_key(&mut a, GROUP, "alice", &id, version).unwrap();
     let hand_out = a.context(1, "bob");
     let sealed = a.seal(&hand_out, &key, &[&b, &tablet]);
-    let context = a.context(2, "");
-    let message = seal_group(&mut a, &context, b"to all", "").unwrap();
+    let mut sent: Vec<_> = (2..8)
+        .map(|op| {
+            let context = a.context(op, "");
+            let text = [b"to all ", &[op][..]].concat();
+            let message = seal_group(&mut a, &context, &text, "", version).unwrap();
+            (context, text, message)
+        })
+        .collect();
+    sent.reverse(); // the last one first
     for device in [&mut b, &mut tablet] {
-        assert_eq!(
-            device.open(&context, &message),
-            Err(Error::Invalid("no group key"))
-        );
+        assert!(device.open(&sent[0].0, &sent[0].2).is_err(), "no key yet");
         assert_eq!(device.open(&hand_out, &sealed).unwrap(), Opened::default());
-        assert_eq!(device.open(&context, &message).unwrap().payload, b"to all");
+        for (context, text, message) in &sent {
+            assert_eq!(device.open(context, message).unwrap().payload, *text);
+            applied(device, context).unwrap();
+            assert_eq!(device.open(context, message), Err(Error::Duplicate));
+        }
+        // another member cannot pass it off as theirs
+        let mut stolen = sent[0].0.clone();
+        stolen.sender_user = "carol".into();
+        assert!(device.open(&stolen, &sent[0].2).is_err());
     }
+}
+
+/// [from] writes to [to], who reads it; the kind it went in.
+fn say(from: &mut Phone, to: &mut Phone, op: u8) -> u8 {
+    let context = from.context(op, to.user);
+    let sealed = from.seal(&context, &[op], &[&*to]);
+    let opened = to.open(&context, &sealed).unwrap();
+    assert_eq!(opened.payload, [op]);
+    assert!(!opened.identity_changed, "the same phone, the same code");
+    applied(to, &context).unwrap();
+    kinds(&sealed)[0]
+}
+
+#[test]
+fn a_chat_moves_to_the_new_version_and_back() {
+    let (mut a, mut b) = (phone("alice", 1), phone("bob", 2));
+    assert_eq!([say(&mut a, &mut b, 1), say(&mut b, &mut a, 2)], [1, 2]);
+    // both update; one from before is still on its way
+    let late = b.context(3, "alice");
+    let late_sealed = b.seal(&late, b"late", &[&a]);
+    for phone in [&mut a, &mut b] {
+        phone.quantum = Some(quantum_key(phone, SystemTime::now()).unwrap());
+    }
+    assert_eq!([say(&mut a, &mut b, 4), say(&mut b, &mut a, 5)], [7, 8]);
+    assert_eq!(a.open(&late, &late_sealed).unwrap().payload, b"late");
+    assert_eq!([say(&mut a, &mut b, 6), say(&mut b, &mut a, 7)], [8, 8]);
+
+    // b goes back to a build that knows only the old one, and says so by its
+    // published keys, which a claims when b asks for a message again
+    b.quantum = None;
+    b.rows.retain(|(ns, _), _| ns != "signal_session");
+    let (context, bundle) = (a.context(8, "bob"), b.bundle());
+    let sealed = seal_dm(&mut a, &context, b"back", "", Some((&b.id, &bundle))).unwrap();
+    assert_eq!((kinds(&sealed.0), sealed.1), (vec![1], false));
+    assert_eq!(b.open(&context, &sealed.0).unwrap().payload, b"back");
+    assert_eq!([say(&mut b, &mut a, 9), say(&mut a, &mut b, 10)], [2, 2]);
+}
+
+#[test]
+fn a_talk_in_the_new_version_late_lost_and_both_at_once() {
+    let (mut a, mut b) = (new_phone("alice", 1), new_phone("bob", 2));
+    let mut waiting = vec![];
+    for op in 0..120u8 {
+        // both write before either has read: two sessions are started
+        let from_a = op == 0 || op > 1 && curve::random::<1>()[0] < 128;
+        let (from, to) = if from_a { (&mut a, &b) } else { (&mut b, &a) };
+        let context = from.context(op, to.user);
+        let sealed = from.seal(&context, &[b'x'; 90], &[to]);
+        waiting.push((from_a, context, sealed));
+        while waiting.len() > 6 {
+            let at = curve::random::<1>()[0] as usize % waiting.len();
+            let (from_a, context, sealed) = waiting.remove(at);
+            if op % 9 == 0 {
+                continue; // lost
+            }
+            let to = if from_a { &mut b } else { &mut a };
+            let opened = to.open(&context, &sealed).unwrap();
+            assert_eq!(opened.payload, [b'x'; 90]);
+        }
+    }
+}
+
+#[test]
+fn the_start_of_a_session_counts_once() {
+    let (mut a, mut b) = (new_phone("alice", 1), new_phone("bob", 2));
+    b.rows.remove(&("prekey".into(), "1".into())); // none left on the server
+    let context = a.context(0, "bob");
+    let sealed = a.seal(&context, b"once", &[&b]);
+    b.open(&context, &sealed).unwrap();
+    applied(&mut b, &context).unwrap();
+    assert_eq!(b.open(&context, &sealed), Err(Error::Duplicate));
+    // so many sessions later that b no longer has that one
+    for op in 1..8 {
+        a.rows.retain(|(ns, _), _| ns != "signal_session");
+        assert_eq!(say(&mut a, &mut b, op), 7);
+    }
+    assert!(matches!(
+        b.open(&context, &sealed),
+        Err(Error::Refused(_) | Error::Duplicate)
+    ));
+}
+
+#[test]
+fn a_quantum_key_lasts_30_days_and_the_one_before_it_30_more() {
+    let (mut a, mut b) = (new_phone("alice", 1), new_phone("bob", 2));
+    let day = Duration::from_secs(24 * 60 * 60);
+    let first = b.quantum.clone().unwrap();
+    let now = SystemTime::now();
+    assert_eq!(quantum_key(&mut b, now + 29 * day).unwrap(), first);
+    let context = a.context(1, "bob");
+    let sealed = a.seal(&context, b"on the first", &[&b]);
+
+    let second = quantum_key(&mut b, now + 31 * day).unwrap();
+    assert_eq!((first.id, second.id), (1, 2));
+    assert_ne!(first.key, second.key);
+    let before = b.rows.clone();
+    assert_eq!(b.open(&context, &sealed).unwrap().payload, b"on the first");
+    b.rows = before;
+    // the key is as old as the clock says, so this makes the third
+    assert_eq!(quantum_key(&mut b, now + 62 * day).unwrap().id, 3);
+    assert!(matches!(b.open(&context, &sealed), Err(Error::Refused(_))));
+}
+
+#[test]
+fn a_failing_disk_is_not_a_bad_message() {
+    let (mut a, mut b) = (new_phone("alice", 1), new_phone("bob", 2));
+    let context = a.context(1, "bob");
+    let sealed = a.seal(&context, b"hi", &[&b]);
+    b.broken = true;
+    let failed = b.open(&context, &sealed);
+    assert_eq!(failed, Err(Error::Storage("the disk".into())));
+    b.broken = false;
+    assert_eq!(b.open(&context, &sealed).unwrap().payload, b"hi");
 }
 
 #[test]

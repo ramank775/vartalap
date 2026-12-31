@@ -11,12 +11,17 @@ description = "Vartalap's end-to-end encryption: the Dart packages/vartalap_cryp
 [dependencies]
 aes = "0.9"
 aes-gcm = "0.11"
+async-trait = "0.1"
 cbc = { version = "0.2", features = ["alloc"] }
 chacha20poly1305 = "0.11"
 curve25519-dalek = "5.1"
 getrandom = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
+# Signal's own library, not on crates.io; AGPL-3.0, which the GPL allows.
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.110.0" }
 prost = "0.14"
+rand = "0.9"
 serde_json = "1"
 sha2 = "0.11"
+uuid = "1"

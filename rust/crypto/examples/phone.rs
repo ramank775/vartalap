@@ -108,6 +108,7 @@ fn run(table: &mut Table, me: &str, command: &str, a: &[&str]) -> Result<String>
                 signed_pre_key: bytes(a[13]),
                 signature: bytes(a[14]),
                 pre_key: (a[15] != "-").then(|| (a[15].parse().unwrap(), bytes(a[16]))),
+                quantum: None,
             });
             let claimed = bundle.as_ref().map(|b| (a[9], b));
             Ok(hex(&seal_dm(
@@ -124,8 +125,9 @@ fn run(table: &mut Table, me: &str, command: &str, a: &[&str]) -> Result<String>
             &context(a),
             &bytes(a[7]),
             &text(a[8]),
+            Version::Old,
         )?)),
-        "group_key" => Ok(hex(&group_key(table, a[0], a[1], a[2])?)),
+        "group_key" => Ok(hex(&group_key(table, a[0], a[1], a[2], Version::Old)?)),
         _ => panic!("no command {command}"),
     }
 }
