@@ -132,8 +132,12 @@ void main() {
         .watchChannelMessages(chat, window: window)
         .listen((r) => pages.add([for (final m in r) m.messageId]));
     Future<List<String>> next(void Function() change) async {
+      final seen = pages.length;
       change();
-      await pumpEventQueue(times: 200);
+      // not a number of turns: a slow machine needed more than 200
+      while (pages.length == seen) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
       return pages.last;
     }
 
