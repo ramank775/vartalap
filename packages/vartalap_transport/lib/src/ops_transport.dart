@@ -8,6 +8,7 @@ import 'ack.dart';
 import 'auth_token_provider.dart';
 import 'rest_transport.dart' show classifyHttpStatus;
 import 'transport.dart';
+import 'wire.dart' show FrameClass;
 import 'ws_transport.dart' show ackFrames, opFrame;
 
 /// The socket's op frames over https, `POST <ws endpoint>/ops`
@@ -61,8 +62,18 @@ class OpsTransport implements Transport {
       }
       return;
     }
-    unawaited(_issue(frame, token, body));
+    // A group's key goes ahead of the op it opens. Each is a request of its
+    // own, so nothing goes out while a key is on its way: the op could be
+    // there first, and would not open.
+    if (frame.ops.any((op) => op.frameClass == FrameClass.key)) {
+      _keys = Future.wait([_keys, _issue(frame, token, body)]);
+    } else {
+      unawaited(_keys.then((_) => _issue(frame, token, body)));
+    }
   }
+
+  /// The group keys on their way. [_issue] never fails.
+  Future<void> _keys = Future.value();
 
   Future<void> _issue(OutboundFrame frame, String token, String body) async {
     AckOutcome failed;
