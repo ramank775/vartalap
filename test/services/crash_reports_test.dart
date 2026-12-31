@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vartalap/services/crash_reports.dart';
+import 'package:vartalap/services/tester_log.dart';
 
 void main() {
   late Directory dir;
@@ -81,6 +82,21 @@ void main() {
     expect(mail['file'], log.path);
     expect(mail['body'],
         'when?\n---\nAndroid 7.0 (API 24), Xiaomi Redmi 4, build 3.0.0+90');
+  });
+
+  test("a tester's report gives up its log before the email app", () async {
+    TesterLog.instance = TesterLog(dir)
+      ..enabled.value = true
+      ..add('ws', 'disconnected');
+    addTearDown(() => TesterLog.instance = null);
+    takes = {'emailFile': false, 'email': true};
+    expect(await reports.mailUs('Subject', 'what happened'), isTrue);
+    expect(handOffs.map((h) => h.$1), ['emailFile', 'email']);
+
+    handOffs.clear();
+    takes = {'emailFile': false, 'email': false, 'shareFile': true};
+    expect(await reports.mailUs('Subject', 'what happened'), isTrue);
+    expect(handOffs.last.$1, 'shareFile', reason: 'no email app at all');
   });
 
   Future<BuildContext> home(WidgetTester tester) async {
