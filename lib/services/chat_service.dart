@@ -1084,8 +1084,12 @@ class ChatService with TimelineService, AlbumService {
         ? [(channelId, null)]
         : [for (final a in authors) (dmChannelId(localUserId, a), a)];
     for (final (channel, String? peer) in targets) {
+      final opId = _uuidGen.next(nowMs: now);
+      // ignore: avoid_print
+      print('ChatService: ${read ? 'read' : 'delivery'} receipt op=$opId '
+          'up to $marker');
       await _store.enqueueOutboundOp(OutboundOpRow(
-        opId: _uuidGen.next(nowMs: now),
+        opId: opId,
         transport: OpTransport.ws,
         kind: OpKind.chatPayload,
         restMethod: null,

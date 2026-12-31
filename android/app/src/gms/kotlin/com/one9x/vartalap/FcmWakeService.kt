@@ -27,6 +27,7 @@ class FcmWakeService : FirebaseMessagingService() {
         // (decision 212). `adb logcat -s VartalapPush` shows it.
         Log.i("VartalapPush", "wake: priority ${message.priority} sent as " +
             "${message.originalPriority}, ${System.currentTimeMillis() - message.sentTime} ms after send")
+        PushInbox.received(message.sentTime)
         val done = CountDownLatch(1)
         PushInbox.wakeDone = done
         Handler(Looper.getMainLooper()).post {

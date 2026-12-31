@@ -23,12 +23,14 @@ library vartalap.services.push_service;
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unifiedpush/unifiedpush.dart';
+import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 /// SharedPreferences key: the push method the user chose —
@@ -191,6 +193,22 @@ class PluginUnifiedPush implements UnifiedPushApi {
   @override
   Future<void> wakeDone() =>
       const MethodChannel('vartalap/wake').invokeMethod<void>('done');
+}
+
+/// Tester mode: a wake reached Dart, and what came before it (PushInbox.kt:
+/// when Google took it and the phone got it, when the process and the wake
+/// engine started). `scripts/tick_times.py` reads these lines.
+Future<void> logWake() async {
+  final log = TesterLog.instance;
+  if (log == null || !log.enabled.value) return;
+  log.add('push', 'wake');
+  try {
+    final times = await const MethodChannel('vartalap/wake')
+        .invokeMethod<String>('times');
+    final network = await Connectivity().checkConnectivity();
+    log.add('push',
+        'wake times: $times network=${network.map((n) => n.name).join('+')}');
+  } catch (_) {/* no such channel (tests): the line above has to do */}
 }
 
 typedef _Endpoint = ({String url, String p256dh, String auth});
