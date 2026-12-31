@@ -129,7 +129,7 @@ class SyncScheduler {
     this.sweepInterval = const Duration(seconds: 10),
   });
 
-  /// Wire the ACK handlers, start Flow C, and run an initial dispatch.
+  /// Wire the ACK handlers, start Flow C, and kick off an initial dispatch.
   Future<void> start() async {
     if (_running) return;
     _running = true;
@@ -176,7 +176,9 @@ class SyncScheduler {
       await store.markOpRetrying(
           opId: op.opId, nextRetryAt: now, reason: 'orphaned_in_flight');
     }
-    await _dispatchOnce();
+    // Not waited for: it may ask the server for keys, and the app's first
+    // screen waits for this start.
+    unawaited(_track(_dispatchOnce()));
   }
 
   /// Stops the scheduler and waits for every work item kicked off by

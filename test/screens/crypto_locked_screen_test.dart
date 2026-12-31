@@ -30,4 +30,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(resets, 1);
   });
+
+  testWidgets('a database that did not open offers only Try again',
+      (tester) async {
+    var retries = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: CryptoLockedScreen(onRetry: () async => retries++),
+    ));
+    expect(find.text("Can't open your chats"), findsOneWidget);
+    expect(find.text('Reset encryption'), findsNothing);
+    await tester.tap(find.text('Try again'));
+    expect(retries, 1);
+  });
 }

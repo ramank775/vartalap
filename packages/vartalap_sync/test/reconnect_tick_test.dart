@@ -246,6 +246,9 @@ void main() {
     });
 
     await scheduler.start();
+    while (ws.sent.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
 
     expect(ws.sent, ['op-orphan'],
         reason: 'a push wake or the send job lives seconds; the 30 s '

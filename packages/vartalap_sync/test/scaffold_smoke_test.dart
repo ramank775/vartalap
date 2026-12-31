@@ -77,6 +77,9 @@ void main() {
       expect(await store.fetchOutboundOp(opId), isNotNull);
 
       await scheduler.start();
+      for (var i = 0; i < 50 && wsTransport.sent.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
 
       // Flow A dispatched → message is now 'sending', frame was handed
       // to the transport.

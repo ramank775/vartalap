@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' show max, min;
 import 'dart:typed_data';
 
@@ -119,6 +120,22 @@ class MessageWindow {
   }
 }
 
+/// sqflite runs SQLite in a worker isolate of its own, which outlives the
+/// engine that started it: Android ends a background job's engine when the
+/// job returns, mid-transaction or not, and the worker went on holding that
+/// transaction's lock. Every write after it failed with "database is
+/// locked" until the process ended, and the app stayed on its launch
+/// screen. So the worker goes with its engine: SQLite's finalizers close
+/// the connection, which rolls the transaction back.
+final _databaseFactory =
+    createDatabaseFactoryFfi(ffiInit: _endWith(Isolate.current));
+
+/// Runs in the worker. Built out here to capture nothing but [owner].
+void Function() _endWith(Isolate owner) => () {
+      final gone = RawReceivePort((Object? _) => Isolate.exit());
+      owner.addOnExitListener(gone.sendPort);
+    };
+
 /// v3 local store handle.
 ///
 /// Thin wrapper over a single [Database]. Repositories hang off this to
@@ -190,8 +207,7 @@ class ChatStore {
     String? selfUserId,
   }) async {
     sqfliteFfiInit();
-    final factory = databaseFactoryFfi;
-    final db = await factory.openDatabase(
+    final db = await _databaseFactory.openDatabase(
       path,
       options: OpenDatabaseOptions(
         singleInstance: path != inMemoryDatabasePath,

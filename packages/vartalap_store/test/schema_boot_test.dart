@@ -75,6 +75,28 @@ void main() {
     }
   });
 
+  // Android ends a background job's engine when the job returns, whatever
+  // it was writing. The lock stayed until the process ended: the app's next
+  // start could not open its database and never got past the launch screen.
+  test('an engine that ends mid-transaction leaves no lock', () async {
+    final dir = await Directory.systemTemp.createTemp('vartalap_dead_engine');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/dead_engine.db';
+    await (await ChatStore.open(path: path)).close();
+
+    final writing = ReceivePort();
+    final engine =
+        await Isolate.spawn(_dieMidTransaction, (writing.sendPort, path));
+    await writing.first;
+    engine.kill(priority: Isolate.immediate);
+
+    final store = await ChatStore.open(path: path);
+    addTearDown(store.close);
+    await store.db.execute("DELETE FROM channels WHERE channel_id = 'y'");
+    expect(await store.db.query('contacts'), isEmpty,
+        reason: 'the half-done transaction is rolled back');
+  });
+
   test('a v1 database migrates to v2 and keeps its rows', () async {
     final dir = await Directory.systemTemp.createTemp('vartalap_v1');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -418,6 +440,17 @@ const _v4OutboundOps = '''
     target_channel_id TEXT
   )
 ''';
+
+/// Starts a transaction and never ends it.
+Future<void> _dieMidTransaction((SendPort, String) args) async {
+  final (writing, path) = args;
+  final store = await ChatStore.open(path: path);
+  await store.db.transaction((txn) async {
+    await txn.insert('contacts', {'user_id': 'u-1', 'last_refreshed_ms': 1});
+    writing.send(null);
+    await Completer<void>().future;
+  });
+}
 
 /// Takes the write lock on [args]' file, says so, holds it 300 ms.
 Future<void> _holdWriteLock((SendPort, String) args) async {

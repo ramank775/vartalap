@@ -78,6 +78,7 @@ void main() {
     // (and spares sqflite creating a parent dir for the URI).
     final keepers = <String, Database>{};
     final opened = <String>[];
+    Object? openError;
 
     AppServices build(Uri api) {
       final client = AuthClient(baseUrl: api)..setDeviceId('device-test');
@@ -95,6 +96,7 @@ void main() {
         pushPromptSeen: true,
         dbDir: dir.path,
         openDb: (path, userId) async {
+          if (openError case final error?) throw error;
           opened.add(path);
           File(path).createSync();
           final uri = 'file:$path?vfs=memdb';
@@ -206,6 +208,24 @@ void main() {
       expect(services.cryptoRecords, isNotNull);
       expect(await storage.read(key: 'v3.e2ee.wrappingKey.$alice'), isNotNull);
       expect(await contacts(), ['carol']);
+    });
+
+    test('a database that will not open is said so, and Try again opens it',
+        () async {
+      openError = StateError('database is locked');
+      await expectLater(services.openAccount(alice, adoptGroups: false),
+          throwsStateError);
+      expect(services.openFailed.value, alice);
+      expect(services.cryptoLocked.value, isNull,
+          reason: 'its keys are fine: no offer to reset them');
+
+      openError = null;
+      final whenCleared = <ChatStore?>[];
+      services.openFailed.addListener(() => whenCleared.add(services.store));
+      await services.retryAccount();
+      expect(services.openFailed.value, isNull);
+      expect(whenCleared, [isNotNull],
+          reason: 'the chat list is built the moment this clears');
     });
 
     test('deleting the account erases its file', () async {
