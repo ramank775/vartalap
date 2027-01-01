@@ -29,6 +29,9 @@ class E2eeRecordStore {
     }
   }
 
+  /// For the Rust core, which opens the same records.
+  Uint8List get wrappingKey => _wrappingKey;
+
   E2eeRecordStore forTransaction(Transaction txn) {
     if (!identical(txn.database, _db.database)) {
       throw ArgumentError('Crypto records must use their account database');

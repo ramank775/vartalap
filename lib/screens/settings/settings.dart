@@ -887,8 +887,9 @@ class _NativeWakeSwitchState extends State<_NativeWakeSwitch> {
       secondary: Icon(Icons.bolt_outlined,
           color: Theme.of(context).colorScheme.onSurfaceVariant),
       title: const Text('Fast delivery'),
-      subtitle: const Text('Receives messages without starting the app. Turn '
-          'it off if they come late or not at all.'),
+      subtitle: const Text('Receives messages without starting the app, and '
+          'sends them a faster way from the next start on. Turn it off if '
+          'they come or go late, or not at all.'),
       value: !(prefs?.getBool(kNativeWakeOffKey) ?? false),
       onChanged: prefs == null
           ? null

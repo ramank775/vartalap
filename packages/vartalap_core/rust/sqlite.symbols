@@ -32,3 +32,4 @@ sqlite3_prepare_v3
 sqlite3_reset
 sqlite3_step
 sqlite3_threadsafe
+sqlite3_total_changes64

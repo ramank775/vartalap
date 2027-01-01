@@ -39,14 +39,15 @@ pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
     }
 }
 
-fn open(account: &Value, key: &[u8]) -> Result<Store, String> {
+/// [account]'s database, with what this phone is set to.
+pub(crate) fn open(account: &Value, key: &[u8]) -> Result<Store, String> {
     let text = |name: &str| account[name].as_str().ok_or(format!("no {name}"));
     let key = key.try_into().map_err(|_| "not a key")?;
     let app = Vartalap {
         read_receipts: account["readReceipts"] != false,
         pushed: account["job"] == "wake",
-        shown: text("shown")?.into(),
-        assets: text("assets")?.into(),
+        shown: account["shown"].as_str().unwrap_or("{}").into(),
+        assets: account["assets"].as_str().unwrap_or_default().into(),
         ..Default::default()
     };
     let (db, user, device) = (text("db")?, text("user")?, text("device")?);

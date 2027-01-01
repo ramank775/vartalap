@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'ack.dart';
 import 'wire.dart' show FrameClass, kEnvelopeFlagSilent;
 
@@ -20,12 +22,22 @@ class OutboundFrame {
   /// peer)` from it instead of reading a channel row.
   final String? peer;
 
+  /// The whole `WS_OP`, from the Rust core, which sealed it: [ops] then only
+  /// says whose acks to expect.
+  final Uint8List? whole;
+
   const OutboundFrame({
     required this.kind,
     required this.resourceId,
     required this.ops,
     this.peer,
-  });
+  }) : whole = null;
+
+  OutboundFrame.whole(Uint8List this.whole, List<String> ops)
+      : kind = '',
+        resourceId = '',
+        peer = null,
+        ops = [for (final id in ops) FramedOp(opId: id, payload: const [])];
 }
 
 class FramedOp {

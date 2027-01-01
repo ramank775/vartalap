@@ -14,13 +14,15 @@ mod envelope;
 mod outbox;
 mod receive;
 mod resend;
+mod turn;
 pub mod wake;
 
 pub use envelope::{dm_channel, id_text, is_dm, made_ms, new_id, user_of, Envelope, SERVER_EVENT};
 pub use outbox::{queue, Batch, Op};
 pub use receive::{Cx, Opening};
+pub use turn::{Answer, Given, Question, Turn};
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -193,6 +195,9 @@ pub struct Store<A: App> {
     /// Ops the server wants us signed in again for: due, but for the app.
     for_app: HashSet<String>,
     sending: outbox::Sending,
+    /// Whose keys the app is asking the server for.
+    asking: BTreeSet<String>,
+    log: Vec<String>,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -274,6 +279,8 @@ impl<A: App> Store<A> {
             app,
             for_app: HashSet::new(),
             sending: Default::default(),
+            asking: Default::default(),
+            log: vec![],
         })
     }
 

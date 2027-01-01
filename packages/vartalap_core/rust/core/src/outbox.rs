@@ -55,7 +55,6 @@ pub struct Batch {
     pub frame: Vec<u8>,
     /// The queued ops in it.
     pub ops: Vec<String>,
-    keys: Vec<Key>,
 }
 
 /// A group key in a [`Batch`], for a member who has it once the server does.
@@ -154,6 +153,22 @@ pub(crate) struct Sending {
     wanted: BTreeSet<String>,
     /// Group keys that went out ahead on their own, by group and member.
     handed: HashSet<(String, String)>,
+    /// The group and member of each key on its way, by its op id.
+    keys: HashMap<String, (String, String)>,
+}
+
+impl Sending {
+    /// The connection is gone, and with it the word on what was on its way.
+    pub(crate) fn cut_off(&mut self) {
+        self.handed.clear();
+        self.keys.clear();
+    }
+
+    /// All that was due went, or was put off: what is due next asks anew.
+    pub(crate) fn rest(&mut self) {
+        self.asked.clear();
+        self.handed.clear();
+    }
 }
 
 fn prepare<A: App>(
@@ -369,17 +384,36 @@ impl<A: App> Store<A> {
     /// Seals what is due, in one request's worth. None when nothing is left
     /// that can go now: see [`Store::wanted`] and [`Store::unsent`].
     pub fn next_batch(&mut self, now: i64) -> Result<Option<Batch>> {
+        self.gather(now, false)
+    }
+
+    /// What we wrote to ourselves needs no server.
+    pub(crate) fn keep_notes(&mut self, now: i64) -> Result<()> {
+        self.gather(now, true).map(drop)
+    }
+
+    fn gather(&mut self, now: i64, only_notes: bool) -> Result<Option<Batch>> {
         let mut batch = Batch::default();
         let mut envelopes = vec![];
-        for op in due(&self.db, now)? {
-            if self.for_app.contains(&op.op_id) {
-                continue;
-            }
-            let tx = self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (new, keys, whole) =
-                match prepare(&self.app, &tx, &self.me, &self.sending, &op, now) {
+        let notes = dm_channel(&self.me.user, &self.me.user);
+        // the next op of a chat is due once the one before it is out of the way
+        let mut settled = true;
+        'full: while settled && envelopes.is_empty() {
+            settled = false;
+            for op in due(&self.db, now)? {
+                if self.for_app.contains(&op.op_id) || (only_notes && op.channel != notes) {
+                    continue;
+                }
+                let tx = self
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // a notification's button sends too, beside the running app
+                if !is_waiting(&tx, &op.op_id)? {
+                    continue;
+                }
+                let prepared = prepare(&self.app, &tx, &self.me, &self.sending, &op, now);
+                let log = &mut self.log;
+                let (new, keys, whole) = match prepared {
                     Ok(Prepared::Ready(new, keys)) => (new, keys, true),
                     Ok(Prepared::Keys(new, keys)) => (new, keys, false),
                     Ok(Prepared::Wants(people)) => {
@@ -392,50 +426,64 @@ impl<A: App> Store<A> {
                             self.app.kept(&tx, message, now)?;
                         }
                         tx.commit()?;
+                        settled = true;
                         continue;
                     }
                     Ok(Prepared::Never(why)) => {
                         leaves(&self.app, &tx, &op, now)?;
                         fail(&self.app, &tx, &op.op_id, "rejected", why, now)?;
+                        log.push(format!("SyncScheduler: rejected op={} ({why})", op.op_id));
                         tx.commit()?;
+                        settled = true;
                         continue;
                     }
                     Ok(Prepared::Unsealed(why)) => {
+                        let line = format!("SyncScheduler: could not seal op={}: {why}", op.op_id);
+                        log.push(line);
                         leaves(&self.app, &tx, &op, now)?;
-                        retry(&self.app, &tx, &op.op_id, why, None, now)?;
+                        retry(&self.app, &tx, log, &op.op_id, why, None, now)?;
                         tx.commit()?;
+                        settled = true;
                         continue;
                     }
                     // one op that cannot be sealed must not hold up the rest; what
                     // sealing it wrote goes with the transaction
                     Err(Error::Crypto(
-                        crypto::Error::Invalid(_)
+                        why @ (crypto::Error::Invalid(_)
                         | crypto::Error::Refused(_)
-                        | crypto::Error::NoSession,
+                        | crypto::Error::NoSession),
                     )) => {
                         drop(tx);
                         let tx = self
                             .db
                             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        log.push(format!(
+                            "SyncScheduler: could not seal op={}: {why}",
+                            op.op_id
+                        ));
                         leaves(&self.app, &tx, &op, now)?;
-                        retry(&self.app, &tx, &op.op_id, "seal_failed", None, now)?;
+                        retry(&self.app, &tx, log, &op.op_id, "seal_failed", None, now)?;
                         tx.commit()?;
+                        settled = true;
                         continue;
                     }
                     Err(why) => return Err(why),
                 };
-            if envelopes.len() + new.len() > MOST {
-                break; // not committed: it is the next batch's first
+                if envelopes.len() + new.len() > MOST {
+                    break 'full; // not committed: it is the next batch's first
+                }
+                tx.commit()?;
+                envelopes.extend(new);
+                if whole {
+                    log.push(format!("SyncScheduler: sent op={}", op.op_id));
+                    batch.ops.push(op.op_id);
+                } else {
+                    let handed = keys.iter().map(|k| (k.group.clone(), k.member.clone()));
+                    self.sending.handed.extend(handed);
+                }
+                let keys = keys.into_iter().map(|k| (k.op_id, (k.group, k.member)));
+                self.sending.keys.extend(keys);
             }
-            tx.commit()?;
-            envelopes.extend(new);
-            if whole {
-                batch.ops.push(op.op_id);
-            } else {
-                let handed = keys.iter().map(|k| (k.group.clone(), k.member.clone()));
-                self.sending.handed.extend(handed);
-            }
-            batch.keys.extend(keys);
         }
         if envelopes.is_empty() {
             return Ok(None);
@@ -446,6 +494,55 @@ impl<A: App> Store<A> {
         }
         .encode_to_vec();
         Ok(Some(batch))
+    }
+
+    /// Seals what is only worth anything now, as that someone is typing: not
+    /// queued, and None if it would take a key handed out first.
+    pub fn seal_passing(
+        &mut self,
+        op_id: &str,
+        channel: &str,
+        payload: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (me, app) = (&self.me, &self.app);
+        let peer = match is_dm(channel) {
+            true => Some(app.peer(&tx, &me.user, channel)?.unwrap_or_default()),
+            false => None,
+        };
+        let mut records = Keys {
+            db: &tx,
+            cipher: &me.cipher,
+        };
+        let context = Context {
+            op_id: op_id.into(),
+            channel_id: channel.into(),
+            sender_user: me.user.clone(),
+            sender_device: me.device.clone(),
+            peer: peer.clone().unwrap_or_default(),
+            ephemeral: true,
+            ttl_sec: 0,
+        };
+        let sealed = if let Some(peer) = peer {
+            if crypto::session_device(&records, &peer)?.is_none() {
+                return Ok(None);
+            }
+            crypto::seal_dm(&mut records, &context, payload, "", None)?.0
+        } else {
+            let mut members = app.members(&tx, channel)?;
+            members.retain(|member| *member != me.user);
+            members.sort();
+            let mut holders = resend::holders(&records, channel)?.unwrap_or_default();
+            holders.sort();
+            if holders.is_empty() || holders != members {
+                return Ok(None);
+            }
+            crypto::seal_group(&mut records, &context, payload, "", Version::Old)?
+        };
+        tx.commit()?;
+        Ok(Some(sealed))
     }
 
     /// Whose keys [`Store::next_batch`] found missing: ask the server, and say
@@ -492,15 +589,9 @@ impl<A: App> Store<A> {
         self.sending.asked.insert(user.into(), why);
     }
 
-    /// The server's answer to [batch], a `WsEnvelope` with its acks. What it
-    /// turned down is undone. Those it took, and its time for each.
-    pub fn answered(
-        &mut self,
-        batch: &Batch,
-        reply: &[u8],
-        now: i64,
-    ) -> Result<Vec<(String, i64)>> {
-        let mut taken = vec![];
+    /// The server's answer to [batch], a `WsEnvelope` with its acks. An op it
+    /// says nothing of goes again.
+    pub fn answered(&mut self, batch: &Batch, reply: &[u8], now: i64) -> Result<()> {
         let acks = match wire::WsEnvelope::decode(reply) {
             Ok(wire::WsEnvelope {
                 body: Some(Body::Acks(batch)),
@@ -508,69 +599,109 @@ impl<A: App> Store<A> {
             }) => batch.acks,
             _ => vec![],
         };
+        self.settle(&acks, now)?;
+        let has_ack = |op_id: &String| {
+            Uuid::parse_str(op_id).is_ok_and(|id| acks.iter().any(|a| a.op_id == id.as_bytes()))
+        };
+        let silent: Vec<_> = batch.ops.iter().filter(|op| !has_ack(op)).collect();
+        self.go_again(&silent, "no_answer", now)
+    }
+
+    /// What the server says to ops (§8), and to the group keys ahead of them.
+    /// What it turned down is undone.
+    pub(crate) fn settle(&mut self, acks: &[wire::Ack], now: i64) -> Result<()> {
+        if acks.is_empty() {
+            return Ok(());
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ack_of = |op_id: &str| {
-            let id = Uuid::parse_str(op_id).ok()?;
-            acks.iter().find(|ack| ack.op_id == id.as_bytes())
-        };
-        for op_id in &batch.ops {
-            let Some(ack) = ack_of(op_id) else {
-                retry(&self.app, &tx, op_id, "no_answer", None, now)?;
+        for ack in acks {
+            let Ok(op_id) = Uuid::from_slice(&ack.op_id).map(|id| id.to_string()) else {
                 continue;
             };
-            let reason = |other: &'static str| match &ack.reason[..] {
+            let outcome = ack.outcome();
+            if let Some((group, member)) = self.sending.keys.remove(&op_id) {
+                if outcome == wire::AckOutcome::AckSuccess {
+                    let mut records = Keys {
+                        db: &tx,
+                        cipher: &self.me.cipher,
+                    };
+                    resend::add_holder(&mut records, &group, &member)?;
+                }
+                continue;
+            }
+            let why = |other: &'static str| match &ack.reason[..] {
                 "" => other.to_string(),
                 reason => reason.to_string(),
             };
-            match ack.outcome() {
+            let said = match outcome {
                 wire::AckOutcome::AckSuccess => {
                     let at = match ack.server_timestamp_ms {
                         0 => now,
                         ms => ms as i64,
                     };
-                    sent(&self.app, &tx, op_id, at, now)?;
-                    taken.push((op_id.clone(), at));
+                    if !sent(&self.app, &tx, &op_id, at, now)? {
+                        continue; // said before
+                    }
+                    format!("ok at {at}")
                 }
                 wire::AckOutcome::AckTransient => {
                     let after = (ack.retry_after_ms > 0).then_some(ack.retry_after_ms as i64);
-                    retry(&self.app, &tx, op_id, &reason("transient"), after, now)?;
+                    let why = why("transient");
+                    retry(&self.app, &tx, &mut self.log, &op_id, &why, after, now)?;
+                    format!("retry later ({why})")
                 }
                 wire::AckOutcome::AckPermanent => {
-                    fail(&self.app, &tx, op_id, "rejected", &reason("refused"), now)?;
+                    let why = why("refused");
+                    fail(&self.app, &tx, &op_id, "rejected", &why, now)?;
+                    format!("rejected ({why})")
                 }
                 // signed out: not for us to say, and not its fault
                 _ => {
-                    again(&tx, op_id, &reason("auth_failure"), now)?;
+                    again(&tx, &op_id, &why("auth_failure"), now)?;
                     self.for_app.insert(op_id.clone());
+                    "auth failure".into()
                 }
-            }
-        }
-        let mut records = Keys {
-            db: &tx,
-            cipher: &self.me.cipher,
-        };
-        for key in &batch.keys {
-            let there = ack_of(&key.op_id).map(|ack| ack.outcome());
-            if there == Some(wire::AckOutcome::AckSuccess) {
-                resend::add_holder(&mut records, &key.group, &key.member)?;
-            }
+            };
+            self.log
+                .push(format!("SyncScheduler: ack op={op_id} {said}"));
         }
         tx.commit()?;
-        Ok(taken)
+        Ok(())
     }
 
     /// [batch] got no answer, so what is in it goes again.
     pub fn unanswered(&mut self, batch: &Batch, now: i64) -> Result<()> {
+        self.go_again(&batch.ops.iter().collect::<Vec<_>>(), "network_error", now)
+    }
+
+    fn go_again(&mut self, ops: &[&String], why: &str, now: i64) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for op_id in &batch.ops {
-            retry(&self.app, &tx, op_id, "network_error", None, now)?;
+        for op_id in ops {
+            retry(&self.app, &tx, &mut self.log, op_id, why, None, now)?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Lines for the tester log since the last time, worded as the app's:
+    /// scripts/tick_times.py reads both.
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// When the next op that has to wait is due.
+    pub(crate) fn next_due(&self, now: i64) -> Result<Option<i64>> {
+        Ok(self.db.query_row(
+            "SELECT MIN(next_retry_at) FROM outbound_ops
+              WHERE status IN ('pending', 'retrying') AND transport = 'ws'
+                AND next_retry_at > ?",
+            [now],
+            |row| row.get(0),
+        )?)
     }
 
     /// When the next op still to send is due: now or before for one that
@@ -585,8 +716,15 @@ impl<A: App> Store<A> {
     }
 }
 
-/// The server has [op_id] since [at].
-fn sent<A: App>(app: &A, db: &Connection, op_id: &str, at: i64, now: i64) -> Result<()> {
+/// Nobody else took [op_id] up since we found it due.
+fn is_waiting(db: &Connection, op_id: &str) -> Result<bool> {
+    let waiting =
+        "SELECT 1 FROM outbound_ops WHERE op_id = ? AND status IN ('pending', 'retrying')";
+    Ok(db.prepare_cached(waiting)?.exists([op_id])?)
+}
+
+/// The server has [op_id] since [at]. Not so if that is known already.
+fn sent<A: App>(app: &A, db: &Connection, op_id: &str, at: i64, now: i64) -> Result<bool> {
     let gone = db
         .prepare_cached(
             "DELETE FROM outbound_ops WHERE op_id = ? RETURNING kind, target_message_id",
@@ -595,11 +733,11 @@ fn sent<A: App>(app: &A, db: &Connection, op_id: &str, at: i64, now: i64) -> Res
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })
         .optional()?;
-    match gone {
-        Some((kind, Some(message))) => app.sent(db, &kind, &message, at, now),
-        // a receipt or a re-send has no message of its own
-        _ => Ok(()),
+    // a receipt or a re-send has no message of its own
+    if let Some((kind, Some(message))) = &gone {
+        app.sent(db, kind, message, at, now)?;
     }
+    Ok(gone.is_some())
 }
 
 /// An op goes this many times at most, and for this long.
@@ -612,6 +750,7 @@ const AGE_MS: i64 = 48 * 60 * 60 * 1000;
 fn retry<A: App>(
     app: &A,
     db: &Connection,
+    log: &mut Vec<String>,
     op_id: &str,
     why: &str,
     after: Option<i64>,
@@ -627,6 +766,7 @@ fn retry<A: App>(
         return Ok(());
     };
     if attempts >= ATTEMPTS || now - since >= AGE_MS {
+        log.push(format!("SyncScheduler: gave up on op={op_id}: {why}"));
         return fail(app, db, op_id, "dead_letter", why, now);
     }
     let wait = after.unwrap_or_else(|| {

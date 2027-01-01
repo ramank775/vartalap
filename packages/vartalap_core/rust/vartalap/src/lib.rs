@@ -4,6 +4,7 @@
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub mod android;
 mod channels;
+pub mod dart;
 mod live;
 #[macro_use]
 mod messages;
@@ -11,6 +12,7 @@ mod act;
 pub mod job;
 mod notify;
 mod receive;
+mod running;
 mod sending;
 
 pub use act::{run as act, Act, Acted};

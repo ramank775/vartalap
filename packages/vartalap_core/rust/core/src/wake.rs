@@ -12,15 +12,10 @@ use prost::Message;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::crypto::Bundle;
-use crate::outbox::Asked;
+pub use crate::turn::Answer;
+use crate::turn::{self, Said};
 use crate::wire::PendingPage;
 use crate::{App, Envelope, Error, Store};
-
-pub struct Answer {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
 
 /// What an [`App`] does of a wake.
 pub trait Wakes: App {
@@ -251,9 +246,7 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
                 store.unanswered(&batch, host.now())?;
                 return Ok(Some("no time for all of it".into()));
             }
-            for op in &batch.ops {
-                host.log(&format!("SyncScheduler: sent op={op}"));
-            }
+            tell(store, host);
             let body = json!({ "frame": BASE64_STANDARD.encode(&batch.frame) });
             let answer = host.post(OPS, &body.to_string());
             let now = host.now();
@@ -261,9 +254,8 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
             let reply = answer.filter(|answer| answer.status == 200);
             let reply = reply.and_then(|answer| frame_of(&answer.body));
             if let Some(reply) = reply {
-                for (op, at) in store.answered(&batch, &reply, now)? {
-                    host.log(&format!("SyncScheduler: ack op={op} ok at {at}"));
-                }
+                store.answered(&batch, &reply, now)?;
+                tell(store, host);
                 continue;
             }
             store.unanswered(&batch, now)?;
@@ -272,13 +264,14 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
                 return Err(Why(format!("sending answered {status}")));
             }
         }
+        tell(store, host);
         let wanted = store.wanted();
         if !wanted.is_empty() {
             for user in wanted {
                 if host.now() >= until {
                     return Ok(Some("no time for all the keys".into()));
                 }
-                ask_keys(store, host, &user)?;
+                keys_of(store, host, &user)?;
             }
             continue;
         }
@@ -295,57 +288,26 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
     }
 }
 
-/// Has the server give [user]'s keys, to start a session with their phone
-/// (AUTH_CONTRACT §17).
-fn ask_keys<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>, user: &str) -> Result<()> {
-    let path = format!("/v3.0/keys/{user}");
-    let json = |answer: Option<Answer>| match answer {
-        Some(Answer { status: 200, body }) => Ok(serde_json::from_slice::<Value>(&body).ok()),
-        Some(Answer {
-            status: status @ (401 | 426),
-            ..
-        }) => Err(Why(format!("the keys answered {status}"))),
-        _ => Ok(None),
-    };
-    let Some(theirs) = json(host.get(&path))? else {
-        store.no_keys(user, Asked::NoAnswer);
-        return Ok(());
-    };
-    // ponytail: one phone per account, so its first device is the one
-    let Some(device) = theirs["devices"].as_array().and_then(|all| all.first()) else {
-        store.no_keys(user, Asked::HasNone);
-        return Ok(());
-    };
-    let which = json!({ "deviceId": device["deviceId"], "generation": device["generation"] });
-    let claim = json(host.post(&format!("{path}/claim"), &which.to_string()))?;
-    let claimed = claim.filter(|claim| claim["deviceId"] == which["deviceId"]);
-    let keys = claimed.and_then(|claim| {
-        let device = claim["deviceId"].as_str()?.to_string();
-        Some((device, bundle(&claim)?))
-    });
-    match keys {
-        Some((device, keys)) => store.start_session(user, &device, &keys, host.now())?,
-        None => store.no_keys(user, Asked::NoAnswer),
+fn tell<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) {
+    for line in store.take_log() {
+        host.log(&line);
     }
-    Ok(())
 }
 
-fn bundle(claim: &Value) -> Option<Bundle> {
-    let key = |of: &Value, name: &str| BASE64_STANDARD.decode(of[name].as_str()?).ok();
-    let id = |of: &Value, name: &str| of[name].as_u64()?.try_into().ok();
-    let (signed, one_time) = (&claim["signedPreKey"], &claim["preKey"]);
-    Some(Bundle {
-        registration_id: id(claim, "registrationId")?,
-        identity: key(claim, "identityKey")?,
-        signed_pre_key_id: id(signed, "id")?,
-        signed_pre_key: key(signed, "publicKey")?,
-        signature: key(signed, "signature")?,
-        pre_key: match one_time {
-            Value::Null => None,
-            one => Some((id(one, "id")?, key(one, "publicKey")?)),
-        },
-        quantum: None,
-    })
+/// Has the server give [user]'s keys, to start a session with their phone.
+fn keys_of<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>, user: &str) -> Result<()> {
+    let mut question = turn::ask_keys(user);
+    loop {
+        let answer = match &question.body {
+            None => host.get(&question.path),
+            Some(body) => host.post(&question.path, body),
+        };
+        match store.keys_answered(&question, answer, host.now())? {
+            Said::Ask(next) => question = next,
+            Said::Known => return Ok(()),
+            Said::SignedOut(status) => return Err(Why(format!("the keys answered {status}"))),
+        }
+    }
 }
 
 /// The `WsEnvelope` in an answer to `POST /wss/ops`.

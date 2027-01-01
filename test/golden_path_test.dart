@@ -38,6 +38,7 @@ import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
 import '../tools/mock_server.dart';
+import 'core_process.dart';
 import 'fake_unified_push.dart';
 
 const String phoneA = '+15550100001';
@@ -82,8 +83,12 @@ String peerMessageId = '';
 String rolesChannelId = '';
 String succeededChannelId = '';
 
-void main() {
-  group('golden path (strict mock)', () {
+void main() => goldenPath();
+
+/// [rust]: the phone sends by way of the Rust core (golden_path_rust_test.dart).
+void goldenPath({bool rust = false}) {
+  _rust = rust;
+  group('golden path (strict mock)', skip: rust ? skipCore : null, () {
     setUpAll(() async {
       h = await _Harness.boot();
     });
@@ -2110,6 +2115,8 @@ const _ntfy = 'io.heckel.ntfy';
 // Harness — the lib/main.dart initializeApp() wiring, minus the widgets.
 // ---------------------------------------------------------------------------
 
+bool _rust = false;
+
 class _Harness {
   final MockServer mock;
   final Directory tmpDir;
@@ -2123,6 +2130,7 @@ class _Harness {
   late ChatService chat;
   E2eeRecordStore? records;
   MessageCrypto? crypto;
+  CoreProcess? core;
   InboundReceiver? inbound;
   late final StreamSubscription<TransportState> _wsStateSub;
 
@@ -2184,11 +2192,14 @@ class _Harness {
     // long as any connection does: the keeper holds it across a logout
     // and the next login, as the file would (account_db_test's trick;
     // the empty file spares sqflite making a parent dir for the URI).
+    // The Rust core opens the same one, in a process beside: a file then.
     final path = '${tmpDir.path}/vartalap_v3_$userId.db';
     File(path).createSync();
-    final uri = 'file:$path?vfs=memdb';
-    _keepers[uri] ??= await databaseFactoryFfi.openDatabase(uri,
-        options: OpenDatabaseOptions(singleInstance: false));
+    final uri = _rust ? path : 'file:$path?vfs=memdb';
+    if (!_rust) {
+      _keepers[uri] ??= await databaseFactoryFfi.openDatabase(uri,
+          options: OpenDatabaseOptions(singleInstance: false));
+    }
     store = await ChatStore.open(path: uri, selfUserId: userId);
     final records = this.records =
         await authService.openCryptoRecords(store.db, userId);
@@ -2217,6 +2228,16 @@ class _Harness {
       ..selfUserId = userId
       ..seal = crypto.seal;
     crypto.tick = scheduler.tickSoon;
+    if (_rust) {
+      scheduler.sendBy(
+          CoreProcess.open(
+                  db: path,
+                  user: userId,
+                  device: authClient.deviceId!,
+                  key: records.wrappingKey)
+              .then((core) => crypto.core = (this.core = core).ask),
+          authClient.ask);
+    }
     await scheduler.start();
     chat = ChatService(
       store: store,
@@ -2248,6 +2269,8 @@ class _Harness {
     chat.bindDeliverySource(null);
     await prev?.stop();
     await scheduler.stop();
+    await core?.close();
+    core = null;
     await crypto?.crypto.close();
     crypto = null;
     await store.close();

@@ -9,7 +9,7 @@ import 'auth_token_provider.dart';
 import 'rest_transport.dart' show classifyHttpStatus;
 import 'transport.dart';
 import 'wire.dart' show FrameClass;
-import 'ws_transport.dart' show ackFrames, opFrame;
+import 'ws_transport.dart' show ackFrames, opBytes;
 
 /// The socket's op frames over https, `POST <ws endpoint>/ops`
 /// (SYNC_PROTOCOL.md §5.11), for an engine with no socket: a push wake,
@@ -51,8 +51,7 @@ class OpsTransport implements Transport {
     if (token == null) throw StateError('OpsTransport.send: no accesskey');
     final String body;
     try {
-      body = jsonEncode(
-          {'frame': base64Encode(opFrame(frame).writeToBuffer())});
+      body = jsonEncode({'frame': base64Encode(opBytes(frame))});
     } on FormatException {
       // As on the socket: an id the wire cannot carry fails the op.
       for (final op in frame.ops) {
@@ -65,7 +64,10 @@ class OpsTransport implements Transport {
     // A group's key goes ahead of the op it opens. Each is a request of its
     // own, so nothing goes out while a key is on its way: the op could be
     // there first, and would not open.
-    if (frame.ops.any((op) => op.frameClass == FrameClass.key)) {
+    if (frame.whole != null) {
+      // one of the core's may be all keys, for the one after it
+      _keys = _keys.then((_) => _issue(frame, token, body));
+    } else if (frame.ops.any((op) => op.frameClass == FrameClass.key)) {
       _keys = Future.wait([_keys, _issue(frame, token, body)]);
     } else {
       unawaited(_keys.then((_) => _issue(frame, token, body)));

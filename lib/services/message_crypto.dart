@@ -112,6 +112,9 @@ class MessageCrypto {
     return sealed!;
   }
 
+  /// The Rust core, once it has the account open.
+  AskCore? core;
+
   /// A typing indicator: sealed only over what is already set up (a
   /// session, a handed-out group key), else null and not sent.
   Future<Uint8List?> sealTyping({
@@ -119,17 +122,29 @@ class MessageCrypto {
     required String channelId,
     required String? peer,
     required Uint8List payload,
-  }) =>
-      peer != null
-          ? crypto.sealDm(
-              opId: opId,
-              channelId: channelId,
-              peer: peer,
-              payload: payload,
-              ephemeral: true,
-              onlyIfSession: true)
-          : _sealGroup(opId, channelId, payload,
-              ephemeral: true, onlyIfDistributed: true);
+  }) async {
+    if (core case final core?) {
+      final said = await core({
+        'typing': {
+          'op': opId,
+          'channel': channelId,
+          'payload': base64Encode(payload),
+        }
+      });
+      final sealed = said['sealed'] as String?;
+      return sealed == null ? null : base64Decode(sealed);
+    }
+    return peer != null
+        ? crypto.sealDm(
+            opId: opId,
+            channelId: channelId,
+            peer: peer,
+            payload: payload,
+            ephemeral: true,
+            onlyIfSession: true)
+        : _sealGroup(opId, channelId, payload,
+            ephemeral: true, onlyIfDistributed: true);
+  }
 
   Future<Set<String>> _members(String channelId) async => {
         for (final m in await store.fetchChannelMembers(channelId))

@@ -55,6 +55,7 @@ import 'package:vartalap/services/crash_reports.dart';
 import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/services/device_contacts.dart';
 import 'package:vartalap/services/live_location.dart';
+import 'package:vartalap_core/vartalap_core.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap/services/message_crypto.dart';
 import 'package:vartalap/services/native_wake.dart';
@@ -346,6 +347,8 @@ class AppServices {
       ..selfUserId = userId
       ..seal = crypto.seal;
     crypto.tick = scheduler.tickSoon;
+    final core = _core = _openCore(path, userId, cryptoRecords!.wrappingKey);
+    scheduler.sendBy(core.then((core) => crypto.core = core.ask), authClient.ask);
     LiveLocation.instance = LiveLocation(
         store: store, selfUserId: userId, tick: scheduler.tickSoon);
     // The server keeps an envelope 30 days; so does the re-send log.
@@ -395,6 +398,19 @@ class AppServices {
     // Last: the screen behind these is built from what was opened here.
     cryptoLocked.value = null;
     openFailed.value = null;
+  }
+
+  Future<Core>? _core;
+
+  /// The Rust core over the same database. It throws where there is none
+  /// (only Android has it) and where it is switched off: Dart sends then.
+  Future<Core> _openCore(String db, String userId, Uint8List key) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(kNativeWakeOffKey) ?? false) {
+      throw StateError('switched off in Tester mode');
+    }
+    return Core.open(
+        db: db, user: userId, device: authClient.deviceId!, key: key);
   }
 
   /// [ensureKeysPublished] for the open account. Best effort: the next
@@ -456,6 +472,8 @@ class AppServices {
     await receiver?.stop();
     await scheduler?.stop();
     scheduler = null;
+    await _core?.then((core) => core.close()).catchError((Object _) {});
+    _core = null;
     _backupTimer?.cancel();
     final backup = this.backup;
     this.backup = null;
@@ -1015,7 +1033,11 @@ Future<AppServices> initializeApp({
       TesterLog.instance?.add('start', 'account opened $steps');
       // Shares still running get their service back (a restart, or
       // Android stopped it).
-      if (!background) unawaited(LiveLocation.instance?.resume());
+      if (!background) {
+        unawaited(LiveLocation.instance?.resume().catchError(
+            // signed out meanwhile; the next start looks again
+            (Object e) => debugPrint('Live location not resumed: $e')));
+      }
       // Decision 208: new joiners in the address book show on start.
       if (!background && authService.username != null) {
         unawaited(syncDeviceContacts(services.chatService)

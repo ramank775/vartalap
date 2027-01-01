@@ -18,7 +18,8 @@ runs:
     - shell: bash
       run: flutter analyze
     # Rust comes with the runner. `cargo test` also builds the examples that
-    # test/services/rust_*_test.dart and vartalap_sync's tests run.
+    # test/*rust_*test.dart and vartalap_sync's tests run, `cargo build` the
+    # library that rust_app_test.dart loads.
     - name: Rust core
       shell: bash
       working-directory: packages/vartalap_core/rust
@@ -28,6 +29,7 @@ runs:
         cargo fmt --check
         cargo clippy --locked --all-targets -- -D warnings
         cargo test --locked
+        cargo build --locked
     # On the Dart VM of the runner: no Android build, no NDK.
     - name: flutter test (not test/integration, which needs a live server)
       shell: bash

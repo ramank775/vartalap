@@ -1,5 +1,5 @@
 name: vartalap_core
-description: The app's core in Rust (rust/), built into the Android app by hook/build.dart and called from Kotlin (Core.kt).
+description: The app's core in Rust (rust/), built into the Android app by hook/build.dart and called from Kotlin (Core.kt) and from Dart (lib/).
 version: 0.1.0
 publish_to: none
 
@@ -8,4 +8,5 @@ environment:
 
 dependencies:
   code_assets: ^1.0.0
+  ffi: ^2.1.0
   hooks: ^1.0.3

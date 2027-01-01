@@ -5,8 +5,13 @@ Rust, built into the Android app by `hook/build.dart`.
 | `rust/` | Knows |
 |---|---|
 | `crypto` | How a message is encrypted, for several devices a person. Nothing of what is in it. |
-| `core` (`courier`) | Our chat server's envelope, and everything between two phones: open it, take nothing twice, ask again for one that is lost, the queue of what goes out, a push that finds the app closed. |
+| `core` (`courier`) | Our chat server's envelope, and everything between two phones: open it, take nothing twice, ask again for one that is lost, the queue of what goes out (`turn` for an app that is open), a push that finds the app closed. |
 | `vartalap` | What is in a message, where it is kept, receipts, groups, and what a notification says. The library the phone loads. |
+
+While the app is open, `lib/` is its way in: `Core` has the library do one thing
+at a time on a thread of its own, JSON in and out. What goes over the socket is
+sent that way (`CoreSender` in `packages/vartalap_sync`): the core says what, and
+the app is its wire. With the app closed, Kotlin calls it (`Core.kt`).
 
 `vartalap` uses `core`, and `core` uses `crypto`, never the other way round. A
 new kind of message changes only `vartalap`, and `docs/proto`, from which the
