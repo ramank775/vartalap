@@ -105,10 +105,10 @@ pub fn run<A: Wakes>(store: &mut Store<A>, host: &mut impl Host<A::Shown>) -> En
         let wants = wake.store.app.wants();
         if wants.is_empty() {
             wake.show(pulled)?;
-            send(wake.store, wake.host)
+            wake.send()
         } else {
             // the senders do not wait for it
-            let sent = send(wake.store, wake.host);
+            let sent = wake.send();
             wake.ask(wants)?;
             wake.show(pulled)?;
             sent
@@ -223,6 +223,14 @@ impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
         Ok(())
     }
 
+    /// What goes later is the app's too: it has Android try again.
+    fn send(&mut self) -> Result<()> {
+        match send(self.store, self.host)? {
+            None => Ok(()),
+            Some(why) => Err(Why(why)),
+        }
+    }
+
     fn show(&mut self, pulled: usize) -> Result<()> {
         let now = self.host.now();
         let shown = self
@@ -233,16 +241,16 @@ impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
     }
 }
 
-/// Everything that is due, the receipts and what else waits. An error if
-/// something stays behind: the app sends it, or has Android try later.
-pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<()> {
+/// Everything that is due, the receipts and what else waits. Some: why part of
+/// it has to go later. An error: part of it only the app can send.
+pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<Option<String>> {
     let until = host.now() + SEND_MS;
     loop {
         while let Some(batch) = store.next_batch(host.now())? {
             // a long queue, or a server that says "later" at once
             if host.now() >= until {
                 store.unanswered(&batch, host.now())?;
-                return Err(Why("no time for all of it".into()));
+                return Ok(Some("no time for all of it".into()));
             }
             for op in &batch.ops {
                 host.log(&format!("SyncScheduler: sent op={op}"));
@@ -267,10 +275,12 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
         }
         let now = host.now();
         match store.unsent()? {
-            None => return Ok(()),
+            None => return Ok(None),
             Some(at) if at > now && at <= now + SOON_MS && at < until => {
                 host.wait(at - now);
             }
+            Some(at) if at > now => return Ok(Some("something goes later".into())),
+            // due, and not in a batch
             Some(_) => return Err(Why("something is still to be sent".into())),
         }
     }

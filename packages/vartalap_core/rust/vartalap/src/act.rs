@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use courier::rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use courier::wake::{self, End, Host};
+use courier::wake::{self, End, Host, Why};
 use courier::Result;
 use prost::Message;
 use serde_json::{json, Value};
@@ -62,9 +62,10 @@ pub fn run(store: &mut Store, host: &mut impl Host<Shown>, channel: &str, act: A
     for op in ops {
         host.log(&format!("ChatService: read receipt op={op} up to {marker}"));
     }
+    // never [`End::App`] from here on: it would do it all again
     match wake::send(store, host) {
-        Ok(()) => End::Done,
-        Err(why) => End::Later(why.0),
+        Ok(None) => End::Done,
+        Ok(Some(why)) | Err(Why(why)) => End::Later(why),
     }
 }
 

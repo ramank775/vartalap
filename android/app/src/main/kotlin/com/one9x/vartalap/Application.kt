@@ -2,9 +2,13 @@ package com.one9x.vartalap
 
 import io.flutter.app.FlutterApplication
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.work.Configuration
 import java.io.File
 
-class Application : FlutterApplication() {
+class Application : FlutterApplication(), Configuration.Provider {
+    override val workManagerConfiguration
+        get() = Configuration.Builder().setWorkerFactory(Jobs()).build()
+
     @Override
     override fun onCreate() {
         super.onCreate()

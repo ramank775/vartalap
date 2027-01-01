@@ -2,19 +2,16 @@
 
 use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::{errors, jni_sig, jni_str, Env, EnvUnowned, JValue};
-use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use courier::wake::{self, Answer, End, Host};
+use courier::wake::{Answer, Host};
 
-use crate::{act, Act, Shown, Store, Vartalap};
+use crate::{job, Shown};
 
-/// `Core.wake(account, key, host)`: a push wake ([`wake::run`]). [account] is
-/// JSON: `db`, `user`, `device`, `readReceipts`, `shown`, `assets`. Its answer
-/// too: `done`, the photos and videos that came, or `app`, why the app has to go
-/// on. A panic here is a RuntimeException there.
+/// `Core.run(account, key, host)`: [`job::run`]. A panic here is a
+/// RuntimeException there.
 #[no_mangle]
-pub extern "system" fn Java_com_one9x_vartalap_Core_wake<'a>(
+pub extern "system" fn Java_com_one9x_vartalap_Core_run<'a>(
     mut env: EnvUnowned<'a>,
     _class: JClass<'a>,
     account: JString<'a>,
@@ -22,77 +19,12 @@ pub extern "system" fn Java_com_one9x_vartalap_Core_wake<'a>(
     host: JObject<'a>,
 ) -> JString<'a> {
     env.with_env(|env| -> errors::Result<_> {
-        let account = account.to_string();
+        let account = serde_json::from_str(&account.to_string()).unwrap_or_default();
         let key = env.convert_byte_array(&key)?;
-        let end = match open(&account, &key) {
-            Ok(mut store) => {
-                let end = wake::run(&mut store, &mut Phone { env, host: &host });
-                ended(end, json!(store.app.media))
-            }
-            Err(why) => json!({ "app": why }),
-        };
+        let end = job::run(&account, &key, &mut Phone { env, host: &host });
         JString::from_str(env, end.to_string())
     })
     .resolve::<errors::ThrowRuntimeExAndDefault>()
-}
-
-/// `Core.act(account, key, host, channel, reply)`: a button of a chat's
-/// notification ([`act`]); no [reply]: it was read. Its answer: `done`, `later`,
-/// why something is still to be sent, or `app`, why nothing was done.
-#[no_mangle]
-pub extern "system" fn Java_com_one9x_vartalap_Core_act<'a>(
-    mut env: EnvUnowned<'a>,
-    _class: JClass<'a>,
-    account: JString<'a>,
-    key: JByteArray<'a>,
-    host: JObject<'a>,
-    channel: JString<'a>,
-    reply: JString<'a>,
-) -> JString<'a> {
-    env.with_env(|env| -> errors::Result<_> {
-        let account = account.to_string();
-        let key = env.convert_byte_array(&key)?;
-        let channel = channel.to_string();
-        let reply = (!reply.is_null()).then(|| reply.to_string());
-        let end = match open(&account, &key) {
-            Ok(mut store) => {
-                let what = reply.as_deref().map_or(Act::Read, Act::Reply);
-                let mut host = Phone { env, host: &host };
-                ended(act(&mut store, &mut host, &channel, what), json!(true))
-            }
-            Err(why) => json!({ "app": why }),
-        };
-        JString::from_str(env, end.to_string())
-    })
-    .resolve::<errors::ThrowRuntimeExAndDefault>()
-}
-
-fn ended(end: End, done: Value) -> Value {
-    match end {
-        End::Done => json!({ "done": done }),
-        End::Later(why) => json!({ "later": why }),
-        End::App(why) => json!({ "app": why }),
-    }
-}
-
-fn open(account: &str, key: &[u8]) -> Result<Store, String> {
-    let account: Value = serde_json::from_str(account).map_err(|why| why.to_string())?;
-    let text = |name: &str| account[name].as_str().ok_or(format!("no {name}"));
-    let key = key.try_into().map_err(|_| "not a key")?;
-    let app = Vartalap {
-        read_receipts: account["readReceipts"] != false,
-        shown: text("shown")?.into(),
-        assets: text("assets")?.into(),
-        ..Default::default()
-    };
-    let store = Store::open(
-        text("db")?.as_ref(),
-        text("user")?,
-        text("device")?,
-        key,
-        app,
-    );
-    store.map_err(|why| why.to_string())
 }
 
 /// Kotlin's `Core.Host`.

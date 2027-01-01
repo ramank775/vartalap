@@ -31,8 +31,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A push that finds the app closed, and the buttons of its notifications,
- * without starting Flutter: the core in Rust fetches, stores and sends, this
+ * A push that finds the app closed, the buttons of its notifications and its
+ * background jobs, without starting Flutter: the core in Rust fetches, stores and sends, this
  * gives it the network, the keys and the notifications. Whatever goes wrong, or
  * is not for it (live location, keys to fetch), the app does ([PushInbox],
  * [ChatActions]).
@@ -68,18 +68,33 @@ object NativeWake {
             val process = boot + Process.getStartElapsedRealtime()
             log.add("push", "wake times: ${PushInbox.arrived()} process=$process network=${network(context)}")
         } ?: return null
-        val end = open.ask { account, key, phone -> Core.wake(account, key, phone) }
-        if (end.has("app")) {
-            open.log.add("push", "left to the app: ${end.getString("app")}")
-            return null
+        val end = open.run("wake")
+        open.log.add("push", said(end))
+        return if (end.has("app")) null else Done(open.forGallery(end))
+    }
+
+    private fun said(end: JSONObject) = when {
+        end.has("app") -> "left to the app: ${end.getString("app")}"
+        end.has("later") -> "later: ${end.getString("later")}"
+        else -> "done"
+    }
+
+    /** One of the app's background jobs (`_backgroundTask`): `check` for
+     *  messages, or `send` what is left. Whether it is done with, or null: the
+     *  app has to do it. */
+    @Synchronized
+    fun job(context: Context, job: String): Boolean? = try {
+        val open = open(context) { it.add("job", job) }
+        val end = open?.run(job)
+        if (end != null) open.log.add("job", said(end))
+        when {
+            // photos and videos for the gallery are the app's to put there
+            end == null || end.has("app") || open.forGallery(end).length() > 0 -> null
+            else -> !end.has("later")
         }
-        open.log.add("push", "done")
-        val media = end.getJSONArray("done")
-        val prefs = open.prefs
-        val everywhere = prefs.getBoolean("flutter.media_visibility", true)
-        return Done(JSONArray((0 until media.length()).map(media::getJSONArray).filter {
-            prefs.getBoolean("flutter.media_visibility.${it.getString(0)}", everywhere)
-        }))
+    } catch (e: Throwable) {
+        Log.w("VartalapPush", "native job: ${e.javaClass.name}")
+        null
     }
 
     /** A chat notification's button: no [reply], the chat was read. False:
@@ -88,19 +103,10 @@ object NativeWake {
     @Synchronized
     fun act(context: Context, channel: String, reply: String?): Boolean = try {
         val open = open(context) { it.add("act", if (reply == null) "read" else "reply") }
-        val end = open?.ask { account, key, phone -> Core.act(account, key, phone, channel, reply) }
-        when {
-            end == null -> false
-            end.has("app") -> {
-                open.log.add("act", "left to the app: ${end.getString("app")}")
-                false
-            }
-            else -> {
-                open.log.add("act", if (end.has("later")) "later: ${end.getString("later")}" else "done")
-                if (end.has("later")) sendLater(context)
-                true
-            }
-        }
+        val end = open?.run("act") { put("channel", channel).putOpt("reply", reply) }
+        if (end != null) open.log.add("act", said(end))
+        if (end?.has("later") == true) sendLater(context)
+        end != null && !end.has("app")
     } catch (e: Throwable) {
         Log.w("VartalapPush", "native act: ${e.javaClass.name}")
         false
@@ -125,8 +131,17 @@ object NativeWake {
         private val key: ByteArray,
         private val phone: Phone
     ) {
-        fun ask(core: (String, ByteArray, Core.Host) -> String): JSONObject = try {
-            JSONObject(core(account.toString(), key, phone))
+        /** The photos and videos that came and may go to the gallery. */
+        fun forGallery(end: JSONObject): JSONArray {
+            val media = end.optJSONArray("done") ?: JSONArray()
+            val everywhere = prefs.getBoolean("flutter.media_visibility", true)
+            return JSONArray((0 until media.length()).map(media::getJSONArray).filter {
+                prefs.getBoolean("flutter.media_visibility.${it.getString(0)}", everywhere)
+            })
+        }
+
+        fun run(job: String, about: JSONObject.() -> Unit = {}): JSONObject = try {
+            JSONObject(Core.run(account.put("job", job).apply(about).toString(), key, phone))
         } finally {
             phone.shown()
         }

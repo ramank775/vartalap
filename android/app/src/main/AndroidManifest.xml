@@ -121,6 +121,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/open_paths" />
         </provider>
+        <!-- WorkManager is set up by Application, with its own workers (Jobs.kt). -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                tools:node="remove" />
+        </provider>
         <!-- UnifiedPush events go through WakePushService (PushInbox.kt),
              which keeps them off a destroyed engine's inbox. -->
         <service

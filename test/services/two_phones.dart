@@ -657,12 +657,13 @@ extension Wakes on Phone {
   /// A push wake by the Rust core (`vartalap_core::wake`), against [server].
   /// [killedAt]: at its [killedAt]th request or show, the process is gone. With
   /// a [channel], not a wake but a button of its notification: Mark as read, or
-  /// [reply].
+  /// [reply]. Other [job]s: `check` and `send`, the background's.
   Future<Wake> wakeRust(Server server,
       {String? path,
       String shown = '{}',
       String assets = '/nowhere',
       bool readReceipts = true,
+      String job = 'wake',
       String? channel,
       String? reply,
       int? killedAt}) async {
@@ -675,9 +676,10 @@ extension Wakes on Phone {
       'user': user,
       'device': device,
       'key': base64Encode(key),
-      'read_receipts': readReceipts,
+      'readReceipts': readReceipts,
       'shown': shown,
       'assets': assets,
+      'job': channel == null ? job : 'act',
       'channel': channel,
       'reply': reply,
     });
@@ -746,10 +748,11 @@ extension Wakes on Phone {
 
   /// The same by the app's own parts: what `initializeApp(background: true)`
   /// puts together for a push. With a [channel], a button of its notification
-  /// (`_notificationAction`).
+  /// (`_notificationAction`). Other [job]s: `_backgroundTask`'s.
   Future<Shown> wakeDart(Server server,
       {String shown = '{}',
       String assets = '/nowhere',
+      String job = 'wake',
       String? channel,
       String? reply,
       bool readReceipts = true}) async {
@@ -844,6 +847,15 @@ extension Wakes on Phone {
       wire.to = null;
       return shade.shown;
     }
+    if (job == 'send') {
+      await scheduler.start();
+      while (await store.hasUnsentOps()) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      await scheduler.stop();
+      wire.to = null;
+      return shade.shown;
+    }
     await receiver.start();
     // told after the pull: on a busy machine the service's 100 ms are over
     // before it is, and it makes two receipts of one
@@ -864,7 +876,9 @@ extension Wakes on Phone {
     }
     // names asked for on the side
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    await notifications.afterWake(pulled);
+    job == 'check'
+        ? await notifications.showUnread()
+        : await notifications.afterWake(pulled);
     await receiver.stop();
     await scheduler.stop();
     wire.to = null;
@@ -952,6 +966,7 @@ class Shade implements FlutterLocalNotificationsPlugin {
 /// [channel], both press a button of its notification.
 Future<Wake> sameWake(Phone phone, Server server,
     {String shown = '{}',
+    String job = 'wake',
     String? channel,
     String? reply,
     bool readReceipts = true}) async {
@@ -964,12 +979,14 @@ Future<Wake> sameWake(Phone phone, Server server,
   final wake = await phone.wakeRust(other,
       path: copy,
       shown: shown,
+      job: job,
       channel: channel,
       reply: reply,
       readReceipts: readReceipts);
   clock.advance(Duration(milliseconds: now - clock.nowMs()));
   final app = await phone.wakeDart(server,
       shown: shown,
+      job: job,
       channel: channel,
       reply: reply,
       readReceipts: readReceipts);

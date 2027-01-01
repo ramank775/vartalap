@@ -8,6 +8,7 @@ mod live;
 #[macro_use]
 mod messages;
 mod act;
+pub mod job;
 mod notify;
 mod receive;
 mod sending;
@@ -52,6 +53,8 @@ pub struct Vartalap {
     /// No app is running to do what an [`Effect`] asks, as for a push that
     /// finds it closed: see [`Error::NeedsApp`].
     pub alone: bool,
+    /// A push says something came: to find nothing is worth a word.
+    pub pushed: bool,
     /// §28: what we asked whom for, by channel and peer: the times between
     /// which a returned copy of our own message is kept.
     pub asked: HashMap<(String, String), (i64, i64)>,
@@ -75,6 +78,7 @@ impl Default for Vartalap {
         Vartalap {
             read_receipts: true,
             alone: false,
+            pushed: false,
             asked: HashMap::new(),
             groups: HashMap::new(),
             shown: "{}".into(),
@@ -192,7 +196,7 @@ impl App for Vartalap {
 
 /// What a phone is told to show.
 pub enum Shown {
-    /// After a wake. [unexplained]: we were woken and found nothing, so all it
+    /// After a wake. [unexplained]: a push came and we found nothing, so all it
     /// can say is "New activity".
     Woken { unread: Unread, unexplained: bool },
     /// After a notification's button.
@@ -294,7 +298,7 @@ impl Wakes for Vartalap {
     fn show(&mut self, db: &mut Connection, me: &str, pulled: usize, now: i64) -> Result<Shown> {
         let unread = notify::unread(db, me, &self.shown, &self.assets, now)?;
         Ok(Shown::Woken {
-            unexplained: pulled == 0 && unread.in_chats == 0,
+            unexplained: self.pushed && pulled == 0 && unread.in_chats == 0,
             unread,
         })
     }
