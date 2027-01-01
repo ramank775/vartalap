@@ -29,10 +29,10 @@ void main() {
 
   /// What came over TLS: the path, and whose it says it is.
   final came = <(String, String?)>[];
-  Map<String, Object?> online({int? port, String roots = 'cert.pem'}) => {
+  Map<String, Object?> online({int? port}) => {
         'url': 'https://localhost:${port ?? https.port}',
         'headers': {'Authorization': 'Bearer a', 'x-app-build': '7'},
-        'roots': '${dir.path}/$roots',
+        'roots': '${dir.path}/cert.pem',
       };
 
   Future<void> certificate(String name) async {
@@ -42,6 +42,26 @@ void main() {
       ...['-keyout', '${dir.path}/$name.key', '-out', '${dir.path}/$name.pem'],
     ]);
     expect(made.exitCode, 0, reason: '${made.stderr}');
+  }
+
+  /// The server on [port], showing the certificate [name].
+  Future<HttpServer> serve(int port, String name) async {
+    final https = await HttpServer.bindSecure(
+        'localhost',
+        port,
+        SecurityContext(withTrustedRoots: false)
+          ..useCertificateChain('${dir.path}/$name.pem')
+          ..usePrivateKey('${dir.path}/$name.key'));
+    https.listen((request) async {
+      came.add((request.uri.path, request.headers.value('authorization')));
+      final body = [for (final part in await request.toList()) ...part];
+      final answer =
+          server.handle(bob, request.method, '${request.uri}', body)!;
+      request.response.statusCode = answer.$1;
+      request.response.add(answer.$2);
+      await request.response.close();
+    });
+    return https;
   }
 
   setUp(() async {
@@ -56,21 +76,7 @@ void main() {
     await b.dm(alice);
     await certificate('cert');
     came.clear();
-    https = await HttpServer.bindSecure(
-        'localhost',
-        0,
-        SecurityContext(withTrustedRoots: false)
-          ..useCertificateChain('${dir.path}/cert.pem')
-          ..usePrivateKey('${dir.path}/cert.key'));
-    https.listen((request) async {
-      came.add((request.uri.path, request.headers.value('authorization')));
-      final body = [for (final part in await request.toList()) ...part];
-      final answer =
-          server.handle(bob, request.method, '${request.uri}', body)!;
-      request.response.statusCode = answer.$1;
-      request.response.add(answer.$2);
-      await request.response.close();
-    });
+    https = await serve(0, 'cert');
   });
   tearDown(() async {
     await a.close();
@@ -100,7 +106,7 @@ void main() {
     ]);
     expect(nobody.asked, isEmpty);
     expect(wake.log.where((l) => l.startsWith('HTTPS: ')), hasLength(1));
-    expect(await b.held('https'), ['left']);
+    expect(await b.held('https'), ['https://localhost:${https.port}']);
 
     await a.write(dm, 'again');
     await a.wakeDart(server);
@@ -109,25 +115,31 @@ void main() {
     expect(await texts(), ['are you there?', 'again']);
   }, skip: skip);
 
-  test('nobody there, or someone else: the phone asks its own way', () async {
-    await certificate('other');
-    final gone = await ServerSocket.bind('localhost', 0);
-    final port = gone.port;
-    await gone.close();
-    for (final to in [online(port: port), online(roots: 'other.pem')]) {
+  test('nobody there, or a stranger: the phone asks its own way', () async {
+    final port = https.port;
+    HttpServer? stranger;
+    for (final strange in [false, true]) {
+      if (strange) https = await serve(port, 'cert');
+      // it knows the server by now, and has something of it to start on
       expect((await b.wakeRust(nobody, online: online())).app, isNull);
-      expect(await b.held('https'), ['left']);
+      expect(await b.held('https'), ['https://localhost:$port']);
+      await https.close(force: true);
+      if (strange) {
+        await certificate('other');
+        stranger = await serve(port, 'other');
+      }
       came.clear();
       await a.write(dm, 'hello');
       await a.wakeDart(server);
       server.asked.clear();
-      final wake = await b.wakeRust(server, online: to);
+      final wake = await b.wakeRust(server, online: online(port: port));
       expect((wake.app, wake.later), (null, null));
       expect(server.asked, hasLength(2));
       expect(came, isEmpty, reason: 'nor is it told who we are');
       expect(await b.held('https'), isEmpty,
           reason: 'what was kept may be why');
     }
+    await stranger!.close(force: true);
     expect(await texts(), ['hello', 'hello']);
   }, skip: skip);
 

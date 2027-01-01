@@ -33,8 +33,9 @@ const FETCH: &str = "/v3.0/sync/pending";
 /// A failure after this long leaves no time for another way.
 const SOON: Duration = Duration::from_secs(1);
 
-/// Where [`Left`] is kept: among the encryption's records, sealed like them.
-const KEPT: (&str, &str) = ("https", "left");
+/// Where [`Left`] is kept, by the server's url: among the encryption's records,
+/// sealed like them.
+const KEPT: &str = "https";
 
 impl<'h, H: Host<Shown>> Online<'h, H> {
     /// None without a `url`, and for one that is not https.
@@ -52,7 +53,7 @@ impl<'h, H: Host<Shown>> Online<'h, H> {
             Some((_, https)) => https,
             None => {
                 let roots = account["roots"].as_str().map_or_else(roots, PathBuf::from);
-                let left = store.with_keys(|keys| Ok(keys.read(KEPT.0, KEPT.1)?));
+                let left = store.with_keys(|keys| Ok(keys.read(KEPT, url)?));
                 let left = left.ok().flatten().and_then(|kept| read(&kept));
                 match Https::new(url, &who.1, &roots, left.unwrap_or_default()) {
                     Ok(https) => https?,
@@ -75,11 +76,11 @@ impl<'h, H: Host<Shown>> Online<'h, H> {
         // without it the next connection starts as the first did
         let Some(mut https) = self.https else {
             // it may be what was kept that does not work
-            let _ = store.with_keys(|keys| Ok(keys.remove(KEPT.0, KEPT.1)?));
+            let _ = store.with_keys(|keys| Ok(keys.remove(KEPT, &self.who.0)?));
             return;
         };
         let left = write(&https.leave());
-        let _ = store.with_keys(|keys| Ok(keys.write(KEPT.0, KEPT.1, &left)?));
+        let _ = store.with_keys(|keys| Ok(keys.write(KEPT, &self.who.0, &left)?));
         *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.who, https));
     }
 
