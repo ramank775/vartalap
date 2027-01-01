@@ -192,14 +192,16 @@ class AuthService {
   }) async {
     // Apple Keychain can outlive an uninstall; a missing local account must
     // sign in and enroll fresh before any old session can pull messages.
-    final storedUser = await _storage.read(key: _keyUserId);
+    final saved = await _readSaved();
+    final storedUser = saved[_keyUserId];
     if (storedUser != null &&
         hasAccountDatabase != null &&
         !await hasAccountDatabase(storedUser)) {
       await _clearStoredSession();
+      saved.removeWhere((key, _) => _sessionKeys.contains(key));
     }
     // Ensure deviceId exists.
-    var deviceId = await _storage.read(key: _keyDeviceId);
+    var deviceId = saved[_keyDeviceId];
     if (deviceId == null) {
       deviceId = _generateDeviceId();
       await _storage.write(key: _keyDeviceId, value: deviceId);
@@ -207,9 +209,9 @@ class AuthService {
     _client.setDeviceId(deviceId);
 
     // Restore session if we have one.
-    final accesskey = await _storage.read(key: _keyAccesskey);
-    final userId = await _storage.read(key: _keyUserId);
-    final refreshToken = await _storage.read(key: _keyRefreshToken);
+    final accesskey = saved[_keyAccesskey];
+    final userId = saved[_keyUserId];
+    final refreshToken = saved[_keyRefreshToken];
     if (accesskey != null && userId != null) {
       _client.restoreSession(
         accesskey: accesskey,
@@ -217,24 +219,39 @@ class AuthService {
         refreshToken: refreshToken,
         deviceId: deviceId,
       );
-      _client.attestationJwt = await _storage.read(key: _keyAttestJwt);
+      _client.attestationJwt = saved[_keyAttestJwt];
     }
 
     // Restore in-flight OTP session (survives hot restart).
-    _otpSessionId = await _storage.read(key: _keyOtpSessionId);
+    _otpSessionId = saved[_keyOtpSessionId];
     // Prefer the permanent phone (set on verifyOtp); fall back to the
     // OTP scratch key so a hot restart mid-OTP still shows the number.
-    _phoneNumber = await _storage.read(key: _keyPhone) ??
-        await _storage.read(key: _keyOtpPhone);
-    _displayName = await _storage.read(key: _keyDisplayName);
-    _username = await _storage.read(key: _keyUsername);
-    _usernameKey = await _storage.read(key: _keyUsernameKey);
-    _statusText = await _storage.read(key: _keyStatusText);
-    _discoverability = Discoverability.values
-        .asNameMap()[await _storage.read(key: _keyDiscoverability)];
-    final chosen = await _storage.read(key: _keyChosenPhones);
+    _phoneNumber = saved[_keyPhone] ?? saved[_keyOtpPhone];
+    _displayName = saved[_keyDisplayName];
+    _username = saved[_keyUsername];
+    _usernameKey = saved[_keyUsernameKey];
+    _statusText = saved[_keyStatusText];
+    _discoverability =
+        Discoverability.values.asNameMap()[saved[_keyDiscoverability]];
+    final chosen = saved[_keyChosenPhones];
     _chosenPhones =
         chosen == null ? const [] : (jsonDecode(chosen) as List).cast<String>();
+  }
+
+  /// Everything saved, in one call: the plugin unlocks its key in Android's
+  /// Keystore again for every call, about 16 ms each on a Pixel 10, and one
+  /// by one that was 250 ms of every start.
+  Future<Map<String, String>> _readSaved() async {
+    try {
+      return {...await _storage.readAll()};
+    } catch (_) {
+      // one value that cannot be read fails them all, and it may be
+      // somebody else's: ours one by one, then
+      return {
+        for (final key in [_keyDeviceId, ..._sessionKeys])
+          if (await _storage.read(key: key) case final value?) key: value,
+      };
+    }
   }
 
   /// True iff the [AuthClient] has an in-memory session. Synchronous —
