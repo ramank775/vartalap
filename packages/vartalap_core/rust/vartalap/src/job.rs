@@ -3,6 +3,7 @@
 use courier::wake::{self, End, Host};
 use serde_json::{json, Value};
 
+use crate::online::Online;
 use crate::{act, Act, Shown, Store, Vartalap};
 
 /// [account]: `db`, `user`, `device`, `readReceipts`, `shown`, `assets`, and the
@@ -12,6 +13,9 @@ use crate::{act, Act, Shown, Store, Vartalap};
 /// - `send`: what is still to be sent;
 /// - `act`: a button of `channel`'s notification, Mark as read or its `reply`.
 ///
+/// With a `url` and the `headers` of a request to it, the core asks the server
+/// itself ([`Online`]), and [host] only where that fails.
+///
 /// The answer: `done`, with the photos and videos that came, and `later`, why
 /// something is still to be sent, if so; or `app`, why the app has to do it.
 pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
@@ -20,7 +24,23 @@ pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
         Err(why) => return json!({ "app": why }),
     };
     let store = &mut store;
-    let end = match account["job"].as_str() {
+    let end = match Online::new(account, store, host) {
+        Some(mut online) => {
+            let end = work(account, store, &mut online);
+            online.over(store);
+            end
+        }
+        None => work(account, store, host),
+    };
+    match end {
+        End::Done => json!({ "done": store.app.media }),
+        End::Later(why) => json!({ "later": why, "done": store.app.media }),
+        End::App(why) => json!({ "app": why }),
+    }
+}
+
+fn work(account: &Value, store: &mut Store, host: &mut impl Host<Shown>) -> End {
+    match account["job"].as_str() {
         Some("send") => match wake::send(store, host) {
             Ok(None) => End::Done,
             Ok(Some(why)) => End::Later(why),
@@ -31,11 +51,6 @@ pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
             act(store, host, account["channel"].as_str().unwrap_or(""), what)
         }
         _ => wake::run(store, host),
-    };
-    match end {
-        End::Done => json!({ "done": store.app.media }),
-        End::Later(why) => json!({ "later": why, "done": store.app.media }),
-        End::App(why) => json!({ "app": why }),
     }
 }
 

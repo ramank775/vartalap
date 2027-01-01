@@ -16,6 +16,7 @@ courier = { path = "../core" }
 prost = "0.14"
 serde_json = "1"
 uuid = "1"
+vartalap-net = { path = "../net" }
 
 # Android's calls; built on Linux too, so that CI checks it.
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]

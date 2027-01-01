@@ -968,7 +968,7 @@ Future<AppServices> initializeApp({
   };
   // AUTH_CONTRACT §5.1 — deregister while the accesskey still works.
   authService.onBeforeLogout = () async {
-    await forbidNativeWake();
+    await forbidNativeWake(services.store);
     await notifications.cancelAll();
     await pushService.deregister();
     // the message check and any queued send were this account's

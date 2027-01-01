@@ -24,8 +24,9 @@ runs:
       shell: bash
       working-directory: packages/vartalap_core/rust
       run: |
-        # Signal's library compiles its .proto files; the store links SQLite
-        sudo apt-get install -y -q protobuf-compiler libsqlite3-dev
+        # Signal's library compiles its .proto files; the store links SQLite;
+        # the TLS library is built by cmake, and its Rust side reads C headers
+        sudo apt-get install -y -q protobuf-compiler libsqlite3-dev cmake libclang-dev
         cargo fmt --check
         cargo clippy --locked --all-targets -- -D warnings
         cargo test --locked

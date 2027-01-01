@@ -42,9 +42,12 @@ Future<void> allowNativeWake({
       }));
 }
 
-/// Signed out.
-Future<void> forbidNativeWake() async =>
-    (await SharedPreferences.getInstance()).remove(kNativeWakeKey);
+/// Signed out. What its last connection to the server left behind goes too
+/// (rust/vartalap/src/online.rs), if [store] is still open.
+Future<void> forbidNativeWake([ChatStore? store]) async {
+  await (await SharedPreferences.getInstance()).remove(kNativeWakeKey);
+  await store?.db.delete('e2ee_records', where: "namespace = 'https'");
+}
 
 /// [stored] runs when a wake or a notification's button has stored something
 /// beside the running app: its screens have read the database already. [act]: a

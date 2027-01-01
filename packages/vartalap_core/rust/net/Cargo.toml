@@ -1,0 +1,12 @@
+[package]
+name = "vartalap-net"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+description = "HTTPS to one server for a phone that was just woken: what may be asked twice goes out with the first packet"
+
+[dependencies]
+# Google's TLS (BoringSSL), which Android itself uses. Nothing else in Rust can
+# save a ticket and use it in another process (rustls 0.23 cannot).
+boring = "5.7"

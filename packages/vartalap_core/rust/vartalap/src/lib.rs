@@ -11,6 +11,7 @@ mod messages;
 mod act;
 pub mod job;
 mod notify;
+mod online;
 mod receive;
 mod running;
 mod sending;

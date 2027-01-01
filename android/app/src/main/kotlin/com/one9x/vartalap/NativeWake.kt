@@ -173,7 +173,14 @@ object NativeWake {
             .put("readReceipts", prefs.getBoolean("flutter.privacy.read_receipts", true))
             .put("shown", prefs.getString(SHOWN, "{}"))
             .put("assets", setup.getString("assets"))
-        val phone = Phone(context, setup, token, secrets.read("v3.attestJwt"), log)
+        val attestation = secrets.read("v3.attestJwt")
+        // the core asks the server itself, and Phone only where that fails
+        val headers = JSONObject()
+            .put("Authorization", "Bearer $token")
+            .put("x-app-build", setup.getString("build"))
+            .putOpt("X-Attestation", attestation)
+        account.put("url", setup.getString("url")).put("headers", headers)
+        val phone = Phone(context, setup, token, attestation, log)
         return Open(prefs, log, account, Base64.decode(key, Base64.DEFAULT), phone)
     }
 

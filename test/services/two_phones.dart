@@ -710,7 +710,8 @@ extension Wakes on Phone {
   /// A push wake by the Rust core (`vartalap_core::wake`), against [server].
   /// [killedAt]: at its [killedAt]th request or show, the process is gone. With
   /// a [channel], not a wake but a button of its notification: Mark as read, or
-  /// [reply]. Other [job]s: `check` and `send`, the background's.
+  /// [reply]. Other [job]s: `check` and `send`, the background's. [online]: how
+  /// Rust asks a server itself (job.rs), in place of [server] by way of the phone.
   Future<Wake> wakeRust(Server server,
       {String? path,
       String shown = '{}',
@@ -719,6 +720,7 @@ extension Wakes on Phone {
       String job = 'wake',
       String? channel,
       String? reply,
+      Map<String, Object?> online = const {},
       int? killedAt}) async {
     final process = await Process.start(kWake, []);
     final errors = process.stderr.transform(utf8.decoder).join();
@@ -735,6 +737,7 @@ extension Wakes on Phone {
       'job': channel == null ? job : 'act',
       'channel': channel,
       'reply': reply,
+      ...online,
     });
     var chats = <Object?>[], unexplained = false;
     final acted = <Object?>[];

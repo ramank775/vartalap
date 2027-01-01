@@ -1222,6 +1222,13 @@ before `t`.
 
 #### `GET /v3.0/sync/pending`
 
+**May come as TLS early data** (decision 435): a phone that was just woken sends
+this request with its first packet, which someone who recorded it can send again.
+So it MUST change nothing at the server that a second one would change again. It
+is the only request a client may send that way; any other waits for the handshake.
+A server or proxy that does not want it answers `425 Too Early`, and the client
+asks once more after the handshake.
+
 **Headers:** `Authorization: Bearer <accesskey>`
 
 **Query:** `since=<server_timestamp_ms>`, the device's pointer;
