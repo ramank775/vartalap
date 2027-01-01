@@ -217,6 +217,11 @@ impl<H: Host> Wake<'_, H> {
         let until = self.host.now() + SEND_MS;
         loop {
             while let Some(batch) = self.store.next_batch(self.host.now())? {
+                // a long queue, or a server that says "later" at once
+                if self.host.now() >= until {
+                    self.store.unanswered(&batch, self.host.now())?;
+                    return Err(Why("no time for all of it".into()));
+                }
                 for op in &batch.ops {
                     self.host.log(&format!("SyncScheduler: sent op={op}"));
                 }

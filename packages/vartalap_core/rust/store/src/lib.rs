@@ -22,7 +22,7 @@ pub use notify::{Chat, Line, Unread};
 pub use receive::{Effect, Opening};
 pub use sending::Batch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -55,6 +55,8 @@ pub struct Store {
     /// §28: what we asked whom for, by channel and peer: the times between
     /// which a returned copy of our own message is kept.
     pub asked: HashMap<(String, String), (i64, i64)>,
+    /// Ops the server turned down: due, but for the app ([`Store::answered`]).
+    refused: HashSet<String>,
 }
 
 /// This phone's account, and the cipher of its key records.
@@ -138,6 +140,7 @@ impl Store {
             read_receipts: true,
             alone: false,
             asked: HashMap::new(),
+            refused: HashSet::new(),
         })
     }
 }

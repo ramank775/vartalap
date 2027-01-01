@@ -430,6 +430,9 @@ impl Store {
         let mut batch = Batch::default();
         let mut envelopes = vec![];
         for op in due(&self.db, now)? {
+            if self.refused.contains(&op.op_id) {
+                continue;
+            }
             let tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -510,7 +513,10 @@ impl Store {
                     let after = (ack.retry_after_ms > 0).then_some(ack.retry_after_ms as i64);
                     retry(&tx, op_id, &reason("transient"), after, now)?;
                 }
-                _ => retry(&tx, op_id, &reason("refused"), Some(0), now)?,
+                _ => {
+                    retry(&tx, op_id, &reason("refused"), Some(0), now)?;
+                    self.refused.insert(op_id.clone());
+                }
             }
         }
         let mut records = Table {

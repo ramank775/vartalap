@@ -58,35 +58,10 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  /// Both wake [phone], Rust on a copy of its database and of the server.
-  Future<void> same(Phone phone) async {
-    final copy = '${phone.path}.wake';
-    if (File(copy).existsSync()) File(copy).deleteSync();
-    await phone.store.db.execute('VACUUM INTO ?', [copy]);
-    final other = Server.copy(server);
-    final now = clock.nowMs();
-    final wake = await phone.wakeRust(other, path: copy);
-    clock.advance(Duration(milliseconds: now - clock.nowMs()));
-    final shown = await phone.wakeDart(server);
-    if (wake.app != null) {
-      // it left the rest to the app: nothing to compare yet
-      return;
-    }
-    final db = await databaseFactoryFfi.openDatabase(copy,
-        options: OpenDatabaseOptions(singleInstance: false));
-    final got = await Phone.tables(db);
-    await db.close();
-    expect(rowsApart(got, await Phone.tables(phone.store.db), now), isEmpty,
-        reason: 'the database');
-    expect(rowsApart(_sent(other), _sent(server), now), isEmpty,
-        reason: 'what the server has');
-    expect(_words(wake.shown), _words(shown), reason: 'what is shown');
-  }
-
   test('a message to a closed app: stored, told delivered, shown', () async {
     final id = await a.write(dm, 'are you there?');
     await a.wakeDart(server);
-    await same(b);
+    await sameWake(b, server);
     final wake = await a.wakeRust(server);
     expect(wake.app, isNull);
     expect((await a.store.fetchMessage(id))!.state, MessageState.delivered);
@@ -225,9 +200,9 @@ void main() {
 
     final assets = '${dir.path}/assets';
     Future<Object> rust({String shown = '{}'}) async =>
-        _words((await b.wakeRust(server, shown: shown, assets: assets)).shown);
+        wordsOf((await b.wakeRust(server, shown: shown, assets: assets)).shown);
     Future<Object> dart({String shown = '{}'}) async =>
-        _words(await b.wakeDart(server, shown: shown, assets: assets));
+        wordsOf(await b.wakeDart(server, shown: shown, assets: assets));
 
     final got = await rust();
     final texts = [
@@ -296,7 +271,7 @@ void main() {
       Future<void> wake(Phone phone) async {
         switch (random.nextInt(4)) {
           case 0:
-            await same(phone);
+            await sameWake(phone, server);
           case 1:
             await phone.wakeDart(server);
           default:
@@ -348,61 +323,7 @@ void main() {
         }
       }
       expect(alone, isPositive, reason: 'some wakes need no app');
-      await _sameChats(a, b);
+      await expectSameChats(a, b);
     }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
-  }
-}
-
-/// What is on each timeline, but for what is chance: op ids and the sealing.
-Map<String, List<String>> _sent(Server server) => {
-      for (final e in server.timeline.entries)
-        e.key: [
-          for (final env in e.value)
-            '${env.flags} ${env.ttlSec} ${env.peer} ${env.channelId} '
-                '${env.payload.take(3).toList()}'
-        ]..sort()
-    };
-
-/// A notification without what one of the two words otherwise: Rust says when
-/// a timed line goes, the app how long that is.
-Object _words(Shown shown) => jsonDecode(jsonEncode({
-      'chats': [
-        for (final chat in shown.chats.cast<Map<String, dynamic>>())
-          {
-            'channel': chat['channel'],
-            'title': chat['title'],
-            'group': chat['group'],
-            'photo': chat['photo'],
-            'timed': chat['timed'] ?? chat['until'] != null,
-            'lines': [
-              for (final line in chat['lines'] as List)
-                (line as List).take(4).toList()
-            ],
-          }
-      ],
-      'invites': shown.invites,
-      'unexplained': shown.unexplained,
-    })) as Object;
-
-/// The same chats on both phones, everything delivered, nothing waiting.
-Future<void> _sameChats(Phone a, Phone b) async {
-  Future<Set<Object?>> chat(Phone phone) async => {
-        for (final row in await phone.rows('messages'))
-          '${row['channel_id']} ${row['message_id']} ${row['body']}'
-      };
-  final (onA, onB) = (await chat(a), await chat(b));
-  expect(onA.difference(onB), isEmpty, reason: 'only on the first phone');
-  expect(onB.difference(onA), isEmpty, reason: 'only on the second');
-  Future<Set<Object?>> reactions(Phone phone) async => {
-        for (final row in await phone.rows('reactions'))
-          '${row['message_id']} ${row['user_id']} ${row['emoji']}'
-      };
-  expect(await reactions(b), await reactions(a));
-  for (final phone in [a, b]) {
-    expect(await phone.rows('outbound_ops'), isEmpty);
-    expect(await phone.held('inbox'), isEmpty);
-    final own = await phone.store.db.query('messages',
-        where: 'author_user_id = ?', whereArgs: [phone.user]);
-    expect({for (final row in own) row['message_state']}, {'delivered'});
   }
 }

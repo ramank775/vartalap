@@ -101,19 +101,23 @@ object NativeWake {
 
         override fun postOps(body: String) = ask(setup.getString("ops"), body.toByteArray())
 
-        /** Once more, on a new connection, if the first breaks: Android cuts a
-         *  sleeping app's, and the first request after that finds out. */
+        /** Once more, on a new connection, if the first breaks at once: Android
+         *  cuts a sleeping app's, and the first request after that finds out.
+         *  Not after a long silence: the app needs what is left of the time. */
         private fun ask(url: String, body: ByteArray?): ByteArray? {
-            for (attempt in 1..2) {
+            val began = SystemClock.elapsedRealtime()
+            var again = false
+            while (true) {
                 val connection = URL(url).openConnection() as HttpURLConnection
                 try {
                     return send(connection, body)
                 } catch (e: IOException) {
                     file.add("print", "HTTP ${URL(url).path} failed: ${e.javaClass.simpleName}")
                     connection.disconnect()
+                    if (again || SystemClock.elapsedRealtime() - began > 1000) return null
+                    again = true
                 }
             }
-            return null
         }
 
         private fun send(connection: HttpURLConnection, body: ByteArray?): ByteArray {

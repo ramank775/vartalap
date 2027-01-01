@@ -18,6 +18,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vartalap/main.dart' show pullPendingPages;
 import 'package:vartalap/services/asset_cache.dart';
 import 'package:vartalap/services/chat_service.dart';
+import 'package:vartalap/services/live_location.dart';
 import 'package:vartalap/services/message_crypto.dart';
 import 'package:vartalap/services/notifications.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
@@ -124,6 +125,19 @@ class Phone {
     await phone.receiver.start();
     return phone;
   }
+
+  /// [other]'s phone with another key to its records.
+  static Phone withKey(Phone other, List<int> key) => Phone._(
+      other.user,
+      other.device,
+      Uint8List.fromList(key),
+      other.path,
+      other.store,
+      other.records,
+      other.keys,
+      other.crypto,
+      other.wire,
+      other.clock);
 
   Future<void> close() async {
     await receiver.stop();
@@ -458,6 +472,9 @@ enum Fault {
   broken,
   signedOut,
   tooOld,
+
+  /// 200, with a body that is not what was asked for.
+  nonsense,
 }
 
 /// Our server, as far as a push wake asks it: GET /v3.0/sync/pending, a group,
@@ -476,6 +493,9 @@ class Server {
 
   /// The most ops in one page, as the server's 500.
   int page = 500;
+
+  /// How long each request takes, on [clock].
+  Duration latency = Duration.zero;
 
   /// Taken one by one, for the next requests; null for none.
   final faults = <Fault?>[];
@@ -509,6 +529,7 @@ class Server {
   (int, List<int>)? handle(
       String user, String method, String path, List<int> body) {
     final fault = faults.isEmpty ? null : faults.removeAt(0);
+    clock.advance(latency);
     final get = method == 'GET';
     if (fault == Fault.lost) {
       asked.add('lost');
@@ -517,6 +538,7 @@ class Server {
     if (fault == Fault.broken) return (500, utf8.encode('{}'));
     if (fault == Fault.signedOut) return (401, utf8.encode('{}'));
     if (fault == Fault.tooOld) return (426, utf8.encode('{}'));
+    if (fault == Fault.nonsense) return (200, utf8.encode('<html>?</html>'));
     if (get) {
       asked.add('GET $path');
       final answer = _get(user, Uri.parse(path));
@@ -698,7 +720,9 @@ extension Wakes on Phone {
   /// The same by the app's own parts: what `initializeApp(background: true)`
   /// puts together for a push.
   Future<Shown> wakeDart(Server server,
-      {String shown = '{}', String assets = '/nowhere'}) async {
+      {String shown = '{}',
+      String assets = '/nowhere',
+      bool readReceipts = true}) async {
     AssetCache.dirProvider = () async => Directory(assets);
     final client = MockClient((request) async {
       final url = request.url;
@@ -708,7 +732,8 @@ extension Wakes on Phone {
           '${url.path}${url.hasQuery ? '?${url.query}' : ''}',
           request.bodyBytes);
       if (answer == null) throw http.ClientException('no answer', url);
-      return http.Response.bytes(answer.$2, answer.$1);
+      return http.Response.bytes(answer.$2, answer.$1,
+          headers: {'content-type': 'application/json; charset=utf-8'});
     });
     final auth =
         AuthClient(baseUrl: Uri.parse('http://localhost'), httpClient: client)
@@ -759,6 +784,10 @@ extension Wakes on Phone {
       open: crypto.open,
       applied: crypto.applied,
       undecryptable: crypto.requestResend,
+      dmReadReceipts: () => readReceipts,
+      liveLocation: LiveLocation(
+              store: store, selfUserId: user, tick: () {}, clock: clock)
+          .apply,
     );
     await receiver.start();
     // told after the pull: on a busy machine the service's 100 ms are over
@@ -842,4 +871,88 @@ class Shade implements FlutterLocalNotificationsPlugin {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Both wake [phone], Rust on a copy of its database and of the server.
+Future<Wake> sameWake(Phone phone, Server server,
+    {String shown = '{}', bool readReceipts = true}) async {
+  final clock = phone.clock;
+  final copy = '${phone.path}.wake';
+  if (File(copy).existsSync()) File(copy).deleteSync();
+  await phone.store.db.execute('VACUUM INTO ?', [copy]);
+  final other = Server.copy(server);
+  final now = clock.nowMs();
+  final wake = await phone.wakeRust(other,
+      path: copy, shown: shown, readReceipts: readReceipts);
+  clock.advance(Duration(milliseconds: now - clock.nowMs()));
+  final app =
+      await phone.wakeDart(server, shown: shown, readReceipts: readReceipts);
+  if (wake.app != null) {
+    // it left the rest to the app: nothing to compare yet
+    return wake;
+  }
+  final db = await databaseFactoryFfi.openDatabase(copy,
+      options: OpenDatabaseOptions(singleInstance: false));
+  final got = await Phone.tables(db);
+  await db.close();
+  expect(rowsApart(got, await Phone.tables(phone.store.db), now), isEmpty,
+      reason: 'the database');
+  expect(rowsApart(sentOf(other), sentOf(server), now), isEmpty,
+      reason: 'what the server has');
+  expect(wordsOf(wake.shown), wordsOf(app), reason: 'what is shown');
+  return wake;
+}
+
+/// What is on each timeline, but for what is chance: op ids and the sealing.
+Map<String, List<String>> sentOf(Server server) => {
+      for (final e in server.timeline.entries)
+        e.key: [
+          for (final env in e.value)
+            '${env.flags} ${env.ttlSec} ${env.peer} ${env.channelId} '
+                '${env.payload.take(3).toList()}'
+        ]..sort()
+    };
+
+/// A notification without what one of the two words otherwise: Rust says when
+/// a timed line goes, the app how long that is.
+Object wordsOf(Shown shown) => jsonDecode(jsonEncode({
+      'chats': [
+        for (final chat in shown.chats.cast<Map<String, dynamic>>())
+          {
+            'channel': chat['channel'],
+            'title': chat['title'],
+            'group': chat['group'],
+            'photo': chat['photo'],
+            'timed': chat['timed'] ?? chat['until'] != null,
+            'lines': [
+              for (final line in chat['lines'] as List)
+                (line as List).take(4).toList()
+            ],
+          }
+      ],
+      'invites': shown.invites,
+      'unexplained': shown.unexplained,
+    })) as Object;
+
+/// The same chats on both phones, everything delivered, nothing waiting.
+Future<void> expectSameChats(Phone a, Phone b) async {
+  Future<Set<Object?>> chat(Phone phone) async => {
+        for (final row in await phone.rows('messages'))
+          '${row['channel_id']} ${row['message_id']} ${row['body']}'
+      };
+  final (onA, onB) = (await chat(a), await chat(b));
+  expect(onA.difference(onB), isEmpty, reason: 'only on the first phone');
+  expect(onB.difference(onA), isEmpty, reason: 'only on the second');
+  Future<Set<Object?>> reactions(Phone phone) async => {
+        for (final row in await phone.rows('reactions'))
+          '${row['message_id']} ${row['user_id']} ${row['emoji']}'
+      };
+  expect(await reactions(b), await reactions(a));
+  for (final phone in [a, b]) {
+    expect(await phone.rows('outbound_ops'), isEmpty);
+    expect(await phone.held('inbox'), isEmpty);
+    final own = await phone.store.db.query('messages',
+        where: 'author_user_id = ?', whereArgs: [phone.user]);
+    expect({for (final row in own) row['message_state']}, {'delivered'});
+  }
 }
