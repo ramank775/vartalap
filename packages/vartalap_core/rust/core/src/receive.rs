@@ -16,6 +16,8 @@ pub struct Cx<'a, E> {
     pub effects: Vec<E>,
     /// For the tester log.
     pub log: Vec<String>,
+    /// [`Opened::can_move`].
+    can_move: bool,
 }
 
 impl<E> Cx<'_, E> {
@@ -44,14 +46,15 @@ pub enum Opening {
     Read { payload: Vec<u8>, retry_of: String },
     /// Something for the encryption itself, dealt with.
     Taken,
-    /// It will never open here.
-    Never,
+    /// It will never open here, and why.
+    Never(String),
 }
 
 /// An [`Opening`], and what it showed of the sender's phone.
 pub struct Opened {
     pub what: Opening,
     pub new_identity: bool,
+    /// It takes the new encryption, as we do, and we write to it in the old one.
     pub can_move: bool,
 }
 
@@ -94,15 +97,24 @@ impl<A: App> Store<A> {
             now,
             effects: vec![],
             log: vec![],
+            can_move: false,
         };
         apply(&mut self.app, &mut cx, open)?;
         if self.app.is_seen(&cx)? {
             resend::applied(&tx, &self.me, env)?;
         }
         self.app.finish(&mut cx)?;
-        let Cx { effects, log, .. } = cx;
+        let Cx {
+            effects,
+            log,
+            can_move,
+            ..
+        } = cx;
         tx.commit()?;
         self.log.extend(log);
+        if can_move && !self.staying.contains(&env.sender_user) {
+            self.moving.insert(env.sender_user.clone());
+        }
         Ok(effects)
     }
 }
@@ -153,15 +165,17 @@ fn apply<A: App, O: Into<Opened>>(
     }
     // Opened before a chat is made: a group key never makes one.
     let opened = open(app, cx.db, &env)?.into();
-    if opened.new_identity || opened.can_move {
-        app.noticed(cx, opened.new_identity, opened.can_move)?;
+    if opened.new_identity {
+        app.noticed(cx)?;
     }
+    cx.can_move = opened.can_move;
     match opened.what {
         Opening::Read { payload, retry_of } => app.received(cx, &payload, &retry_of),
         Opening::Taken => Ok(()),
-        Opening::Never => {
+        Opening::Never(why) => {
             if app.unopened(cx)? {
-                let line = format!("InboundReceiver: cannot decrypt {op}; asking for a re-send");
+                let line =
+                    format!("InboundReceiver: cannot decrypt {op} ({why}); asking for a re-send");
                 cx.log.push(line);
                 resend::ask_again(cx.db, cx.me, &env, cx.now)?;
             }

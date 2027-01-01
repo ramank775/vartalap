@@ -5,7 +5,7 @@
 use base64::{prelude::BASE64_STANDARD, Engine};
 use serde_json::{json, Value};
 
-use crate::crypto::Bundle;
+use crate::crypto::{Bundle, QuantumKey};
 use crate::outbox::{Asked, Batch};
 use crate::{wire, App, Result, Store};
 
@@ -72,7 +72,11 @@ impl<A: App> Store<A> {
         } else {
             self.keep_notes(now)?;
         }
-        for user in self.wanted() {
+        let mut wanted = self.wanted();
+        if given.online {
+            wanted.extend(std::mem::take(&mut self.moving));
+        }
+        for user in wanted {
             if self.asking.insert(user.clone()) {
                 turn.questions.push(ask_keys(&user));
             }
@@ -88,8 +92,14 @@ impl<A: App> Store<A> {
         Ok(turn)
     }
 
+    /// Something that came needs a [`Store::turn`], though nothing is to be sent.
+    pub fn is_waiting(&self) -> bool {
+        !self.moving.is_empty()
+    }
+
     /// The server's answer to a question for someone's keys (AUTH_CONTRACT §17):
-    /// first which phone they have, then a key of it for us alone.
+    /// a key of each phone they have, for us alone. A server from before that
+    /// knows two questions: which phone they have, then a key of it.
     pub(crate) fn keys_answered(
         &mut self,
         question: &Question,
@@ -98,8 +108,18 @@ impl<A: App> Store<A> {
     ) -> Result<Said> {
         let path = &question.path;
         let user = path.strip_prefix(KEYS).unwrap_or_default();
+        let user = user.strip_suffix(DIRECTORY).unwrap_or(user);
         let user = user.strip_suffix(CLAIM).unwrap_or(user);
+        let which = question.body.as_deref().map(serde_json::from_str::<Value>);
+        let which = which.and_then(|which| which.ok()).unwrap_or_default();
+        let of_all = question.body.is_some() && which["deviceId"].is_null();
         let json = match answer {
+            Some(Answer { status: 400, .. }) if of_all => {
+                return Ok(Said::Ask(Question {
+                    path: format!("{KEYS}{user}{DIRECTORY}"),
+                    body: None,
+                }));
+            }
             Some(Answer { status: 200, body }) => serde_json::from_slice::<Value>(&body).ok(),
             Some(Answer {
                 status: status @ (401 | 426),
@@ -111,35 +131,41 @@ impl<A: App> Store<A> {
             }
             _ => None,
         };
-        let why = match (&question.body, json) {
-            (_, None) => Asked::NoAnswer,
-            (None, Some(theirs)) => {
-                // ponytail: one phone per account, so its first device is the one
-                match theirs["devices"].as_array().and_then(|all| all.first()) {
-                    Some(device) => {
-                        let which = json!({
-                            "deviceId": device["deviceId"],
-                            "generation": device["generation"],
-                        });
-                        return Ok(Said::Ask(Question {
-                            path: format!("{path}{CLAIM}"),
-                            body: Some(which.to_string()),
-                        }));
-                    }
-                    None => Asked::HasNone,
+        // ponytail: one phone per account, so its first device is the one
+        let first = |theirs: &Value| theirs["devices"].as_array().map(|all| all.first().cloned());
+        let claim = match json {
+            None => Err(Asked::NoAnswer),
+            Some(claim) if !which["deviceId"].is_null() => match &claim["deviceId"] {
+                device if *device == which["deviceId"] => Ok(claim),
+                _ => Err(Asked::NoAnswer),
+            },
+            Some(theirs) => match first(&theirs) {
+                None => Err(Asked::NoAnswer),
+                Some(None) => Err(Asked::HasNone),
+                Some(Some(claim)) if of_all => Ok(claim),
+                Some(Some(device)) => {
+                    let which = json!({
+                        "deviceId": device["deviceId"],
+                        "generation": device["generation"],
+                        "quantum": true,
+                    });
+                    return Ok(Said::Ask(Question {
+                        path: format!("{KEYS}{user}{CLAIM}"),
+                        body: Some(which.to_string()),
+                    }));
                 }
-            }
-            (Some(which), Some(claim)) => {
-                let which: Value = serde_json::from_str(which).unwrap_or_default();
-                match (claim["deviceId"].as_str(), bundle(&claim)) {
-                    (Some(device), Some(keys)) if which["deviceId"] == device => {
-                        self.asking.remove(user);
-                        self.start_session(user, device, &keys, now)?;
-                        return Ok(Said::Known);
-                    }
-                    _ => Asked::NoAnswer,
+            },
+        };
+        let why = match &claim {
+            Ok(claim) => match (claim["deviceId"].as_str(), bundle(claim)) {
+                (Some(device), Some(keys)) => {
+                    self.asking.remove(user);
+                    self.start_session(user, device, &keys, now)?;
+                    return Ok(Said::Known);
                 }
-            }
+                _ => Asked::NoAnswer,
+            },
+            Err(why) => *why,
         };
         self.asking.remove(user);
         self.no_keys(user, why);
@@ -159,12 +185,13 @@ pub(crate) enum Said {
 
 const KEYS: &str = "/v3.0/keys/";
 const CLAIM: &str = "/claim";
+const DIRECTORY: &str = "?quantum=true";
 
-/// The first question for [user]'s keys.
+/// The question for [user]'s keys.
 pub(crate) fn ask_keys(user: &str) -> Question {
     Question {
-        path: format!("{KEYS}{user}"),
-        body: None,
+        path: format!("{KEYS}{user}{CLAIM}"),
+        body: Some(json!({ "quantum": true }).to_string()),
     }
 }
 
@@ -182,6 +209,13 @@ fn bundle(claim: &Value) -> Option<Bundle> {
             Value::Null => None,
             one => Some((id(one, "id")?, key(one, "publicKey")?)),
         },
-        quantum: None,
+        quantum: match &claim["quantumPreKey"] {
+            Value::Null => None,
+            quantum => Some(QuantumKey {
+                id: id(quantum, "id")?,
+                key: key(quantum, "publicKey")?,
+                signature: key(quantum, "signature")?,
+            }),
+        },
     })
 }

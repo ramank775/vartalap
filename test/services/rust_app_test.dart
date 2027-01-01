@@ -437,8 +437,8 @@ void main() {
     await groupOf([a, b]);
     final app = await OpenApp.start(a, server);
     await a.write(kGroup, 'hello all');
-    // the two questions for the keys go well
-    server.faults.addAll([null, null, Fault.lost]);
+    // the question for the keys goes well
+    server.faults.addAll([null, Fault.lost]);
     app.scheduler.tickSoon();
     await app.until(
         () => app.line.currentState == TransportState.disconnected, 'no cut');
@@ -574,7 +574,7 @@ void main() {
   test('the app is closed with one on its way: the next start sends it',
       () async {
     final app = await OpenApp.start(a, server);
-    server.faults.addAll([null, null, Fault.cut]);
+    server.faults.addAll([null, Fault.cut]);
     await a.write(dm, 'hello');
     app.scheduler.tickSoon();
     await app.until(() => app.line.sent.isNotEmpty, 'nothing went');
@@ -960,7 +960,7 @@ void main() {
       expect(waits['questions'], isEmpty);
       expect(waits['frame'], isNull);
       expect(goes['questions'], [
-        {'path': '/v3.0/keys/$bob', 'body': null}
+        {'path': '/v3.0/keys/$bob/claim', 'body': '{"quantum":true}'}
       ]);
       expect(nonsense['why'], contains('not something the core does'));
       final last = turn(true);

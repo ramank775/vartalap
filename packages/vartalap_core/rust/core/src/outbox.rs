@@ -10,7 +10,7 @@ use serde_json::json;
 use uuid::Uuid;
 use vartalap_crypto::{self as crypto, Context, Version};
 
-use crate::envelope::{dm_channel, is_dm, new_id, user_bytes};
+use crate::envelope::{dm_channel, is_dm, new_id, user_bytes, AGAIN};
 use crate::wire::{self, ws_envelope::Body};
 use crate::{resend, App, Error, Keys, Marks, Me, Result, Store};
 
@@ -57,13 +57,16 @@ pub struct Batch {
     pub ops: Vec<String>,
 }
 
-/// A group key in a [`Batch`], for a member who has it once the server does.
-#[derive(Debug)]
-struct Key {
-    op_id: String,
+/// Our key for a group, in one of the two versions, and who it is handed to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Hand {
+    version: Version,
     group: String,
     member: String,
 }
+
+/// One in a [`Batch`], by its op id: the member has it once the server does.
+type Key = (String, Hand);
 
 /// A row of `outbound_ops`.
 struct Queued {
@@ -151,10 +154,10 @@ pub(crate) struct Sending {
     asked: HashMap<String, Asked>,
     /// Whose keys to ask for.
     wanted: BTreeSet<String>,
-    /// Group keys that went out ahead on their own, by group and member.
-    handed: HashSet<(String, String)>,
-    /// The group and member of each key on its way, by its op id.
-    keys: HashMap<String, (String, String)>,
+    /// Group keys that went out ahead on their own.
+    handed: HashSet<Hand>,
+    /// Group keys on their way.
+    keys: HashMap<String, Hand>,
 }
 
 impl Sending {
@@ -169,6 +172,27 @@ impl Sending {
         self.asked.clear();
         self.handed.clear();
     }
+}
+
+/// What [group] is written to in: the new version once every phone in it is
+/// (§6a.9), which those who have our key in it are. Another phone of theirs that
+/// is not asks for what it cannot open, and has the key no more.
+fn group_version(records: &Keys, group: &str, members: &[String]) -> Result<Version> {
+    if !crypto::takes_quantum(records)? {
+        return Ok(Version::Old);
+    }
+    let held = resend::holders(records, Version::New, group)?.unwrap_or_default();
+    for member in members.iter().filter(|member| !held.contains(member)) {
+        let device = crypto::session_device(records, member)?;
+        let version = match device {
+            Some(device) => crypto::version(records, member, &device)?,
+            None => None,
+        };
+        if version != Some(Version::New) {
+            return Ok(Version::Old);
+        }
+    }
+    Ok(Version::New)
 }
 
 fn prepare<A: App>(
@@ -249,15 +273,20 @@ fn prepare<A: App>(
             let mut members = app.members(db, group)?;
             members.retain(|member| *member != me.user);
             members.sort();
-            let mut holders = resend::holders(&records, group)?.unwrap_or_default();
+            let version = group_version(&records, group, &members)?;
+            let mut holders = resend::holders(&records, version, group)?.unwrap_or_default();
             if holders.iter().any(|holder| !members.contains(holder)) {
-                crypto::drop_group_key(&mut records, group, &me.user, &me.device)?;
+                crypto::drop_group_key(&mut records, group, &me.user, &me.device, version)?;
                 holders.clear();
-                resend::set_holders(&mut records, group, vec![])?;
+                resend::set_holders(&mut records, version, group, vec![])?;
             }
+            let hand = |member: &String| Hand {
+                version,
+                group: group.clone(),
+                member: member.clone(),
+            };
             members.retain(|member| {
-                !holders.contains(member)
-                    && !sending.handed.contains(&(group.clone(), member.clone()))
+                !holders.contains(member) && !sending.handed.contains(&hand(member))
             });
             let mut wants = vec![];
             let mut without = vec![];
@@ -277,9 +306,7 @@ fn prepare<A: App>(
                 return Ok(Prepared::Wants(wants));
             }
             members.retain(|member| !without.contains(member));
-            // ponytail: always the old version; a group moves to the new one
-            // when every phone in it has, which no build can do yet
-            let key = crypto::group_key(&mut records, group, &me.user, &me.device, Version::Old)?;
+            let key = crypto::group_key(&mut records, group, &me.user, &me.device, version)?;
             let alone = members.len() >= MOST;
             members.truncate(MOST);
             for member in members {
@@ -287,17 +314,13 @@ fn prepare<A: App>(
                 let context = context(&op_id, &dm_channel(&me.user, &member), &member, 0);
                 let (sealed, _) = crypto::seal_dm(&mut records, &context, &key, "", None)?;
                 envelopes.push(envelope(&op_id, "", Some(&member), sealed, GROUP_KEY, 0)?);
-                keys.push(Key {
-                    op_id,
-                    group: group.clone(),
-                    member,
-                });
+                keys.push((op_id, hand(&member)));
             }
             if alone {
                 return Ok(Prepared::Keys(envelopes, keys));
             }
             let context = context(&op.op_id, group, "", marks.ttl_sec);
-            crypto::seal_group(&mut records, &context, &payload, retry_of, Version::Old)?
+            crypto::seal_group(&mut records, &context, &payload, retry_of, version)?
         };
         // with keys ahead of it, it is sealed anew if it must go again: they
         // would not open one sealed before
@@ -305,14 +328,16 @@ fn prepare<A: App>(
             db.prepare_cached("UPDATE outbound_ops SET sealed_payload = ? WHERE op_id = ?")?
                 .execute(params![sealed, op.op_id])?;
         }
-        // one that is sent again is not sent a third time
-        if op.retry_of.is_none() && !marks.fleeting {
-            let mut sent = json!({
-                "ch": op.channel,
-                "kind": op.kind,
-                "peer": peer,
-                "payload": BASE64_STANDARD.encode(&op.payload),
-            });
+        if !marks.fleeting {
+            let mut sent = match &op.retry_of {
+                Some(first) => json!({ "of": first }),
+                None => json!({
+                    "ch": op.channel,
+                    "kind": op.kind,
+                    "peer": peer,
+                    "payload": BASE64_STANDARD.encode(&op.payload),
+                }),
+            };
             if marks.ttl_sec > 0 {
                 sent["ttl"] = marks.ttl_sec.into();
             }
@@ -322,7 +347,8 @@ fn prepare<A: App>(
     };
     leaves(app, db, op, now)?;
     let peer = peer.as_deref();
-    let (flags, ttl_sec) = (marks.flags, marks.ttl_sec);
+    let again = op.retry_of.as_ref().map_or(0, |_| AGAIN);
+    let (flags, ttl_sec) = (marks.flags | again, marks.ttl_sec);
     envelopes.push(envelope(
         &op.op_id,
         &op.channel,
@@ -478,10 +504,9 @@ impl<A: App> Store<A> {
                     log.push(format!("SyncScheduler: sent op={}", op.op_id));
                     batch.ops.push(op.op_id);
                 } else {
-                    let handed = keys.iter().map(|k| (k.group.clone(), k.member.clone()));
+                    let handed = keys.iter().map(|(_, hand)| hand.clone());
                     self.sending.handed.extend(handed);
                 }
-                let keys = keys.into_iter().map(|k| (k.op_id, (k.group, k.member)));
                 self.sending.keys.extend(keys);
             }
         }
@@ -534,12 +559,13 @@ impl<A: App> Store<A> {
             let mut members = app.members(&tx, channel)?;
             members.retain(|member| *member != me.user);
             members.sort();
-            let mut holders = resend::holders(&records, channel)?.unwrap_or_default();
+            let version = group_version(&records, channel, &members)?;
+            let mut holders = resend::holders(&records, version, channel)?.unwrap_or_default();
             holders.sort();
             if holders.is_empty() || holders != members {
                 return Ok(None);
             }
-            crypto::seal_group(&mut records, &context, payload, "", Version::Old)?
+            crypto::seal_group(&mut records, &context, payload, "", version)?
         };
         tx.commit()?;
         Ok(Some(sealed))
@@ -568,6 +594,16 @@ impl<A: App> Store<A> {
             db: &tx,
             cipher: &self.me.cipher,
         };
+        // One is there already, or came meanwhile: only the new version is worth
+        // another (§6a.9). Without a key for that, they stay as they are.
+        match crypto::version(&records, user, device)? {
+            Some(Version::Old) if keys.quantum.is_none() => {
+                self.staying.insert(user.into());
+                return Ok(());
+            }
+            Some(Version::New) => return Ok(()),
+            _ => {}
+        }
         match crypto::start_session(&mut records, user, device, keys) {
             Ok(changed) => {
                 if changed {
@@ -621,13 +657,13 @@ impl<A: App> Store<A> {
                 continue;
             };
             let outcome = ack.outcome();
-            if let Some((group, member)) = self.sending.keys.remove(&op_id) {
+            if let Some(hand) = self.sending.keys.remove(&op_id) {
                 if outcome == wire::AckOutcome::AckSuccess {
                     let mut records = Keys {
                         db: &tx,
                         cipher: &self.me.cipher,
                     };
-                    resend::add_holder(&mut records, &group, &member)?;
+                    resend::add_holder(&mut records, hand.version, &hand.group, &hand.member)?;
                 }
                 continue;
             }

@@ -646,9 +646,12 @@ stamps after encryption.
 - **A message that will not open** becomes "Waiting for this message" (a
   local row, so the pull pointer moves on) and the phone sends a kind 5
   request on its 1:1 channel with the sender. The sender re-sends that op
-  once, from a 30-day local log, sealed afresh for the requester's current
+  from a 30-day local log, sealed afresh for the requester's current
   phone under a new `op_id` with `retry_of` set; the receiver swaps the
-  placeholder for it at the placeholder's position.
+  placeholder for it at the placeholder's position. A re-send has bit 5 of
+  `Envelope.flags` (32, decision 440): if it does not open either, the
+  receiver adds no second placeholder and asks for it too, and the next one
+  again names the first op in `retry_of`. An op is re-sent four times at most.
   The sender starts one new session for all that it sent before (decision
   439), not one for each request: a phone keeps 40 old sessions, and
   hundreds of requests would push out those still in use.
@@ -718,12 +721,13 @@ With one device to reach a phone sends kind 1 or 2, which every build reads.
 **Groups** keep kind 3 (or 9): the sender's key is handed to every device of
 every member, and to the sender's own others, with a kind 6 message.
 
-### 6a.9 The new encryption beside the old (decision 396; in no app build yet)
+### 6a.9 The new encryption beside the old (decision 396; on from the build with the Rust core, decision 441)
 
 Signal's own library (libsignal v0.110.0) replaces our port of its older
 protocol. It adds keys a quantum computer does not break, when a session
 starts (PQXDH) and while it runs (SPQR). Both are in the Rust core; the old
-one goes when every phone has the new one.
+one goes when every phone has the new one. The app's Dart code has only the old
+one, so a phone publishes a quantum prekey only while the core is at work in it.
 
 ```
 kind 7  first 1:1 message to a phone   body = PreKeySignalMessage, version 4
@@ -746,7 +750,7 @@ message can reach an old and a new device.
   keys, and its next message starts the new session. The flag is inside the
   encryption, not in `Envelope.flags`: the server can neither see nor clear it.
   A claim that brings no quantum prekey for a phone that said it has one stays
-  on the old session; the next flag is the next try.
+  on the old session, and is not made again while the app runs.
 - **Messages under way** still open: both sessions are kept. The identity key
   is the same one, so moving over changes no security code.
 - **Going back.** A phone back on an older build publishes keys without a
@@ -754,9 +758,10 @@ message can reach an old and a new device.
   claim that follows starts an old session. So during the rollout the server
   could hold two phones on the old encryption by hiding the key, never read
   them; removing the old one ends that.
-- **Groups** use kind 9 once every device of every member has a new session. The
-  key is handed over as `0x4C` and Signal's distribution message, which names
-  the group.
+- **Groups** use kind 9 once every device of every member has a new session, and
+  kind 3 again when someone in it has none. The two have a key each, and each
+  its own list of who was handed it. The key is handed over as `0x4C` and
+  Signal's distribution message, which names the group.
 - **Size.** Until a device answers, each message to it repeats the start of the
   session, about 1.8 KB. So a device that opened a kind 7 message must send
   something back on that session, its delivery receipt at the least.

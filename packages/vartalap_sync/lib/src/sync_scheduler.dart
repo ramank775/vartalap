@@ -403,6 +403,7 @@ class SyncScheduler {
           frameClass: frameClassOf(op),
           wakes: live?.wakes,
           ttlSec: ttlSecOf(op),
+          again: op.retryOf != null,
         ),
       ],
     );

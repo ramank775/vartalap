@@ -53,6 +53,9 @@ void main() {
       (await core.ask({
         'keys': {'now': now, 'more': more}
       }))['upload'] as Map<String, dynamic>;
+  /// But for the one that Dart has no use for.
+  Map<String, dynamic> asDart(Map<String, dynamic> upload) =>
+      {...upload}..remove('quantumPreKey');
   List<Object?> ids(Map<String, dynamic> upload) =>
       [for (final key in upload['preKeys'] as List) (key as Map)['id']];
   List<int> upTo(int from, int to) => [for (var i = from; i <= to; i++) i];
@@ -70,7 +73,10 @@ void main() {
       final upload = await keys(kStart);
       E2eeKeyUpload.fromJson(upload); // as the server would check it
       expect(ids(upload), upTo(1, 100));
-      expect(upload, await a.upload(), reason: 'as Dart reads them');
+      expect(asDart(upload), await a.upload(), reason: 'as Dart reads them');
+      final quantum = upload['quantumPreKey'] as Map;
+      expect(base64Decode(quantum['publicKey'] as String), hasLength(1569));
+      expect(E2eeKeyUpload.fromJson(upload).toJson(), upload);
       final signed = upload['signedPreKey'] as Map;
       expect(
           Curve.verifySignature(
@@ -88,17 +94,17 @@ void main() {
       // one key is used up, and no other takes its number
       expect(ids(await keys(kStart)), hasLength(99));
       expect(ids(await keys(kStart, more: true)), upTo(101, 200));
-      expect(await keys(kStart), await a.upload());
+      expect(asDart(await keys(kStart)), await a.upload());
     });
 
     test('those Dart made are kept: the same ones, and further ones', () async {
       final before = await a.upload();
-      expect(await keys(DateTime.now().millisecondsSinceEpoch), before);
+      expect(asDart(await keys(DateTime.now().millisecondsSinceEpoch)), before);
       final more =
           await keys(DateTime.now().millisecondsSinceEpoch, more: true);
       expect(more['identityKey'], before['identityKey']);
       expect(ids(more), upTo(21, 120));
-      expect(more, await a.upload());
+      expect(asDart(more), await a.upload());
     });
 
     test('the signed key is another one each month; the last is kept', () async {

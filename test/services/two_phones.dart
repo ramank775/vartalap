@@ -502,6 +502,9 @@ class Server {
   /// The most ops in one page, as the server's 500.
   int page = 500;
 
+  /// From before it took a claim of all a person's phones (decision 401).
+  bool old = false;
+
   /// How long each request takes, on [clock].
   Duration latency = Duration.zero;
 
@@ -531,6 +534,7 @@ class Server {
         people = {...other.people},
         devices = {...other.devices},
         page = other.page,
+        old = other.old,
         _last = other._last {
     faults.addAll(other.faults);
   }
@@ -610,7 +614,7 @@ class Server {
       'channels' => groups[id],
       'keys' => {
           'devices': [
-            if (devices.containsKey(id)) _bundle(id),
+            if (devices.containsKey(id)) _bundle(id, uri.queryParameters),
           ]
         },
       _ => people[id],
@@ -623,10 +627,14 @@ class Server {
   static const _generation = '7f1c2b3a-0000-4000-8000-000000000001';
 
   /// §17: a phone's published keys, without the one-time ones.
-  static Map<String, Object?> _bundle(String user) {
+  /// The quantum-safe one is for who asks.
+  static Map<String, Object?> _bundle(String user, Map<dynamic, dynamic> ask) {
     final (device, keys) = published[user]!;
     return {
-      for (final k in ['identityKey', 'registrationId', 'signedPreKey'])
+      for (final k in [
+        ...['identityKey', 'registrationId', 'signedPreKey'],
+        if ('${ask['quantum']}' == 'true') 'quantumPreKey',
+      ])
         k: keys[k],
       'deviceId': device,
       'generation': _generation,
@@ -634,19 +642,27 @@ class Server {
   }
 
   (int, List<int>) _claim(String path, Map<dynamic, dynamic> which) {
-    final bundle = _bundle(Uri.parse(path).pathSegments[2]);
-    if (which['deviceId'] != bundle['deviceId'] ||
-        which['generation'] != _generation) {
+    final user = Uri.parse(path).pathSegments[2];
+    final all = which['deviceId'] == null;
+    if (all && old) return (400, utf8.encode('{}'));
+    if (all && !devices.containsKey(user)) {
+      return (200, utf8.encode('{"devices":[]}'));
+    }
+    final bundle = _bundle(user, which);
+    if (!all &&
+        (which['deviceId'] != bundle['deviceId'] ||
+            which['generation'] != _generation)) {
       return (409, utf8.encode('{}'));
     }
-    final preKeys =
-        published[Uri.parse(path).pathSegments[2]]!.$2['preKeys'] as List;
+    final preKeys = published[user]!.$2['preKeys'] as List;
+    bundle['preKey'] = preKeys.isEmpty ? null : preKeys.removeAt(0);
     return (
       200,
-      utf8.encode(jsonEncode({
-        ...bundle,
-        'preKey': preKeys.isEmpty ? null : preKeys.removeAt(0),
-      }))
+      utf8.encode(jsonEncode(all
+          ? {
+              'devices': [bundle]
+            }
+          : bundle))
     );
   }
 

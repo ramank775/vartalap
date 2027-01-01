@@ -45,6 +45,7 @@ export 'src/transport.dart'
 export 'src/wire.dart'
     show
         FrameClass,
+        kEnvelopeFlagAgain,
         kEnvelopeFlagSilent,
         InboundEnvelope,
         opIdUserId,

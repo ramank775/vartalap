@@ -11,6 +11,7 @@ import 'package:vartalap_transport/vartalap_transport.dart'
         InboundEnvelope,
         dmChannelId,
         isDmChannelId,
+        kEnvelopeFlagAgain,
         kEnvelopeFlagSilent,
         uuidText;
 
@@ -176,7 +177,8 @@ class InboundReceiver {
   /// Its questions to the server: a group this phone has no row for.
   final AskServer? server;
 
-  /// The core queued something of its own: a re-send, or a request for one.
+  /// The core has something to send or to ask of its own: a re-send, a request
+  /// for one, someone's keys.
   final void Function()? queued;
 
   AskCore? _core;
@@ -481,7 +483,9 @@ class InboundReceiver {
     }
     final changed = {...(said['changed'] as List).cast<String>()};
     if (changed.isNotEmpty) store.notifyChanged(changed);
-    if (changed.contains('outbound_ops')) queued?.call();
+    if (changed.contains('outbound_ops') || said['turn'] == true) {
+      queued?.call();
+    }
     for (final effect in said['effects'] as List) {
       switch (effect) {
         case ['new', final String channel]:
@@ -593,7 +597,9 @@ class InboundReceiver {
         if (!_running) return;
         if (opened == null) {
           if (_lossy(env)) return;
-          await _ensureDmChannel(channelId, sender, env);
+          if (env.flags & kEnvelopeFlagAgain == 0) {
+            await _ensureDmChannel(channelId, sender, env);
+          }
           await _placeholder(env);
           return;
         }
@@ -853,6 +859,11 @@ class InboundReceiver {
     // ignore: avoid_print
     print('InboundReceiver: cannot decrypt channel=${env.channelId} '
         'op_id=${env.opId}; asking for a re-send');
+    if (env.flags & kEnvelopeFlagAgain != 0) {
+      await store.markOpIdSeen(env.channelId, env.opId, clock.nowMs());
+      await undecryptable?.call(env);
+      return;
+    }
     await store.applyInboundMessage(
       localUserId: localUserId,
       channelId: env.channelId,

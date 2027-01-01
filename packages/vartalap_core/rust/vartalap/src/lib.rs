@@ -132,15 +132,9 @@ impl App for Vartalap {
         Receiving { cx, app: self }.fetch_group(&channel)
     }
 
-    fn noticed(&mut self, cx: &mut Cx<Effect>, new_identity: bool, can_move: bool) -> Result<()> {
+    fn noticed(&mut self, cx: &mut Cx<Effect>) -> Result<()> {
         let user = cx.env.sender_user.clone();
-        if new_identity {
-            cx.effects.push(Effect::NewIdentity { user: user.clone() });
-        }
-        if can_move {
-            let device = cx.env.sender_device.clone();
-            cx.effects.push(Effect::CanMove { user, device });
-        }
+        cx.effects.push(Effect::NewIdentity { user });
         Ok(())
     }
 

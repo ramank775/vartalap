@@ -35,34 +35,43 @@ Map<String, dynamic> publishKeys(KeyDirectory directory, String userId,
     'identityKey': body['identityKey'],
     'registrationId': body['registrationId'],
     'signedPreKey': body['signedPreKey'],
+    'quantumPreKey': body['quantumPreKey'],
     'preKeys': [if (same) ...current['preKeys'] as List, ...added],
     'lastPreKeyId': [last, for (final key in added) key['id'] as int]
         .reduce((a, b) => a > b ? a : b),
   };
   devices[deviceId] = record;
   return {
-    ...publicBundle(deviceId, record),
+    ...publicBundle(deviceId, record, quantum: body['quantumPreKey'] != null),
     'preKeyCount': (record['preKeys'] as List).length,
   };
 }
 
-Map<String, dynamic> publicBundle(String deviceId, Map<String, dynamic> r) => {
+Map<String, dynamic> publicBundle(String deviceId, Map<String, dynamic> r,
+        {bool quantum = false}) =>
+    {
       'deviceId': deviceId,
       'generation': r['generation'],
       'identityKey': r['identityKey'],
       'registrationId': r['registrationId'],
       'signedPreKey': r['signedPreKey'],
+      // only for who asks: older apps refuse a field they do not know
+      if (quantum) 'quantumPreKey': r['quantumPreKey'],
     };
 
 /// `POST /v3.0/keys/{userId}/claim`: the bundle plus one prekey, removed;
-/// null for an unknown device or a stale generation.
-Map<String, dynamic>? claimKeys(KeyDirectory directory, String userId,
-    String deviceId, String generation) {
+/// null for an unknown device or a stale [generation].
+Map<String, dynamic>? claimKeys(
+    KeyDirectory directory, String userId, String deviceId, String? generation,
+    {bool quantum = false}) {
   final record = directory[userId]?[deviceId];
-  if (record == null || record['generation'] != generation) return null;
+  if (record == null ||
+      (generation != null && record['generation'] != generation)) {
+    return null;
+  }
   final preKeys = record['preKeys'] as List;
   return {
-    ...publicBundle(deviceId, record),
+    ...publicBundle(deviceId, record, quantum: quantum),
     'preKey': preKeys.isEmpty ? null : preKeys.removeAt(0),
   };
 }

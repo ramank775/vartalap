@@ -17,7 +17,9 @@ mod resend;
 mod turn;
 pub mod wake;
 
-pub use envelope::{dm_channel, id_text, is_dm, made_ms, new_id, user_of, Envelope, SERVER_EVENT};
+pub use envelope::{
+    dm_channel, id_text, is_dm, made_ms, new_id, user_of, Envelope, AGAIN, SERVER_EVENT,
+};
 pub use outbox::{queue, Batch, Op};
 pub use receive::{Cx, Opening};
 pub use turn::{Answer, Given, Question, Turn};
@@ -25,6 +27,7 @@ pub use turn::{Answer, Given, Question, Turn};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
 
 pub use rusqlite;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -109,13 +112,8 @@ pub trait App {
     /// [`Error::Ask`] to hear from the server first.
     fn knows_group(&mut self, cx: &mut Cx<Self::Effect>) -> Result<bool>;
 
-    /// The sender's phone has new keys, or takes the new encryption (§6a.9).
-    fn noticed(
-        &mut self,
-        _cx: &mut Cx<Self::Effect>,
-        _new_identity: bool,
-        _can_move: bool,
-    ) -> Result<()> {
+    /// The sender's phone has new keys.
+    fn noticed(&mut self, _cx: &mut Cx<Self::Effect>) -> Result<()> {
         Ok(())
     }
 
@@ -197,6 +195,11 @@ pub struct Store<A: App> {
     sending: outbox::Sending,
     /// Whose keys the app is asking the server for.
     asking: BTreeSet<String>,
+    /// Who takes the new encryption, and is still written to in the old one
+    /// (§6a.9): their keys are worth a question.
+    moving: BTreeSet<String>,
+    /// Whose keys did not bear that out. Not asked again while this runs.
+    staying: HashSet<String>,
     log: Vec<String>,
     /// The tables written to, as SQLite says.
     changed: Arc<Mutex<BTreeSet<String>>>,
@@ -290,6 +293,8 @@ impl<A: App> Store<A> {
             for_app: HashSet::new(),
             sending: Default::default(),
             asking: Default::default(),
+            moving: Default::default(),
+            staying: Default::default(),
             log: vec![],
             changed,
         })
@@ -320,19 +325,19 @@ impl<A: App> Store<A> {
         Ok(done)
     }
 
-    /// This phone's keys, to be published ([`crypto::own_keys`]).
+    /// This phone's keys, to be published ([`crypto::own_keys`]), with the one for
+    /// the new encryption: who sees it writes to us in that (§6a.9).
     pub fn own_keys(&mut self, now: i64, more: bool) -> Result<(Bundle, Vec<OnceKey>)> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let made = crypto::own_keys(
-            &mut Keys {
-                db: &tx,
-                cipher: &self.me.cipher,
-            },
-            now,
-            more,
-        )?;
+        let mut records = Keys {
+            db: &tx,
+            cipher: &self.me.cipher,
+        };
+        let mut made = crypto::own_keys(&mut records, now, more)?;
+        let time = UNIX_EPOCH + Duration::from_millis(now as u64);
+        made.0.quantum = Some(crypto::quantum_key(&mut records, time)?);
         tx.commit()?;
         Ok(made)
     }

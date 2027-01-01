@@ -166,25 +166,30 @@ struct Server {
 }
 
 impl Server {
-    /// `GET /v3.0/keys/{user}`, or with [claim] a key for a single use too.
-    fn keys(&mut self, user: &str, claim: bool) -> Option<Answer> {
+    /// `POST /v3.0/keys/{user}/claim`: a key for a single use of each of their
+    /// phones, which is one here.
+    fn claim(&mut self, user: &str) -> Option<Answer> {
         let (device, keys) = self.phones.get_mut(user)?;
-        let key = |id: u32, key: &[u8]| serde_json::json!({ "id": id, "publicKey": BASE64_STANDARD.encode(key) });
-        let mut signed = key(keys.signed_pre_key_id, &keys.signed_pre_key);
-        signed["signature"] = BASE64_STANDARD.encode(&keys.signature).into();
-        let mut bundle = serde_json::json!({
+        let base64 = |bytes: &[u8]| BASE64_STANDARD.encode(bytes);
+        let key = |id: u32, key: &[u8]| serde_json::json!({ "id": id, "publicKey": base64(key) });
+        let signed = |(id, public, signature): (u32, &[u8], &[u8])| {
+            let mut key = key(id, public);
+            key["signature"] = base64(signature).into();
+            key
+        };
+        let quantum = keys.quantum.as_ref();
+        let once = keys.pre_key.take().map(|(id, once)| key(id, &once));
+        let bundle = serde_json::json!({
             "deviceId": device, "generation": "1", "registrationId": keys.registration_id,
-            "identityKey": BASE64_STANDARD.encode(&keys.identity), "signedPreKey": signed,
+            "identityKey": base64(&keys.identity), "preKey": once,
+            "signedPreKey": signed((keys.signed_pre_key_id, &keys.signed_pre_key, &keys.signature)),
+            "quantumPreKey": quantum.map(|q| signed((q.id, &q.key, &q.signature))),
         });
-        if claim {
-            let once = keys.pre_key.take().map(|(id, once)| key(id, &once));
-            bundle["preKey"] = once.into();
-        } else {
-            bundle = serde_json::json!({ "devices": [bundle] });
-        }
         Some(Answer {
             status: 200,
-            body: bundle.to_string().into(),
+            body: serde_json::json!({ "devices": [bundle] })
+                .to_string()
+                .into(),
         })
     }
 
@@ -235,9 +240,6 @@ impl Host<String> for Woken<'_> {
         self.now
     }
     fn get(&mut self, path: &str) -> Option<Answer> {
-        if let Some(user) = path.strip_prefix("/v3.0/keys/") {
-            return self.server.keys(user, false);
-        }
         let since: i64 = path.rsplit('=').next()?.parse().ok()?;
         let waiting = self.server.waiting.get(self.user).cloned();
         let mut envelopes = waiting.unwrap_or_default();
@@ -253,7 +255,7 @@ impl Host<String> for Woken<'_> {
     }
     fn post(&mut self, path: &str, body: &str) -> Option<Answer> {
         if let Some(of) = path.strip_prefix("/v3.0/keys/") {
-            return self.server.keys(of.strip_suffix("/claim")?, true);
+            return self.server.claim(of.strip_suffix("/claim")?);
         }
         let json: serde_json::Value = serde_json::from_str(body).unwrap();
         let frame = BASE64_STANDARD.decode(json["frame"].as_str()?).unwrap();
@@ -361,12 +363,15 @@ fn one_that_is_damaged_is_asked_for_and_counted_once() {
     let (mut server, [mut a, mut b, _]) = family(&dir.0);
     a.add(1, b.user, 1);
     wake(&mut a, &mut server);
+    // b answers: what comes before that has the start of the session with it, where
+    // a changed byte does no harm
+    b.add(0, a.user, 1);
     wake(&mut b, &mut server);
+    wake(&mut a, &mut server);
     a.add(5, b.user, 2);
     wake(&mut a, &mut server);
     let last = server.waiting.get_mut(b.user).unwrap().last_mut().unwrap();
-    let middle = last.payload.len() / 2;
-    last.payload[middle] ^= 1;
+    *last.payload.last_mut().unwrap() ^= 1;
     assert_eq!(wake(&mut b, &mut server).0, End::Done);
     assert_eq!(b.total(), 1);
     // a sends it again on a new session, for which it asks for b's keys

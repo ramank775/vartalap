@@ -38,7 +38,7 @@ const GROUP_KEY: u8 = 0x4b;
 const SIGNAL_GROUP_KEY: u8 = 0x4c;
 
 /// Which of the two encryptions is in use with a phone (decision 396).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Version {
     /// Ours, as in the Dart code.
     Old,
@@ -483,8 +483,12 @@ pub fn drop_group_key(
     group: &str,
     user: &str,
     device: &str,
+    version: Version,
 ) -> Result<()> {
-    records.remove("sender_key", &group::name(group, user, device))
+    match version {
+        Version::Old => records.remove("sender_key", &group::name(group, user, device)),
+        Version::New => signal::drop_group(records, uuid(group)?, &address(user, device)),
+    }
 }
 
 /// The 1:1 payload that hands a member our key for the group, made if there

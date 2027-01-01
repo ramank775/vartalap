@@ -23,7 +23,8 @@ use crate::{adopt_group, Effect, Roster, Store};
 ///
 /// `receive` is an op from the server, its ids in text and its `payload` in
 /// base64, with `now` and `readReceipts` ([`courier::Store::receive`]). Back come
-/// the `effects` ([`effect`]), `changed` and `log`; or `ask`, a path: the same
+/// the `effects` ([`effect`]), `changed`, `log`, and whether a `turn` is due
+/// though nothing was queued; or `ask`, a path: the same
 /// again with the server's `answer` to that, as in `answers`.
 ///
 /// `adopt`, a `channel` and its `group` as the server lists it, and `now`: the
@@ -89,6 +90,11 @@ fn keys(store: &mut Store, of: &Value) -> Result<Value, String> {
             "signature": base64(&ours.signature),
         },
         "preKeys": once.iter().map(key).collect::<Vec<_>>(),
+        "quantumPreKey": ours.quantum.map(|quantum| json!({
+            "id": quantum.id,
+            "publicKey": base64(&quantum.key),
+            "signature": base64(&quantum.signature),
+        })),
     }}))
 }
 
@@ -127,7 +133,10 @@ fn receive(store: &mut Store, op: &Value) -> Result<Value, String> {
 
 fn told(store: &mut Store, effects: Vec<Effect>) -> Value {
     let effects: Vec<_> = effects.iter().filter_map(effect).collect();
-    json!({ "effects": effects, "changed": store.take_changed(), "log": store.take_log() })
+    json!({
+        "effects": effects, "changed": store.take_changed(), "log": store.take_log(),
+        "turn": store.is_waiting(),
+    })
 }
 
 /// What the app has to do, its name first. None: nothing, as yet.
@@ -158,8 +167,6 @@ fn effect(effect: &Effect) -> Option<Value> {
         } => json!(["sendBack", channel, peer, since_ms, up_to_ms]),
         // their chats say so already
         Effect::NewIdentity { .. } => return None,
-        // ponytail: nothing until the new encryption is turned on (step 15)
-        Effect::CanMove { .. } => return None,
     })
 }
 

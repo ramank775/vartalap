@@ -1,7 +1,7 @@
 //! What an op does to the chats: the Dart `InboundReceiver`.
 
 use courier::rusqlite::{Connection, TransactionBehavior};
-use courier::{id_text, is_dm, made_ms, user_of, Cx, Envelope, Error, Result};
+use courier::{id_text, is_dm, made_ms, user_of, Cx, Envelope, Error, Result, AGAIN};
 use prost::Message as _;
 use uuid::Uuid;
 
@@ -34,9 +34,6 @@ pub enum Effect {
     LiveLocation { payload: Vec<u8> },
     /// This person's phone has new keys. Their chats say so already.
     NewIdentity { user: String },
-    /// This phone of theirs takes the new encryption (§6a.9): claim its keys,
-    /// and the next message moves over.
-    CanMove { user: String, device: String },
     /// Someone in the address book has an account now: look it up again.
     ContactJoined { user: String },
     /// §28: this phone lost messages of its own in [channel]: ask [peer] for
@@ -471,6 +468,10 @@ impl Receiving<'_, '_> {
     pub fn placeholder(&mut self) -> Result<bool> {
         if is_lossy(&self.cx.env) {
             return Ok(false);
+        }
+        if self.cx.env.flags & AGAIN != 0 {
+            self.mark_seen()?;
+            return Ok(true);
         }
         if is_dm(&self.cx.env.channel_id) {
             self.ensure_dm()?;

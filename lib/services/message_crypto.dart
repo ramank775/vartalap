@@ -83,15 +83,17 @@ class MessageCrypto {
     final ttlSec = ttlSecOf(op);
     Future<void> persist(Transaction txn, Uint8List sealed) async {
       await ChatStore.storeSealedPayload(txn, op.opId, sealed);
-      // A re-send is never re-sent again, and a live-location position
-      // is stale long before anyone could ask for it (§21): neither is
-      // kept, so a request for one goes unanswered.
-      if (op.retryOf == null && !_isPosition(payload)) {
+      // A live-location position is stale long before anyone could ask
+      // for it (§21): not kept, so a request for one goes unanswered.
+      if (!_isPosition(payload)) {
         await crypto.rememberSent(txn, op.opId, {
-          'ch': op.resourceId,
-          'kind': op.kind,
-          'peer': peer,
-          'payload': base64.encode(payload),
+          // of one that is sent again, only what it is for
+          if (op.retryOf case final first?) 'of': first else ...{
+            'ch': op.resourceId,
+            'kind': op.kind,
+            'peer': peer,
+            'payload': base64.encode(payload),
+          },
           // Nor re-sent, nor kept, past its ttl_sec (a timed message,
           // decision 222; a live-location op).
           if (ttlSec > 0) 'ttl': ttlSec,
@@ -237,7 +239,7 @@ class MessageCrypto {
     tick?.call();
   }
 
-  /// [env]'s sender could not open one of ours: re-send it once, sealed
+  /// [env]'s sender could not open one of ours: re-send it, sealed
   /// afresh for its current phone, under a new op id that names the old.
   Future<void> _onResendRequest(InboundEnvelope env) async {
     final requester = env.senderUserId;
@@ -254,10 +256,10 @@ class MessageCrypto {
         : !isDmChannelId(channelId)) {
       return;
     }
-    final sent = await crypto.takeForResend(opId);
-    if (sent == null || sent['ch'] != channelId) return;
-    await crypto.resetSession(requester, env.senderDeviceId,
-        sentAt: sent['at'] as int?);
+    final asked = await crypto.takeForResend(opId);
+    if (asked == null || asked.op['ch'] != channelId) return;
+    final (opId: first, :at, op: sent) = asked;
+    await crypto.resetSession(requester, env.senderDeviceId, sentAt: at);
     if (group) await crypto.forgetKeyHolder(channelId, requester);
     // No message id on the row: its ACK must not restamp our own copy.
     await store.enqueueOutboundOp(_op(
@@ -265,7 +267,7 @@ class MessageCrypto {
       peer: sent['peer'] as String?,
       payload: base64.decode(sent['payload'] as String),
       kind: sent['kind'] as String,
-      retryOf: opId,
+      retryOf: first,
     ));
     tick?.call();
   }

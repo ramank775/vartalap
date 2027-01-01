@@ -468,6 +468,14 @@ pub fn distribution(records: &mut impl Records, group: Uuid, address: &str) -> R
     Ok(key.serialized().to_vec())
 }
 
+/// Our key for [group] goes: the next one is another.
+pub fn drop_group(records: &mut impl Records, group: Uuid, address: &str) -> Result<()> {
+    records.remove(
+        "signal_sender_key",
+        &sender_key(&signal_address(address), group),
+    )
+}
+
 /// Takes the key a member at [address] handed us. It says which group.
 pub fn accept(records: &mut impl Records, address: &str, key: &[u8]) -> Result<()> {
     let from = signal_address(address);

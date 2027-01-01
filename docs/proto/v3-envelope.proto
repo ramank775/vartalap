@@ -111,6 +111,8 @@ message Envelope {
   //     9 INVITE    server-authored invite events (decision 219); the one
   //                 that brings an invite wakes, the rest are SILENT
   //     6, 10-15    free, for kinds to come (timeline)
+  //   bit 5 (32)       AGAIN: this op is sent again for one that did not
+  //                    open (SYNC_PROTOCOL.md §6a.7, decision 440)
   //   A frame with no flags is a MESSAGE that wakes.
   uint32 flags = 9;
 

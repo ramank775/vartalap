@@ -72,6 +72,11 @@ String _hex(List<int> bytes) =>
 /// on what shows the recipient no notification.
 const int kEnvelopeFlagSilent = 1;
 
+/// `Envelope.flags` bit 5 (decision 440): an op that is sent again. If it does
+/// not open either, it is asked for once more and not shown as missing: what it
+/// is for is there already.
+const int kEnvelopeFlagAgain = 32;
+
 /// `Envelope.flags` bits 1-4, `(flags >> 1) & 15` (decisions 218, 220):
 /// what an op is, which tells the server how long to keep it (a
 /// [receipt]: 7 days). [event] and [invite] are the server's own. The
