@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use courier::wake::{self, Answer, End, Host};
 
-use crate::{to_json, Shown, Store, Vartalap};
+use crate::{act, Act, Shown, Store, Vartalap};
 
 /// `Core.wake(account, key, host)`: a push wake ([`wake::run`]). [account] is
 /// JSON: `db`, `user`, `device`, `readReceipts`, `shown`, `assets`. Its answer
@@ -26,17 +26,53 @@ pub extern "system" fn Java_com_one9x_vartalap_Core_wake<'a>(
         let key = env.convert_byte_array(&key)?;
         let end = match open(&account, &key) {
             Ok(mut store) => {
-                let mut host = Phone { env, host: &host };
-                match wake::run(&mut store, &mut host) {
-                    End::Done => json!({ "done": store.app.media }),
-                    End::App(why) => json!({ "app": why }),
-                }
+                let end = wake::run(&mut store, &mut Phone { env, host: &host });
+                ended(end, json!(store.app.media))
             }
             Err(why) => json!({ "app": why }),
         };
         JString::from_str(env, end.to_string())
     })
     .resolve::<errors::ThrowRuntimeExAndDefault>()
+}
+
+/// `Core.act(account, key, host, channel, reply)`: a button of a chat's
+/// notification ([`act`]); no [reply]: it was read. Its answer: `done`, `later`,
+/// why something is still to be sent, or `app`, why nothing was done.
+#[no_mangle]
+pub extern "system" fn Java_com_one9x_vartalap_Core_act<'a>(
+    mut env: EnvUnowned<'a>,
+    _class: JClass<'a>,
+    account: JString<'a>,
+    key: JByteArray<'a>,
+    host: JObject<'a>,
+    channel: JString<'a>,
+    reply: JString<'a>,
+) -> JString<'a> {
+    env.with_env(|env| -> errors::Result<_> {
+        let account = account.to_string();
+        let key = env.convert_byte_array(&key)?;
+        let channel = channel.to_string();
+        let reply = (!reply.is_null()).then(|| reply.to_string());
+        let end = match open(&account, &key) {
+            Ok(mut store) => {
+                let what = reply.as_deref().map_or(Act::Read, Act::Reply);
+                let mut host = Phone { env, host: &host };
+                ended(act(&mut store, &mut host, &channel, what), json!(true))
+            }
+            Err(why) => json!({ "app": why }),
+        };
+        JString::from_str(env, end.to_string())
+    })
+    .resolve::<errors::ThrowRuntimeExAndDefault>()
+}
+
+fn ended(end: End, done: Value) -> Value {
+    match end {
+        End::Done => json!({ "done": done }),
+        End::Later(why) => json!({ "later": why }),
+        End::App(why) => json!({ "app": why }),
+    }
 }
 
 fn open(account: &str, key: &[u8]) -> Result<Store, String> {
@@ -127,10 +163,8 @@ impl Host<Shown> for Phone<'_, '_> {
     }
 
     fn show(&mut self, shown: &Shown) {
-        let unread = to_json(&shown.unread);
-        let shown = json!({ "unread": unread, "unexplained": shown.unexplained });
         self.call(|env, host| {
-            let shown = JString::from_str(env, shown.to_string())?;
+            let shown = JString::from_str(env, shown.to_json().to_string())?;
             let (name, sig) = (jni_str!("show"), jni_sig!("(Ljava/lang/String;)V"));
             env.call_method(host, name, sig, &[JValue::Object(&shown)])?;
             Ok(())

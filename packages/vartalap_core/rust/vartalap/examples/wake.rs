@@ -1,5 +1,5 @@
-//! Runs one wake for test/services/rust_wake_test.dart, which plays the phone
-//! and the server: a line of JSON out for each thing asked, one back for its
+//! Runs one wake, or a notification's button, for test/services/rust_wake_test.dart
+//! and rust_act_test.dart, which play the phone and the server: a line of JSON out for each thing asked, one back for its
 //! answer. The first line in is the account.
 
 use std::io::{stdin, stdout, BufRead, Write};
@@ -7,7 +7,7 @@ use std::io::{stdin, stdout, BufRead, Write};
 use base64::{prelude::BASE64_STANDARD, Engine};
 use courier::wake::{run, Answer, End, Host};
 use serde_json::{json, Value};
-use vartalap_core::{to_json, Shown, Store, Vartalap};
+use vartalap_core::{act, Act, Shown, Store, Vartalap};
 
 struct Pipe {
     now: i64,
@@ -49,8 +49,7 @@ impl Host<Shown> for Pipe {
     }
 
     fn show(&mut self, shown: &Shown) {
-        let unread = to_json(&shown.unread);
-        self.ask(json!({ "show": unread, "unexplained": shown.unexplained }));
+        self.ask(json!({ "show": shown.to_json() }));
     }
 
     fn log(&mut self, line: &str) {
@@ -80,10 +79,20 @@ fn main() {
     };
     let key = key.try_into().unwrap();
     let end = match Store::open(path.as_ref(), &text("user"), &text("device"), key, app) {
-        Ok(mut store) => match run(&mut store, &mut host) {
-            End::Done => json!({ "done": store.app.media }),
-            End::App(why) => json!({ "app": why }),
-        },
+        Ok(mut store) => {
+            let end = match job["channel"].as_str() {
+                Some(channel) => {
+                    let what = job["reply"].as_str().map_or(Act::Read, Act::Reply);
+                    act(&mut store, &mut host, channel, what)
+                }
+                None => run(&mut store, &mut host),
+            };
+            match end {
+                End::Done => json!({ "done": store.app.media }),
+                End::Later(why) => json!({ "later": why }),
+                End::App(why) => json!({ "app": why }),
+            }
+        }
         Err(why) => json!({ "app": why.to_string() }),
     };
     println!("{end}");

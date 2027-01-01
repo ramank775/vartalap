@@ -82,6 +82,8 @@ pub enum End {
     Done,
     /// The app has to go on from here, and why.
     App(String),
+    /// All is stored, but not all sent, and why: try again later.
+    Later(String),
 }
 
 /// How long to keep trying to send. Google gives a wake about 10 s, and the
@@ -103,10 +105,10 @@ pub fn run<A: Wakes>(store: &mut Store<A>, host: &mut impl Host<A::Shown>) -> En
         let wants = wake.store.app.wants();
         if wants.is_empty() {
             wake.show(pulled)?;
-            wake.send()
+            send(wake.store, wake.host)
         } else {
             // the senders do not wait for it
-            let sent = wake.send();
+            let sent = send(wake.store, wake.host);
             wake.ask(wants)?;
             wake.show(pulled)?;
             sent
@@ -229,48 +231,47 @@ impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
         self.host.show(&shown);
         Ok(())
     }
+}
 
-    /// Everything that is due, the receipts and what else waits. An error if
-    /// something stays behind: the app sends it, or has Android try later.
-    fn send(&mut self) -> Result<()> {
-        let until = self.host.now() + SEND_MS;
-        loop {
-            while let Some(batch) = self.store.next_batch(self.host.now())? {
-                // a long queue, or a server that says "later" at once
-                if self.host.now() >= until {
-                    self.store.unanswered(&batch, self.host.now())?;
-                    return Err(Why("no time for all of it".into()));
-                }
-                for op in &batch.ops {
-                    self.host.log(&format!("SyncScheduler: sent op={op}"));
-                }
-                let body = json!({ "frame": BASE64_STANDARD.encode(&batch.frame) });
-                let answer = self.host.post_ops(&body.to_string());
-                let now = self.host.now();
-                let status = answer.as_ref().map(|answer| answer.status);
-                let reply = answer.filter(|answer| answer.status == 200);
-                let reply = reply.and_then(|answer| frame_of(&answer.body));
-                if let Some(reply) = reply {
-                    for (op, at) in self.store.answered(&batch, &reply, now)? {
-                        self.host
-                            .log(&format!("SyncScheduler: ack op={op} ok at {at}"));
-                    }
-                    continue;
-                }
-                self.store.unanswered(&batch, now)?;
-                if let Some(status @ 400..=499) = status {
-                    // signed out, or this build is refused: not for us to say
-                    return Err(Why(format!("sending answered {status}")));
-                }
+/// Everything that is due, the receipts and what else waits. An error if
+/// something stays behind: the app sends it, or has Android try later.
+pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<()> {
+    let until = host.now() + SEND_MS;
+    loop {
+        while let Some(batch) = store.next_batch(host.now())? {
+            // a long queue, or a server that says "later" at once
+            if host.now() >= until {
+                store.unanswered(&batch, host.now())?;
+                return Err(Why("no time for all of it".into()));
             }
-            let now = self.host.now();
-            match self.store.unsent()? {
-                None => return Ok(()),
-                Some(at) if at > now && at <= now + SOON_MS && at < until => {
-                    self.host.wait(at - now);
-                }
-                Some(_) => return Err(Why("something is still to be sent".into())),
+            for op in &batch.ops {
+                host.log(&format!("SyncScheduler: sent op={op}"));
             }
+            let body = json!({ "frame": BASE64_STANDARD.encode(&batch.frame) });
+            let answer = host.post_ops(&body.to_string());
+            let now = host.now();
+            let status = answer.as_ref().map(|answer| answer.status);
+            let reply = answer.filter(|answer| answer.status == 200);
+            let reply = reply.and_then(|answer| frame_of(&answer.body));
+            if let Some(reply) = reply {
+                for (op, at) in store.answered(&batch, &reply, now)? {
+                    host.log(&format!("SyncScheduler: ack op={op} ok at {at}"));
+                }
+                continue;
+            }
+            store.unanswered(&batch, now)?;
+            if let Some(status @ 400..=499) = status {
+                // signed out, or this build is refused: not for us to say
+                return Err(Why(format!("sending answered {status}")));
+            }
+        }
+        let now = host.now();
+        match store.unsent()? {
+            None => return Ok(()),
+            Some(at) if at > now && at <= now + SOON_MS && at < until => {
+                host.wait(at - now);
+            }
+            Some(_) => return Err(Why("something is still to be sent".into())),
         }
     }
 }

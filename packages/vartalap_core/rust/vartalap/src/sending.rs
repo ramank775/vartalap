@@ -67,10 +67,7 @@ pub fn queue_receipts(
     if dm {
         authors.truncate(1);
     }
-    let group_id = match Uuid::parse_str(channel) {
-        Ok(id) if !dm => id.as_bytes().to_vec(),
-        _ => vec![],
-    };
+    let group_id = if dm { vec![] } else { id_bytes(channel) };
     let kind = if read {
         Type::TypeReadReceipt
     } else {
@@ -98,6 +95,11 @@ pub fn queue_receipts(
     }
     tx.commit()?;
     Ok((ops, marker))
+}
+
+/// An id as the wire has it.
+pub fn id_bytes(id: &str) -> Vec<u8> {
+    Uuid::parse_str(id).map_or(vec![], |id| id.as_bytes().to_vec())
 }
 
 // §12.1: an envelope's class, and whether it is silent
