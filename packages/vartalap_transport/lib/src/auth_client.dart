@@ -710,27 +710,36 @@ class AuthClientException implements Exception {
   bool get isAuthFailure => statusCode == 401;
 }
 
+/// The code text: its sender, as a phone shows it, and its words.
+typedef OtpSms = ({String from, String text});
+
 class OtpSendResult {
   final String sessionId;
   final Duration retryAfter;
   final Duration expiresIn;
 
-  /// What the code text looks like and who it is from, in the server's
-  /// words, to show as is. Null when it has nothing to say.
-  final String? hint;
+  /// What the code text looks like, as the server has it. Null when it does
+  /// not say.
+  final OtpSms? sms;
 
   const OtpSendResult({
     required this.sessionId,
     required this.retryAfter,
     required this.expiresIn,
-    this.hint,
+    this.sms,
   });
 
   factory OtpSendResult._fromJson(Map<String, dynamic> json) => OtpSendResult(
         sessionId: json['sessionId'] as String,
         retryAfter: Duration(seconds: json['resendAfterSec'] as int),
         expiresIn: Duration(seconds: json['expiresInSec'] as int),
-        hint: json['hint'] as String?,
+        sms: switch (json['sms']) {
+          {'from': final String from, 'text': final String text} => (
+              from: from,
+              text: text
+            ),
+          _ => null,
+        },
       );
 }
 

@@ -151,9 +151,10 @@ void main() {
     expect(find.text('Resend code in 0:30'), findsOneWidget);
   });
 
-  testWidgets("OTP screen: shows the server's hint, and a resend's newer one",
+  testWidgets('OTP screen: shows the code text, and a resend\'s newer one',
       (tester) async {
-    final auth = _FakeAuthService()..hint = 'The SMS comes from ABCDEF';
+    final auth = _FakeAuthService()
+      ..sms = (from: 'CP-ABCDEF-S', text: 'Hello, •••••• is your code');
     await pumpLogin(tester, authService: auth);
     await tester.enterText(
         find.widgetWithText(TextField, 'Phone number'), '9999999999');
@@ -161,14 +162,15 @@ void main() {
     await tester.tap(find.byType(ElevatedButton));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('The SMS comes from ABCDEF'), findsOneWidget);
+    expect(find.text('CP-ABCDEF-S'), findsOneWidget);
+    expect(find.text('Hello, •••••• is your code'), findsOneWidget);
 
-    auth.hint = 'The SMS comes from VRTLAP';
+    auth.sms = (from: 'CP-VRTLAP-S', text: 'Your Vartalap code is ••••••');
     await tester.pump(const Duration(seconds: 30));
     await tester.tap(find.byKey(const Key('resendButton')));
     await tester.pump();
-    expect(find.text('The SMS comes from ABCDEF'), findsNothing);
-    expect(find.text('The SMS comes from VRTLAP'), findsOneWidget);
+    expect(find.text('CP-ABCDEF-S'), findsNothing);
+    expect(find.text('CP-VRTLAP-S'), findsOneWidget);
   });
 
   testWidgets('OTP screen: Change number and Resend fit a narrow phone',
@@ -228,8 +230,8 @@ class _FakeAuthService extends AuthService {
   /// Thrown by [sendOtp] when set.
   Object? sendError;
 
-  /// The server's hint in both replies.
-  String? hint;
+  /// The code text in both replies.
+  OtpSms? sms;
 
   _FakeAuthService()
       : super(
@@ -245,7 +247,7 @@ class _FakeAuthService extends AuthService {
       sessionId: 'sess-1',
       retryAfter: const Duration(seconds: 30),
       expiresIn: const Duration(minutes: 5),
-      hint: hint,
+      sms: sms,
     );
   }
 
@@ -256,7 +258,7 @@ class _FakeAuthService extends AuthService {
       sessionId: 'sess-1',
       retryAfter: const Duration(seconds: 30),
       expiresIn: const Duration(minutes: 4),
-      hint: hint,
+      sms: sms,
     );
   }
 }

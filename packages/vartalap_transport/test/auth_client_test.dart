@@ -41,7 +41,7 @@ void main() {
       expect(result.sessionId, 'sess-123');
       expect(result.retryAfter, const Duration(seconds: 30));
       expect(result.expiresIn, const Duration(seconds: 600));
-      expect(result.hint, isNull, reason: 'a server without one');
+      expect(result.sms, isNull, reason: 'a server that does not say');
     });
 
     test('an attestation goes in the body as given (decision 278)', () async {
@@ -107,14 +107,14 @@ void main() {
           'sessionId': 'sess-123',
           'resendAfterSec': 30,
           'expiresInSec': 540,
-          'hint': 'From ABCDEF',
+          'sms': {'from': 'CP-ABCDEF-S', 'text': 'Your code'},
         });
       };
       final result = await client.resendOtp(
           sessionId: 'sess-123', phone: '+919876543210');
       expect(result.sessionId, 'sess-123');
       expect(result.expiresIn, const Duration(seconds: 540));
-      expect(result.hint, 'From ABCDEF');
+      expect(result.sms, (from: 'CP-ABCDEF-S', text: 'Your code'));
     });
   });
 
