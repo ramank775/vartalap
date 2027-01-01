@@ -759,6 +759,51 @@ void _appBuildTests() {
       expect(server.lastAuthHeader, 'Bearer acc-ops');
     });
 
+    test('a group key is there before the op it opens; without one, ops do '
+        'not wait for each other', () async {
+      final came = <String>[];
+      final slow = Completer<void>();
+      server.handler = (req) async {
+        final body =
+            jsonDecode(await utf8.decodeStream(req)) as Map<String, dynamic>;
+        final op = pb.WsEnvelope.fromBuffer(base64Decode(body['frame']))
+            .ops
+            .envelopes
+            .single;
+        came.add('asked ${op.payload.single}');
+        if (op.payload.single == 1) await slow.future;
+        came.add('answered ${op.payload.single}');
+        req.response.statusCode = 503;
+        await req.response.close();
+      };
+      final transport = OpsTransport(
+        wsEndpoint: server.uri.replace(scheme: 'ws', path: '/wss'),
+        auth: _FakeAuth('acc-ops'),
+        httpClient: http.Client(),
+      );
+      OutboundFrame one(int n, {bool key = false}) => OutboundFrame(
+          kind: 'chat_payload',
+          resourceId: dmChannelId('000000000', 'b1c2d3e4f'),
+          peer: 'b1c2d3e4f',
+          ops: [
+            FramedOp(
+                opId: _opId(n),
+                payload: [n],
+                frameClass: key ? FrameClass.key : FrameClass.message)
+          ]);
+      final acks = transport.acks.take(3).toList();
+      await transport.send(one(1, key: true));
+      await transport.send(one(2));
+      await transport.send(one(3));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(came, ['asked 1'], reason: 'the ops wait for the key');
+      slow.complete();
+      // and go even though the key failed: their phone asks for it
+      await acks.timeout(const Duration(seconds: 3));
+      expect(came.take(2), ['asked 1', 'answered 1']);
+      expect(came.toSet(), hasLength(6));
+    });
+
     test('a refused request is an ack for every op in the frame', () async {
       server.handler = (req) async {
         req.response.statusCode = 401;

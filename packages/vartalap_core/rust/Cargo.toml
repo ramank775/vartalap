@@ -1,12 +1,13 @@
 [workspace]
-members = ["crypto"]
+members = ["core", "crypto", "store"]
 resolver = "2"
 
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# not "abort": a fault in a push wake hands it to the app (core/src/android.rs)
+panic = "unwind"
 
 # The tests try thousands of messages, and post-quantum maths is slow unoptimised.
 [profile.dev.package."*"]

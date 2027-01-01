@@ -11,7 +11,10 @@ import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
+import 'rust_check.dart';
+
 void main() {
+  checkRust();
   const self = 'u-self';
   final notes = dmChannelId(self, self);
 

@@ -1,18 +1,16 @@
 name: "ci"
 
-# A pull request or a push to master is checked; a v* tag is checked and
-# released in one job (decisions 211, 216).
+# A pull request is checked, merged with master as it is then; a v* tag is
+# checked and released in one job (decisions 211, 216).
 on:
   push:
-    branches:
-      - "master"
     tags:
       - "v*"
   pull_request:
     branches:
       - "master"
 
-# A newer push to the same branch or pull request makes an older run moot.
+# A newer push to the same pull request makes an older run moot.
 # Tag runs are never cancelled.
 concurrency:
   group: ci-${{ github.ref }}
@@ -90,6 +88,8 @@ jobs:
             | grep -q "SHA-256 digest: $(echo "$UPLOAD_CERT_SHA256" | tr -d : | tr A-F a-f)"
           bash scripts/degoogle_gate.sh apk "$AAB" gms
           bash scripts/degoogle_gate.sh apk "$APK" foss
+          bash scripts/core_gate.sh "$AAB"
+          bash scripts/core_gate.sh "$APK"
       - uses: actions/upload-artifact@v7
         with:
           name: vartalap-${{ github.ref_name }}

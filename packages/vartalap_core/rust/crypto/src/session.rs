@@ -385,6 +385,16 @@ pub fn can_send(records: &impl Records, address: &str) -> Result<bool> {
     Ok(current.is_some_and(|s| s.sender_chain.is_some()))
 }
 
+/// Retires the session with [address] (decision 261): the next message starts a
+/// new one, and what they sent on the old one still opens.
+pub fn archive(records: &mut impl Records, address: &str) -> Result<()> {
+    if let Some(mut record) = load(records, address)? {
+        record.promote(Session::default());
+        records.write("session", address, &record.encode_to_vec())?;
+    }
+    Ok(())
+}
+
 /// Starts a session with the phone at [address] on its claimed keys.
 pub fn start(records: &mut impl Records, address: &str, bundle: &Bundle) -> Result<bool> {
     let (ours, registration) = identity(records)?;

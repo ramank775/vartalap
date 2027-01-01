@@ -75,7 +75,7 @@ class MainActivity: FlutterActivity() {
         // The push chooser: is Google push possible (gms build with Play
         // services), and what is a distributor called. Distributors are
         // visible to us through the UnifiedPush connector's <queries>.
-        PushInbox.listen(messenger)
+        PushInbox.listenApp(messenger)
         MethodChannel(messenger, "vartalap/push")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

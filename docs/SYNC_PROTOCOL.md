@@ -672,7 +672,7 @@ in its app sandbox.
 
 ### 6a.8 Several devices to one account (decision 397; not switched on)
 
-The Rust core (`rust/crypto`) reads and writes this; no app build uses it
+The Rust core (`packages/vartalap_core/rust/crypto`) reads and writes this; no app build uses it
 yet and the server links no devices. Every build with the core must read
 it, so that linking can be opened later without a forced update.
 
@@ -1632,6 +1632,16 @@ keeps one per device. That engine sends instead over `POST /wss/ops`
 (§5.11): the delivery receipts for what it pulled, and whatever else
 was queued. No client-initiated request to the push service other
 than registration.
+
+On Android a wake that finds no engine running needs none: Kotlin
+(`NativeWake.kt`) and the Rust core (`packages/vartalap_core`,
+`core/src/wake.rs`) pull, store, send the receipts in one `POST
+/wss/ops` and post the notifications, and the server sees the same
+requests. An engine is started after all for what only the app can do:
+turning its live location on or off (§21), asking for its own lost
+messages (§28), claiming keys for someone it has no session with, an op
+the server refused, and after any fault. Such an op is left as new, so
+the engine's pull finds it.
 
 Push is the fast path, not the only one: the app also pulls from a
 periodic background job, every 15 minutes while push is off or failing

@@ -15,6 +15,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/config/config_store.dart';
 import 'package:vartalap/screens/settings/backup.dart';
+import 'package:vartalap/services/native_wake.dart';
 import 'package:vartalap/services/chat_backup.dart';
 import 'package:vartalap/screens/chat/import_chat.dart' show showImportHelp;
 import 'package:vartalap/screens/battery/background_access.dart';
@@ -831,6 +832,7 @@ class _HelpPageState extends State<_HelpPage> {
                   value: on,
                   onChanged: log.setEnabled,
                 ),
+                if (on) const _NativeWakeSwitch(),
                 if (on)
                   ListTile(
                     leading: Icon(Icons.outgoing_mail,
@@ -854,6 +856,46 @@ class _HelpPageState extends State<_HelpPage> {
             onTap: _seedDummyContacts,
           ),
       ],
+    );
+  }
+}
+
+/// The switch back to the app's own handling of a push (NativeWake.kt), until
+/// the quick one has been on testers' phones for a release.
+class _NativeWakeSwitch extends StatefulWidget {
+  const _NativeWakeSwitch();
+
+  @override
+  State<_NativeWakeSwitch> createState() => _NativeWakeSwitchState();
+}
+
+class _NativeWakeSwitchState extends State<_NativeWakeSwitch> {
+  SharedPreferences? _prefs;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) setState(() => _prefs = prefs);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = _prefs;
+    return SwitchListTile(
+      secondary: Icon(Icons.bolt_outlined,
+          color: Theme.of(context).colorScheme.onSurfaceVariant),
+      title: const Text('Fast delivery'),
+      subtitle: const Text('Receives messages without starting the app. Turn '
+          'it off if they come late or not at all.'),
+      value: !(prefs?.getBool(kNativeWakeOffKey) ?? false),
+      onChanged: prefs == null
+          ? null
+          : (on) async {
+              await prefs.setBool(kNativeWakeOffKey, !on);
+              if (mounted) setState(() {});
+            },
     );
   }
 }

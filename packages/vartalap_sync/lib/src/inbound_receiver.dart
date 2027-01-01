@@ -175,6 +175,12 @@ class InboundReceiver {
   /// dropped. Persist it if answers turn out to come that late.
   final Map<String, ({int since, int upTo})> _asked = {};
 
+  /// Tests only: runs every apply, so that the Rust receiver (vartalap_core) can
+  /// be held against this one, on the same op and database.
+  static Future<void> Function(InboundReceiver receiver, InboundEnvelope env,
+      Future<void> Function() apply)? check;
+  Map<String, ({int since, int upTo})> get asked => _asked;
+
   final Set<Future<void>> _inFlight = <Future<void>>{};
 
   /// user_ids with a [resolveProfile] call currently in flight — a
@@ -262,7 +268,7 @@ class InboundReceiver {
     _syncPointer = await store.syncPointer();
     _sub = pushes.listen(
       (env) => _track(_chain = _chain.then((_) async {
-            await _apply(env);
+            await (check?.call(this, env, () => _apply(env)) ?? _apply(env));
             // Not running: [stop] landed mid-apply, which returns early
             // without storing. Ephemeral envelopes are never stored
             // server-side, so no pull would bring them.
@@ -482,17 +488,9 @@ class InboundReceiver {
       );
       return;
     }
-    if (dm) {
-      // A group's receipt comes to its authors over 1:1 (decision 218):
-      // it makes no chat here.
-      if (chat.groupId.isNotEmpty) {
-        await _groupReceipt(env, chat);
-        return;
-      }
-      await _ensureDmChannel(channelId, env.senderUserId, env);
-    }
     // The re-send of an op this phone could not decrypt takes its place,
-    // in the chat too: it applies at the placeholder's server time.
+    // in the chat too: it applies at the placeholder's server time. A group's
+    // receipt had one as well, in the DM it came over.
     if (retryOf.isNotEmpty) {
       final placeholderId = undecryptedMessageId(env.senderUserId, retryOf);
       final placeholder = await store.fetchMessage(placeholderId);
@@ -501,6 +499,15 @@ class InboundReceiver {
         final at = placeholder.serverTimestampMs;
         if (at != null) env = env.at(at);
       }
+    }
+    if (dm) {
+      // A group's receipt comes to its authors over 1:1 (decision 218):
+      // it makes no chat here.
+      if (chat.groupId.isNotEmpty) {
+        await _groupReceipt(env, chat);
+        return;
+      }
+      await _ensureDmChannel(channelId, env.senderUserId, env);
     }
 
     switch (chat.type) {
@@ -904,6 +911,11 @@ class InboundReceiver {
       }
     } else {
       await _handleReceipt(env, chat, state!, group);
+    }
+    // No chat with its sender to remember it by ([ChatStore.hasSeenOpId]): a
+    // second delivery would not open, and made one that waits for a message.
+    if (!await store.channelExists(env.channelId)) {
+      await store.markOpIdSeen(group, env.opId, clock.nowMs());
     }
     await applied?.call(env);
   }

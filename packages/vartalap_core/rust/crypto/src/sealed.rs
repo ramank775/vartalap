@@ -311,6 +311,15 @@ pub fn session_device(records: &impl Records, user: &str) -> Result<Option<Strin
     Ok(version(records, user, &device)?.map(|_| device))
 }
 
+/// [user]'s phone [device] could not open what we sent: the next message to it
+/// starts a new session.
+pub fn reset_session(records: &mut impl Records, user: &str, device: &str) -> Result<()> {
+    let to = address(user, device);
+    session::archive(records, &to)?;
+    signal::archive(records, &to)?;
+    records.write("peer_device", user, device.as_bytes())
+}
+
 /// The version we would seal in for this phone; none without a session.
 pub fn version(records: &impl Records, user: &str, device: &str) -> Result<Option<Version>> {
     let to = address(user, device);
@@ -452,6 +461,17 @@ pub fn seal_group(
         }
     };
     Ok([&[MARKER, FORMAT, kind], &message[..]].concat())
+}
+
+/// Someone left [group]: the next message to it is on a new key, which only
+/// those who get it then can read.
+pub fn drop_group_key(
+    records: &mut impl Records,
+    group: &str,
+    user: &str,
+    device: &str,
+) -> Result<()> {
+    records.remove("sender_key", &group::name(group, user, device))
 }
 
 /// The 1:1 payload that hands a member our key for the group, made if there

@@ -3,6 +3,7 @@ package com.one9x.vartalap
 import android.os.Handler
 import android.util.Log
 import android.os.Looper
+import android.os.SystemClock
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.CountDownLatch
@@ -18,7 +19,8 @@ import org.unifiedpush.flutter.connector.Plugin
  * Decision 209: an FCM wake takes the path a UnifiedPush message does
  * (the plugin's UnifiedPushService.onMessage), so the Dart side has one
  * wake handler: start the background engine if the app is not running,
- * then hand the plugin a message. The wake carries nothing else.
+ * then hand the plugin a message. The wake carries nothing else. Most of
+ * them need no engine at all ([PushInbox.withoutEngine]).
  */
 class FcmWakeService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
@@ -28,6 +30,8 @@ class FcmWakeService : FirebaseMessagingService() {
         Log.i("VartalapPush", "wake: priority ${message.priority} sent as " +
             "${message.originalPriority}, ${System.currentTimeMillis() - message.sentTime} ms after send")
         PushInbox.received(message.sentTime)
+        val came = SystemClock.elapsedRealtime()
+        if (PushInbox.withoutEngine(this)) return
         val done = CountDownLatch(1)
         PushInbox.wakeDone = done
         Handler(Looper.getMainLooper()).post {
@@ -49,7 +53,10 @@ class FcmWakeService : FirebaseMessagingService() {
         // hands over one message at a time, so the next one waits for this.
         // A fixed 9 s here made each further message to a closed app, and
         // its double tick, up to 9 s late.
-        done.await(9, TimeUnit.SECONDS)
+        // What the try without an engine took counts, but for the 5 s the
+        // app's own fetch may need.
+        val took = SystemClock.elapsedRealtime() - came
+        done.await(maxOf(5000, 9000 - took), TimeUnit.MILLISECONDS)
     }
 
     // ponytail: a rotated token is posted on the next app start

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The dev server on the computer an emulator runs on, plain http, for
+         NativeWake.kt: Android refuses that by default, Dart does not ask. -->
+    <application android:networkSecurityConfig="@xml/dev_network" />
+</manifest>

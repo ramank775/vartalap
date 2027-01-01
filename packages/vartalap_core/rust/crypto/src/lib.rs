@@ -23,8 +23,8 @@ mod tests;
 pub use devices::{accept_devices, devices, sign_devices, Device};
 pub use records::RecordCipher;
 pub use sealed::{
-    applied, group_key, open, seal_devices, seal_dm, seal_group, session_device, version, Context,
-    Opened, Target, Version,
+    applied, drop_group_key, group_key, open, reset_session, seal_devices, seal_dm, seal_group,
+    session_device, version, Context, Opened, Target, Version,
 };
 pub use session::Bundle;
 pub use signal::{quantum_key, QuantumKey};

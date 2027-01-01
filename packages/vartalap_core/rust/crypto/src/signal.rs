@@ -329,6 +329,16 @@ pub fn can_send(records: &impl Records, address: &str) -> Result<bool> {
     Ok(usable?)
 }
 
+/// As [`session::archive`].
+pub fn archive(records: &mut impl Records, address: &str) -> Result<()> {
+    if let Some(bytes) = records.read("signal_session", address)? {
+        let mut session = SessionRecord::deserialize(&bytes)?;
+        session.archive_current_state()?;
+        records.write("signal_session", address, &session.serialize()?)?;
+    }
+    Ok(())
+}
+
 /// Starts a session with the phone at [address] on its claimed keys. True when
 /// its user's identity changed.
 pub fn start(

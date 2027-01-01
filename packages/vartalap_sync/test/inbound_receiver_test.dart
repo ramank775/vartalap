@@ -10,12 +10,15 @@ import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart'
     show InboundEnvelope, uuidBytes, uuidText;
 
+import 'rust_check.dart';
+
 const _channelId = 'c-inbound-1';
 const _selfUserId = '0abcdef12';
 const _peerUserId = '0aabbccdd';
 const _thirdUserId = '0a1b2c3d4';
 
 void main() {
+  checkRust();
   late ChatStore store;
   late StreamController<InboundEnvelope> pushes;
   late InboundReceiver receiver;
@@ -151,7 +154,7 @@ void main() {
     await _settle(store, _mid('m-dup'), present: true);
 
     pushes.add(env);
-    await _pumpQueue();
+    await receiver.drainPending();
 
     // Still exactly one row, exactly one op_id_seen record, unread_count
     // still 1 (not bumped twice).
@@ -203,7 +206,7 @@ void main() {
         ),
         serverTimestampMs: 7100,
       ));
-      await _pumpQueue();
+      await receiver.drainPending();
 
       final row = await store.fetchMessage(_mid('m-gate'));
       expect(row!.body, 'original',
@@ -245,7 +248,7 @@ void main() {
     ));
 
     // Poll for tombstone flip.
-    for (var i = 0; i < 50; i++) {
+    for (var i = 0; i < 500; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       final r = await store.db.query(
         'messages',
@@ -303,7 +306,7 @@ void main() {
       ),
       serverTimestampMs: sent + 600000,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
 
     expect((await store.fetchMessage(_mid('m-young')))!.tombstoned, isTrue);
     expect((await store.fetchMessage(_mid('m-old')))!.tombstoned, isFalse);
@@ -455,7 +458,7 @@ void main() {
         ).writeToBuffer(),
         serverTimestampMs: 7000 + n,
       ));
-      await _pumpQueue();
+      await receiver.drainPending();
     }
     final event = (await store.fetchChannelMessages(_channelId))
         .firstWhere((m) => m.messageId == _mid('m-event'));
@@ -475,7 +478,7 @@ void main() {
       ).writeToBuffer(),
       serverTimestampMs: 500,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
     expect(await store.db.query('messages', where: "body = 'short id'"),
         isEmpty);
   });
@@ -516,7 +519,7 @@ void main() {
           ).writeToBuffer(),
           serverTimestampMs: 400 + n,
         ));
-        await _pumpQueue();
+        await receiver.drainPending();
         return (await store.fetchMessage('own-100'))!.state;
       }
 
@@ -578,7 +581,7 @@ void main() {
       ),
       serverTimestampMs: 9100,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
     expect(await store.fetchMessage(_mid('m-late')), isNull);
     expect(await parked(), 1, reason: 'kept, not dropped');
     expect(await store.hasSeenOpId(_channelId, 'op-early-edit'), isTrue);
@@ -609,10 +612,10 @@ void main() {
       ),
       serverTimestampMs: 9100,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
     pushes.add(create(_mid('m-gone'), 'never shown', 9000));
     await _settle(store, _mid('m-gone'), present: true);
-    await _pumpQueue();
+    await receiver.drainPending();
 
     final row = await store.fetchMessage(_mid('m-gone'));
     expect(row!.tombstoned, isTrue);
@@ -633,7 +636,7 @@ void main() {
       ),
       serverTimestampMs: 9100,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
     pushes.add(create(_mid('m-react'), 'react to me', 9000));
     await _settle(store, _mid('m-react'), present: true);
 
@@ -665,7 +668,7 @@ void main() {
       ),
       serverTimestampMs: 9200,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
     pushes.add(create(_mid('m-guarded'), 'original', 9000));
     await _settle(store, _mid('m-guarded'), present: true);
 
@@ -699,7 +702,7 @@ void main() {
       ),
       serverTimestampMs: 9200,
     ));
-    await _pumpQueue();
+    await receiver.drainPending();
     pushes.add(create(_mid('m-twice'), 'original', 9000));
     await _settle(store, _mid('m-twice'), present: true);
     expect(await bodyOf(_mid('m-twice')), 'final');
@@ -741,7 +744,7 @@ void main() {
         ),
         serverTimestampMs: 400,
       ));
-      await _pumpQueue();
+      await receiver.drainPending();
       expect(await stateOf('own-100'), MessageState.read);
       expect(await stateOf('own-200'), MessageState.read);
       expect(await stateOf('own-300'), MessageState.sent,
@@ -761,7 +764,7 @@ void main() {
         ),
         serverTimestampMs: 410,
       ));
-      await _pumpQueue();
+      await receiver.drainPending();
       expect(await stateOf('own-300'), MessageState.delivered);
       expect(await stateOf('own-100'), MessageState.read,
           reason: 'a late delivery receipt never undoes read');
@@ -809,7 +812,7 @@ void main() {
               type: type, messageId: _mid('m-x'), markerServerTimestampMs: 250),
           serverTimestampMs: 400 + n,
         ));
-        await _pumpQueue();
+        await receiver.drainPending();
       }
 
       Future<List<MessageState>> states() async => [
@@ -918,7 +921,7 @@ void main() {
     await _settleChannel(store, newChannel, present: true);
 
     pushes.add(env);
-    await _pumpQueue();
+    await receiver.drainPending();
 
     final chans = await store.db.rawQuery(
       'SELECT COUNT(*) c FROM channels WHERE channel_id = ?',
@@ -1861,7 +1864,6 @@ void main() {
 
       await _settleChannel(store, dmChannel, present: true);
       await withResolver.drainPending();
-      await _pumpQueue();
 
       final rows = await store.db.query(
         'contacts',
@@ -1944,7 +1946,6 @@ void main() {
       await _settleChannel(store, chanA, present: true);
       await _settleChannel(store, chanB, present: true);
       await withResolver.drainPending();
-      await _pumpQueue();
 
       expect(callCount, 1);
       gate.complete();
@@ -1963,7 +1964,7 @@ Future<void> _settle(
   String messageId, {
   required bool present,
 }) async {
-  for (var i = 0; i < 50; i++) {
+  for (var i = 0; i < 500; i++) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     final row = await store.fetchMessage(messageId);
     if ((row != null) == present) return;
@@ -1972,14 +1973,6 @@ Future<void> _settle(
     'message $messageId '
     '${present ? 'did not appear' : 'did not disappear'} within timeout',
   );
-}
-
-/// Drain a handful of microtasks so the receiver's async apply runs
-/// even when we don't have a specific row to poll on.
-Future<void> _pumpQueue() async {
-  for (var i = 0; i < 10; i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-  }
 }
 
 InboundEnvelope _makeEnvelope({
@@ -2084,7 +2077,7 @@ Future<void> _settleChannel(
   String channelId, {
   required bool present,
 }) async {
-  for (var i = 0; i < 50; i++) {
+  for (var i = 0; i < 500; i++) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     final rows = await store.db.query(
       'channels',
@@ -2104,7 +2097,7 @@ Future<void> _settleMemberRole(
   String userId,
   String role,
 ) async {
-  for (var i = 0; i < 50; i++) {
+  for (var i = 0; i < 500; i++) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     final rows = await store.db.query(
       'channel_members',
@@ -2124,7 +2117,7 @@ Future<void> _settleMember(
   String userId, {
   required bool present,
 }) async {
-  for (var i = 0; i < 50; i++) {
+  for (var i = 0; i < 500; i++) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     final rows = await store.db.query(
       'channel_members',
@@ -2143,7 +2136,7 @@ Future<void> _settleContactUsername(
   String userId,
   String expectedUsername,
 ) async {
-  for (var i = 0; i < 50; i++) {
+  for (var i = 0; i < 500; i++) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     final rows = await store.db.query(
       'contacts',
@@ -2164,7 +2157,7 @@ Future<void> _settleOpSeen(
   String channelId,
   String opId,
 ) async {
-  for (var i = 0; i < 50; i++) {
+  for (var i = 0; i < 500; i++) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     final rows = await store.db.query(
       'op_id_seen',

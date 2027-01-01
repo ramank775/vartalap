@@ -999,16 +999,17 @@ class ChatStore {
 
   /// Recipient-side dedup check (SYNC_PROTOCOL.md §7.2). Called before
   /// applying a push so the receiver can skip decode entirely on hits.
-  Future<bool> hasSeenOpId(String channelId, String opId) async {
-    final rows = await db.query(
-      'op_id_seen',
-      columns: const ['op_id'],
-      where: 'channel_id = ? AND op_id = ?',
-      whereArgs: [channelId, opId],
-      limit: 1,
-    );
-    return rows.isNotEmpty;
-  }
+  ///
+  /// A receipt for a group comes over 1:1 (decision 218), and there may be no
+  /// chat with its sender to remember it by: it is remembered in the group
+  /// then, so with no such chat the groups are looked through too.
+  Future<bool> hasSeenOpId(String channelId, String opId) async =>
+      (await db.rawQuery('''
+        SELECT 1 FROM op_id_seen WHERE op_id = ?2 AND channel_id IN (
+          SELECT ?1 UNION ALL
+          SELECT channel_id FROM channels WHERE kind = 'group'
+             AND NOT EXISTS (SELECT 1 FROM channels WHERE channel_id = ?1))
+         LIMIT 1''', [channelId, opId])).isNotEmpty;
 
   /// SYNC_PROTOCOL §10.6 — the pull pointer: the newest
   /// server_timestamp_ms among the pushes this account has handled, i.e.

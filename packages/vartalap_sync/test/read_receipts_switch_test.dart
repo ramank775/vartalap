@@ -9,6 +9,8 @@ import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart'
     show InboundEnvelope, dmChannelId, uuidBytes;
 
+import 'rust_check.dart';
+
 const _self = '0abcdef12';
 const _peer = '0aabbccdd';
 const _group = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0223';
@@ -16,6 +18,7 @@ const _group = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0223';
 /// Decision 223: with read receipts off, a DM peer's read receipt counts
 /// as delivered only; a group's still reads.
 void main() {
+  checkRust();
   test('read receipts off: a DM read shows as delivered, a group read as read',
       () async {
     final store = await ChatStore.open(path: inMemoryDatabasePath);
@@ -25,6 +28,7 @@ void main() {
       store: store,
       pushes: pushes.stream,
       localUserId: _self,
+      clock: FakeClock(1000),
       dmReadReceipts: () => on,
     );
     await receiver.start();
@@ -69,9 +73,7 @@ void main() {
         ).writeToBuffer(),
         serverTimestampMs: 400 + n,
       ));
-      for (var i = 0; i < 10; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await receiver.drainPending();
       return (await store.fetchMessage('own-$channel'))!.state;
     }
 
