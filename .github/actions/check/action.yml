@@ -31,6 +31,7 @@ runs:
         cargo clippy --locked --all-targets -- -D warnings
         cargo test --locked
         cargo build --locked
+        python3 ../../../scripts/rust_licences.py --check
     # On the Dart VM of the runner: no Android build, no NDK.
     - name: flutter test (not test/integration, which needs a live server)
       shell: bash
