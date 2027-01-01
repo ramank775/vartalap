@@ -199,6 +199,8 @@ void main() {
     expect(find.textContaining('<Media omitted>'), findsNothing);
     expect(ChatService.canForward(got[4]), isFalse);
     expect(ChatService.canForward(got[0]), isTrue);
+    // The chat is still marking itself read, on a busy computer.
+    await settle(tester);
   });
 
   testWidgets('nothing of it leaves the phone', (tester) async {
