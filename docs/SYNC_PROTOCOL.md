@@ -761,7 +761,9 @@ message can reach an old and a new device.
 - **Groups** use kind 9 once every device of every member has a new session, and
   kind 3 again when someone in it has none. The two have a key each, and each
   its own list of who was handed it. The key is handed over as `0x4C` and
-  Signal's distribution message, which names the group.
+  Signal's distribution message, which names the group. A member without any
+  keys does not count, and of one whose phone is not known yet the keys are
+  claimed first.
 - **Size.** Until a device answers, each message to it repeats the start of the
   session, about 1.8 KB. So a device that opened a kind 7 message must send
   something back on that session, its delivery receipt at the least.

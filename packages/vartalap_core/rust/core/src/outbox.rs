@@ -176,23 +176,35 @@ impl Sending {
 
 /// What [group] is written to in: the new version once every phone in it is
 /// (§6a.9), which those who have our key in it are. Another phone of theirs that
-/// is not asks for what it cannot open, and has the key no more.
-fn group_version(records: &Keys, group: &str, members: &[String]) -> Result<Version> {
+/// is not asks for what it cannot open, and has the key no more. And whose keys
+/// would tell: with them first, no one is handed a key for nothing.
+fn group_version(
+    records: &Keys,
+    sending: &Sending,
+    group: &str,
+    members: &[String],
+) -> Result<(Version, Vec<String>)> {
     if !crypto::takes_quantum(records)? {
-        return Ok(Version::Old);
+        return Ok((Version::Old, vec![]));
     }
     let held = resend::holders(records, Version::New, group)?.unwrap_or_default();
+    let mut wants = vec![];
     for member in members.iter().filter(|member| !held.contains(member)) {
-        let device = crypto::session_device(records, member)?;
-        let version = match device {
-            Some(device) => crypto::version(records, member, &device)?,
-            None => None,
-        };
-        if version != Some(Version::New) {
-            return Ok(Version::Old);
+        match crypto::session_device(records, member)? {
+            Some(device) => {
+                if crypto::version(records, member, &device)? != Some(Version::New) {
+                    return Ok((Version::Old, vec![]));
+                }
+            }
+            None => match sending.asked.get(member) {
+                None => wants.push(member.clone()),
+                // no phone that could read it either way
+                Some(Asked::HasNone) => {}
+                Some(Asked::NoAnswer) => return Ok((Version::Old, vec![])),
+            },
         }
     }
-    Ok(Version::New)
+    Ok((Version::New, wants))
 }
 
 fn prepare<A: App>(
@@ -273,7 +285,10 @@ fn prepare<A: App>(
             let mut members = app.members(db, group)?;
             members.retain(|member| *member != me.user);
             members.sort();
-            let version = group_version(&records, group, &members)?;
+            let (version, wants) = group_version(&records, sending, group, &members)?;
+            if !wants.is_empty() {
+                return Ok(Prepared::Wants(wants));
+            }
             let mut holders = resend::holders(&records, version, group)?.unwrap_or_default();
             if holders.iter().any(|holder| !members.contains(holder)) {
                 crypto::drop_group_key(&mut records, group, &me.user, &me.device, version)?;
@@ -559,7 +574,7 @@ impl<A: App> Store<A> {
             let mut members = app.members(&tx, channel)?;
             members.retain(|member| *member != me.user);
             members.sort();
-            let version = group_version(&records, channel, &members)?;
+            let (version, _) = group_version(&records, &self.sending, channel, &members)?;
             let mut holders = resend::holders(&records, version, channel)?.unwrap_or_default();
             holders.sort();
             if holders.is_empty() || holders != members {

@@ -334,6 +334,28 @@ void main() {
       expect(await texts(p, kGroup), [for (var i = 1; i < 8; i++) '$i']);
     }
 
+    // dave joins: he alone is handed the key, after one question
+    final d = await phone('0da7e0005', 4);
+    await d.group([alice, bob, carol, d.user]);
+    await d.dm(alice);
+    final appD = await open(d);
+    Future<List<int>> withDave(String text) async {
+      kindsTo(d.user);
+      server.asked.clear();
+      return [...await say(a, kGroup, text), ...kindsTo(d.user)];
+    }
+
+    for (final p in [a, b, c]) {
+      await p.store.insertChannelMember(
+          channelId: kGroup, userId: d.user, role: 'member', joinedAt: 1);
+    }
+    (server.groups[kGroup]!['members'] as List).add(d.user);
+    expect(await withDave('8'), [newGroup, newGroup, newFirst, newGroup]);
+    expect(keyQuestions(), ['POST /v3.0/keys/${d.user}/claim']);
+    expect(await texts(d, kGroup), ['8']);
+    await appD.close();
+    apps.remove(appD);
+
     // c leaves: what follows is on another key
     await members([alice, bob]);
     await a.write(kGroup, 'without c');
@@ -360,6 +382,25 @@ void main() {
     expect(inGroup(await say(b, kGroup, 'me too')), isNotEmpty);
     expect(await texts(c, kGroup), contains('me too'));
     expect(await waiting(c), lessThanOrEqualTo(1), reason: 'the one it may not');
+  }, skip: skipCore);
+
+  test('someone without any keys does not keep a group on the old one',
+      () async {
+    const gone = '0da7e0005';
+    server.groups[kGroup] = {
+      'name': 'Trip',
+      'members': [alice, bob, gone],
+      'roles': {alice: 'owner'},
+      'created_at': 1,
+    };
+    await a.group([alice, bob, gone]);
+    await b.group([alice, bob, gone]);
+    await open(a);
+    await open(b);
+    expect(await say(a, kGroup, '1'), [newFirst, newGroup]);
+    expect(await say(b, kGroup, '2'), [newNext, newGroup]);
+    expect(await say(a, kGroup, '3'), [newGroup]);
+    expect(await texts(b, kGroup), ['1', '2', '3']);
   }, skip: skipCore);
 
   test('45 that do not open, each way: all come back', () async {
