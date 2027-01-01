@@ -96,6 +96,30 @@ void main() {
       await auth.dispose();
     });
 
+    test('init reads the storage once; one by one if that fails', () async {
+      // each call unlocks the key again: 250 ms of a Pixel 10's every start
+      for (final fails in [false, true]) {
+        final storage = _InMemoryStorage(initial: {
+          'v3.deviceId': 'device-1',
+          'v3.accesskey': 'access',
+          'v3.user_id': 'a11ce0001',
+          'v3.username': 'alice',
+          'v3.chosenPhones': '["+911234567890"]',
+        })
+          ..readAllFails = fails;
+        final client = _FakeAuthClient();
+        final auth = AuthService(client: client, storage: storage);
+        await auth.init(hasAccountDatabase: (_) async => true);
+        expect(auth.isLoggedIn, isTrue);
+        expect(auth.username, 'alice');
+        expect(auth.chosenPhones, ['+911234567890']);
+        expect(await storage.read(key: 'v3.deviceId'), 'device-1',
+            reason: 'never a new device because a read failed');
+        if (!fails) expect(storage.reads, 2, reason: 'init once, and this');
+        await auth.dispose();
+      }
+    });
+
     test('init is a no-op when no session is persisted', () async {
       final storage = _InMemoryStorage();
       final client = _FakeAuthClient();
@@ -438,6 +462,25 @@ class _InMemoryStorage implements FlutterSecureStorage {
 
   _InMemoryStorage({Map<String, String>? initial}) : _data = {...?initial};
 
+  int reads = 0;
+
+  /// Set when one of the values cannot be read.
+  bool readAllFails = false;
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    reads++;
+    if (readAllFails) throw StateError('unreadable');
+    return {..._data};
+  }
+
   @override
   Future<String?> read({
     required String key,
@@ -448,6 +491,7 @@ class _InMemoryStorage implements FlutterSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) async {
+    reads++;
     return _data[key];
   }
 
