@@ -60,7 +60,9 @@ class SessionRecord {
   }
 
   void promoteState(SessionState promotedState) {
-    _previousStates.addFirst(_sessionState);
+    // Vartalap patch (decision 439): not what archiveCurrentState left, which is
+    // no session and would push out one that the other side still uses.
+    if (_sessionState.hasSenderChain()) _previousStates.addFirst(_sessionState);
     _sessionState = promotedState;
 
     if (_previousStates.length > archivedStatesMaxLength) {

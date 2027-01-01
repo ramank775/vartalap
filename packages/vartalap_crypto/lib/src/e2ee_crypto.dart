@@ -472,12 +472,23 @@ class E2eeCrypto {
   /// [userId]'s phone could not open what this one sent: start a fresh
   /// session with [deviceId] (its current phone) on the next send. The
   /// old one is archived, not deleted (decision 261), so what that phone
-  /// already sent on it still opens here.
-  Future<void> resetSession(String userId, String deviceId) =>
+  /// already sent on it still opens here. Once is enough for all that went
+  /// before, [sentAt] or earlier: they may ask for hundreds, and with a session
+  /// for each they would lose the good ones (decision 439).
+  Future<void> resetSession(String userId, String deviceId, {int? sentAt}) =>
       _serial(() => _db.transaction((txn) async {
             final records = _records.forTransaction(txn);
-            await SignalStores(records)
-                .archiveSession(signalAddress(userId, deviceId));
+            final address = signalAddress(userId, deviceId);
+            final now = DateTime.now().millisecondsSinceEpoch;
+            final at = await records.read('session_reset', '$address');
+            final last = at == null ? null : int.tryParse(utf8.decode(at));
+            // one from the future: the clock was set back
+            if (last != null && sentAt != null && sentAt < last && last <= now) {
+              return;
+            }
+            await SignalStores(records).archiveSession(address);
+            await records.write(
+                'session_reset', '$address', utf8.encode('$now'));
             await records.write('peer_device', userId, utf8.encode(deviceId));
           }));
 

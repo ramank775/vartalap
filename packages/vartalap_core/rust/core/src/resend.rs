@@ -116,7 +116,9 @@ fn send_again<A: App>(
     if sent["ch"] != **channel {
         return Ok(());
     }
-    crypto::reset_session(records, &env.sender_user, &env.sender_device)?;
+    let (user, device) = (&env.sender_user, &env.sender_device);
+    let at = sent["at"].as_i64().unwrap_or(now);
+    crypto::reset_session(records, user, device, at, now)?;
     if let Some(group) = &group {
         forget_holder(records, group, &env.sender_user)?;
     }

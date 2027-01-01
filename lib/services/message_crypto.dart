@@ -256,7 +256,8 @@ class MessageCrypto {
     }
     final sent = await crypto.takeForResend(opId);
     if (sent == null || sent['ch'] != channelId) return;
-    await crypto.resetSession(requester, env.senderDeviceId);
+    await crypto.resetSession(requester, env.senderDeviceId,
+        sentAt: sent['at'] as int?);
     if (group) await crypto.forgetKeyHolder(channelId, requester);
     // No message id on the row: its ACK must not restamp our own copy.
     await store.enqueueOutboundOp(_op(

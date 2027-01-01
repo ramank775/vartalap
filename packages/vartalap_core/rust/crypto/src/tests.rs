@@ -514,3 +514,51 @@ fn a_record_opens_only_under_its_own_name_and_account() {
         .open("session", "bob.x:1", &sealed)
         .is_err());
 }
+
+#[test]
+fn one_new_session_is_enough_for_all_that_went_before() {
+    let (mut a, b) = (phone("alice", 1), phone("bob", 2));
+    let to = crate::session::address(b.user, &b.id);
+    start_session(&mut a, b.user, &b.id, &b.bundle()).unwrap();
+    let on = |a: &Phone| version(a, b.user, &b.id).unwrap().is_some();
+    let reset = |a: &mut Phone, sent, now, want_new: bool| {
+        start_session(a, b.user, &b.id, &b.bundle()).unwrap();
+        let old = a.read("session", &to).unwrap();
+        reset_session(a, b.user, &b.id, sent, now).unwrap();
+        assert_eq!(on(a), !want_new, "sent at {sent}, at {now}");
+        assert_eq!(a.read("session", &to).unwrap() != old, want_new);
+    };
+    reset(&mut a, 90, 100, true);
+    reset(&mut a, 90, 105, false);
+    reset(&mut a, 99, 110, false);
+    // one that went on the new session did not open either
+    reset(&mut a, 100, 120, true);
+    reset(&mut a, 119, 130, false);
+    // the clock was set back: to do it once too often does no harm
+    reset(&mut a, 40, 50, true);
+    // and another phone of theirs is another matter
+    reset_session(&mut a, b.user, "another", 10, 60).unwrap();
+    assert_eq!(session_device(&a, b.user).unwrap(), None);
+}
+
+#[test]
+fn a_reset_takes_no_place_among_the_old_sessions() {
+    let (mut a, mut b) = (phone("alice", 1), phone("bob", 2));
+    let first = a.context(1, b.user);
+    let sealed = a.seal(&first, b"on the old one", &[&b]);
+    for n in 0..100 {
+        reset_session(&mut b, a.user, &a.id, n, n).unwrap();
+    }
+    // b wrote too, and was asked for it a hundred times over
+    let bob = b.context(2, a.user);
+    let theirs = b.seal(&bob, b"hi", &[&a]);
+    for n in 0..100 {
+        reset_session(&mut b, a.user, &a.id, n, n).unwrap();
+    }
+    a.open(&bob, &theirs).unwrap();
+    let again = a.context(3, b.user);
+    let answer = a.seal(&again, b"on yours", &[&b]);
+    for (context, sealed) in [(again, answer), (first, sealed)] {
+        b.open(&context, &sealed).unwrap();
+    }
+}

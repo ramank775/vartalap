@@ -301,10 +301,12 @@ impl Session {
 }
 
 impl SessionRecord {
-    /// [next] becomes the current session, the one before it is archived.
+    /// [next] becomes the current session, the one before it is archived. Not what
+    /// a reset left, which is none: it would push out one that they still use.
     fn promote(&mut self, next: Session) {
-        if let Some(current) = self.current.replace(next) {
-            self.previous.insert(0, current);
+        let before = self.current.replace(next);
+        if let Some(before) = before.filter(|s| *s != Session::default()) {
+            self.previous.insert(0, before);
             self.previous.truncate(MAX_ARCHIVED);
         }
     }

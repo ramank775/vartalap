@@ -649,6 +649,9 @@ stamps after encryption.
   once, from a 30-day local log, sealed afresh for the requester's current
   phone under a new `op_id` with `retry_of` set; the receiver swaps the
   placeholder for it at the placeholder's position.
+  The sender starts one new session for all that it sent before (decision
+  439), not one for each request: a phone keeps 40 old sessions, and
+  hundreds of requests would push out those still in use.
 - **Attachments** are sealed convergently (decision 190): the key is a
   hash of the file and the nonce a hash of the key, ChaCha20-Poly1305, so
   the same file always seals to the same bytes. The phone presigns with
