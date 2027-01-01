@@ -15,6 +15,8 @@ discovery, and account lifecycle.
 revision).
 
 **Changelog:**
+- **Decision 417 (2027-01-01):** `/otp/send` and `/otp/resend` may answer
+  a `hint` (§3.1) that says what the code text looks like.
 - **Decision 297 (2026-12-05):** the device's own attestation JWT
   (§3.6): §3.5 registers a lasting key and answers its `kid`; the app
   signs `X-Attestation` JWTs with it. Checked and logged, not enforced.
@@ -444,6 +446,7 @@ account) and login (phone has an account).
 | `sessionId` | string (UUIDv7) | Opaque token identifying this OTP attempt. Client sends back in `/verify`. |
 | `resendAfterSec` | integer | Seconds the client MUST wait before calling `/send` or `/resend` again for this phone. Default 30. |
 | `expiresInSec` | integer | OTP code lifetime from now. Default 600 (10 min). |
+| `hint` | string | Optional (decision 417), also in `/resend`. What the code text looks like and who it is from, in the operator's words; the app shows it as is where the code is typed. Absent = nothing to show. |
 
 **Idempotency.** Two `/send` for the same `phone` within
 `resendAfterSec` MUST return the same `sessionId` and MUST NOT mint
