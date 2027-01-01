@@ -20,7 +20,8 @@ import 'package:vartalap_crypto/vartalap_crypto.dart';
       key: base64Decode(said['key'] as String),
       md5: base64Decode(said['md5'] as String)
     );
-  } catch (_) {
+  } catch (e) {
+    print('Attachment: in Dart, the core says: $e');
     return sealAttachmentFile(plain, out);
   }
 }
@@ -32,7 +33,8 @@ void openSealedFile(Uint8List key, String sealed, String out) {
     Core.now({
       'unseal': {'key': base64Encode(key), 'from': sealed, 'to': out}
     });
-  } catch (_) {
+  } catch (e) {
+    print('Attachment: in Dart, the core says: $e');
     openSealedAttachmentFile(key, sealed, out);
   }
 }
@@ -41,7 +43,8 @@ void openSealedFile(Uint8List key, String sealed, String out) {
 Uint8List fileKey(String plain) {
   try {
     return base64Decode(Core.now({'keyOf': plain})['key'] as String);
-  } catch (_) {
+  } catch (e) {
+    print('Attachment: in Dart, the core says: $e');
     return attachmentFileKey(plain);
   }
 }
