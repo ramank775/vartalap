@@ -19,7 +19,7 @@ object Core {
     interface Host {
         /** Our server's API. The status in two bytes, then the body; null: no answer. */
         fun get(path: String): ByteArray?
-        fun postOps(body: String): ByteArray?
+        fun post(path: String, body: String): ByteArray?
 
         /** Not waited for. */
         fun show(notifications: String)

@@ -12,6 +12,8 @@ use prost::Message;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
+use crate::crypto::Bundle;
+use crate::outbox::Asked;
 use crate::wire::PendingPage;
 use crate::{App, Envelope, Error, Store};
 
@@ -67,8 +69,8 @@ pub trait Host<S> {
     fn now(&self) -> i64;
     /// Asks our server's API. None: no answer.
     fn get(&mut self, path: &str) -> Option<Answer>;
-    /// The socket's frames over https (§5.11), as JSON.
-    fn post_ops(&mut self, body: &str) -> Option<Answer>;
+    /// The same, with JSON.
+    fn post(&mut self, path: &str, body: &str) -> Option<Answer>;
     /// Posts the notifications, without waiting for them.
     fn show(&mut self, shown: &S);
     /// A line for the tester log, worded as the app's: scripts/tick_times.py
@@ -85,6 +87,9 @@ pub enum End {
     /// All is stored, but not all sent, and why: try again later.
     Later(String),
 }
+
+/// The socket's frames over https (§5.11).
+const OPS: &str = "/wss/ops";
 
 /// How long to keep trying to send. Google gives a wake about 10 s, and the
 /// app may need the rest of it.
@@ -105,17 +110,18 @@ pub fn run<A: Wakes>(store: &mut Store<A>, host: &mut impl Host<A::Shown>) -> En
         let wants = wake.store.app.wants();
         if wants.is_empty() {
             wake.show(pulled)?;
-            wake.send()
+            send(wake.store, wake.host)
         } else {
             // the senders do not wait for it
-            let sent = wake.send();
+            let sent = send(wake.store, wake.host);
             wake.ask(wants)?;
             wake.show(pulled)?;
             sent
         }
     });
     match ended {
-        Ok(()) => End::Done,
+        Ok(None) => End::Done,
+        Ok(Some(why)) => End::Later(why),
         Err(why) => End::App(why.0),
     }
 }
@@ -223,14 +229,6 @@ impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
         Ok(())
     }
 
-    /// What goes later is the app's too: it has Android try again.
-    fn send(&mut self) -> Result<()> {
-        match send(self.store, self.host)? {
-            None => Ok(()),
-            Some(why) => Err(Why(why)),
-        }
-    }
-
     fn show(&mut self, pulled: usize) -> Result<()> {
         let now = self.host.now();
         let shown = self
@@ -245,6 +243,7 @@ impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
 /// it has to go later. An error: part of it only the app can send.
 pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<Option<String>> {
     let until = host.now() + SEND_MS;
+    store.begin_sending();
     loop {
         while let Some(batch) = store.next_batch(host.now())? {
             // a long queue, or a server that says "later" at once
@@ -256,7 +255,7 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
                 host.log(&format!("SyncScheduler: sent op={op}"));
             }
             let body = json!({ "frame": BASE64_STANDARD.encode(&batch.frame) });
-            let answer = host.post_ops(&body.to_string());
+            let answer = host.post(OPS, &body.to_string());
             let now = host.now();
             let status = answer.as_ref().map(|answer| answer.status);
             let reply = answer.filter(|answer| answer.status == 200);
@@ -273,6 +272,16 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
                 return Err(Why(format!("sending answered {status}")));
             }
         }
+        let wanted = store.wanted();
+        if !wanted.is_empty() {
+            for user in wanted {
+                if host.now() >= until {
+                    return Ok(Some("no time for all the keys".into()));
+                }
+                ask_keys(store, host, &user)?;
+            }
+            continue;
+        }
         let now = host.now();
         match store.unsent()? {
             None => return Ok(None),
@@ -284,6 +293,59 @@ pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<
             Some(_) => return Err(Why("something is still to be sent".into())),
         }
     }
+}
+
+/// Has the server give [user]'s keys, to start a session with their phone
+/// (AUTH_CONTRACT §17).
+fn ask_keys<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>, user: &str) -> Result<()> {
+    let path = format!("/v3.0/keys/{user}");
+    let json = |answer: Option<Answer>| match answer {
+        Some(Answer { status: 200, body }) => Ok(serde_json::from_slice::<Value>(&body).ok()),
+        Some(Answer {
+            status: status @ (401 | 426),
+            ..
+        }) => Err(Why(format!("the keys answered {status}"))),
+        _ => Ok(None),
+    };
+    let Some(theirs) = json(host.get(&path))? else {
+        store.no_keys(user, Asked::NoAnswer);
+        return Ok(());
+    };
+    // ponytail: one phone per account, so its first device is the one
+    let Some(device) = theirs["devices"].as_array().and_then(|all| all.first()) else {
+        store.no_keys(user, Asked::HasNone);
+        return Ok(());
+    };
+    let which = json!({ "deviceId": device["deviceId"], "generation": device["generation"] });
+    let claim = json(host.post(&format!("{path}/claim"), &which.to_string()))?;
+    let claimed = claim.filter(|claim| claim["deviceId"] == which["deviceId"]);
+    let keys = claimed.and_then(|claim| {
+        let device = claim["deviceId"].as_str()?.to_string();
+        Some((device, bundle(&claim)?))
+    });
+    match keys {
+        Some((device, keys)) => store.start_session(user, &device, &keys, host.now())?,
+        None => store.no_keys(user, Asked::NoAnswer),
+    }
+    Ok(())
+}
+
+fn bundle(claim: &Value) -> Option<Bundle> {
+    let key = |of: &Value, name: &str| BASE64_STANDARD.decode(of[name].as_str()?).ok();
+    let id = |of: &Value, name: &str| of[name].as_u64()?.try_into().ok();
+    let (signed, one_time) = (&claim["signedPreKey"], &claim["preKey"]);
+    Some(Bundle {
+        registration_id: id(claim, "registrationId")?,
+        identity: key(claim, "identityKey")?,
+        signed_pre_key_id: id(signed, "id")?,
+        signed_pre_key: key(signed, "publicKey")?,
+        signature: key(signed, "signature")?,
+        pre_key: match one_time {
+            Value::Null => None,
+            one => Some((id(one, "id")?, key(one, "publicKey")?)),
+        },
+        quantum: None,
+    })
 }
 
 /// The `WsEnvelope` in an answer to `POST /wss/ops`.

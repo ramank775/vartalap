@@ -105,7 +105,8 @@ class Phone {
       records: records,
       selfUserId: user,
       selfDeviceId: device,
-      directory: (u) async => [claimOf(u, take: false).bundle],
+      directory: (u) async =>
+          [if (published.containsKey(u)) claimOf(u, take: false).bundle],
       claim: (u, _, __) async => claimOf(u),
     );
     final wire = Wire();
@@ -125,6 +126,13 @@ class Phone {
     await phone.receiver.start();
     return phone;
   }
+
+  /// What it publishes of its keys.
+  Future<Map<String, dynamic>> upload() async =>
+      (await SignalStores(E2eeRecordStore(store.db,
+                  accountId: user, wrappingKey: key))
+              .upload())
+          .toJson();
 
   /// [other]'s phone with another key to its records.
   static Phone withKey(Phone other, List<int> key) => Phone._(
@@ -523,7 +531,9 @@ class Server {
         people = {...other.people},
         devices = {...other.devices},
         page = other.page,
-        _last = other._last;
+        _last = other._last {
+    faults.addAll(other.faults);
+  }
 
   /// Null: no answer.
   (int, List<int>)? handle(
@@ -543,6 +553,11 @@ class Server {
       asked.add('GET $path');
       final answer = _get(user, Uri.parse(path));
       return fault == Fault.cut ? null : answer;
+    }
+    if (path != '/wss/ops') {
+      asked.add('POST $path');
+      final claim = _claim(path, jsonDecode(utf8.decode(body)) as Map);
+      return fault == Fault.cut ? null : claim;
     }
     final frame =
         base64Decode((jsonDecode(utf8.decode(body)) as Map)['frame'] as String);
@@ -591,10 +606,48 @@ class Server {
       );
     }
     final [_, kind, id] = uri.pathSegments;
-    final found = kind == 'channels' ? groups[id] : people[id];
+    final found = switch (kind) {
+      'channels' => groups[id],
+      'keys' => {
+          'devices': [
+            if (devices.containsKey(id)) _bundle(id),
+          ]
+        },
+      _ => people[id],
+    };
     return found == null
         ? (404, utf8.encode('{}'))
         : (200, utf8.encode(jsonEncode(found)));
+  }
+
+  static const _generation = '7f1c2b3a-0000-4000-8000-000000000001';
+
+  /// §17: a phone's published keys, without the one-time ones.
+  static Map<String, Object?> _bundle(String user) {
+    final (device, keys) = published[user]!;
+    return {
+      for (final k in ['identityKey', 'registrationId', 'signedPreKey'])
+        k: keys[k],
+      'deviceId': device,
+      'generation': _generation,
+    };
+  }
+
+  (int, List<int>) _claim(String path, Map<dynamic, dynamic> which) {
+    final bundle = _bundle(Uri.parse(path).pathSegments[2]);
+    if (which['deviceId'] != bundle['deviceId'] ||
+        which['generation'] != _generation) {
+      return (409, utf8.encode('{}'));
+    }
+    final preKeys =
+        published[Uri.parse(path).pathSegments[2]]!.$2['preKeys'] as List;
+    return (
+      200,
+      utf8.encode(jsonEncode({
+        ...bundle,
+        'preKey': preKeys.isEmpty ? null : preKeys.removeAt(0),
+      }))
+    );
   }
 
   pb.Ack _take(String user, pb.Envelope env) {
@@ -737,7 +790,7 @@ extension Wakes on Phone {
       } else {
         final get = m['get'] as String?;
         final answer = server.handle(user, get == null ? 'POST' : 'GET',
-            get ?? '/wss/ops', utf8.encode((m['ops'] as String?) ?? ''));
+            get ?? m['post'] as String, utf8.encode((m['body'] as String?) ?? ''));
         say(answer == null
             ? {}
             : {'status': answer.$1, 'body': base64Encode(answer.$2)});

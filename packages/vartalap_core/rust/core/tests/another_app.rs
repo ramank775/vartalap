@@ -129,20 +129,6 @@ impl Phone {
         }
     }
 
-    fn meets(&mut self, other: &mut Phone) {
-        let (user, device) = (other.user, &other.device);
-        // the server gives the key for a single use to one person
-        let once = other.keys.pre_key.take();
-        let theirs = &crypto::Bundle {
-            pre_key: once,
-            ..other.keys.clone()
-        };
-        let started = self
-            .store
-            .with_keys(|keys| Ok(crypto::start_session(keys, user, device, theirs)?));
-        started.unwrap();
-    }
-
     /// [to]: a person, or "" for the whole family.
     fn add(&mut self, much: i32, to: &str, now: i64) {
         let queued = self.store.with(|_, db, me| {
@@ -174,9 +160,33 @@ impl Phone {
 struct Server {
     at: i64,
     waiting: HashMap<String, Vec<wire::Envelope>>,
+    /// Each phone's id and the keys it published.
+    phones: HashMap<String, (String, crypto::Bundle)>,
 }
 
 impl Server {
+    /// `GET /v3.0/keys/{user}`, or with [claim] a key for a single use too.
+    fn keys(&mut self, user: &str, claim: bool) -> Option<Answer> {
+        let (device, keys) = self.phones.get_mut(user)?;
+        let key = |id: u32, key: &[u8]| serde_json::json!({ "id": id, "publicKey": BASE64_STANDARD.encode(key) });
+        let mut signed = key(keys.signed_pre_key_id, &keys.signed_pre_key);
+        signed["signature"] = BASE64_STANDARD.encode(&keys.signature).into();
+        let mut bundle = serde_json::json!({
+            "deviceId": device, "generation": "1", "registrationId": keys.registration_id,
+            "identityKey": BASE64_STANDARD.encode(&keys.identity), "signedPreKey": signed,
+        });
+        if claim {
+            let once = keys.pre_key.take().map(|(id, once)| key(id, &once));
+            bundle["preKey"] = once.into();
+        } else {
+            bundle = serde_json::json!({ "devices": [bundle] });
+        }
+        Some(Answer {
+            status: 200,
+            body: bundle.to_string().into(),
+        })
+    }
+
     fn take(&mut self, from: &str, device: &str, frame: &[u8]) -> Vec<u8> {
         let Some(Body::Ops(batch)) = wire::WsEnvelope::decode(frame).unwrap().body else {
             panic!("no ops");
@@ -216,13 +226,17 @@ struct Woken<'a> {
     device: String,
     server: &'a mut Server,
     shown: Vec<String>,
+    now: i64,
 }
 
 impl Host<String> for Woken<'_> {
     fn now(&self) -> i64 {
-        1_800_000_000_000
+        self.now
     }
     fn get(&mut self, path: &str) -> Option<Answer> {
+        if let Some(user) = path.strip_prefix("/v3.0/keys/") {
+            return self.server.keys(user, false);
+        }
         let since: i64 = path.rsplit('=').next()?.parse().ok()?;
         let waiting = self.server.waiting.get(self.user).cloned();
         let mut envelopes = waiting.unwrap_or_default();
@@ -236,7 +250,10 @@ impl Host<String> for Woken<'_> {
             body: page.encode_to_vec(),
         })
     }
-    fn post_ops(&mut self, body: &str) -> Option<Answer> {
+    fn post(&mut self, path: &str, body: &str) -> Option<Answer> {
+        if let Some(of) = path.strip_prefix("/v3.0/keys/") {
+            return self.server.keys(of.strip_suffix("/claim")?, true);
+        }
         let json: serde_json::Value = serde_json::from_str(body).unwrap();
         let frame = BASE64_STANDARD.decode(json["frame"].as_str()?).unwrap();
         let reply = self.server.take(self.user, &self.device, &frame);
@@ -250,7 +267,9 @@ impl Host<String> for Woken<'_> {
         self.shown.push(shown.clone());
     }
     fn log(&mut self, _line: &str) {}
-    fn wait(&mut self, _ms: i64) {}
+    fn wait(&mut self, ms: i64) {
+        self.now += ms;
+    }
 }
 
 fn wake(phone: &mut Phone, server: &mut Server) -> (End, Vec<String>) {
@@ -259,6 +278,7 @@ fn wake(phone: &mut Phone, server: &mut Server) -> (End, Vec<String>) {
         device: phone.device.clone(),
         server,
         shown: vec![],
+        now: 1_800_000_000_000,
     };
     let end = run(&mut phone.store, &mut woken);
     (end, woken.shown)
@@ -281,23 +301,25 @@ impl Drop for Folder {
     }
 }
 
-fn family(dir: &Path) -> [Phone; 3] {
-    let mut all = [
+/// Three phones, their keys with the server.
+fn family(dir: &Path) -> (Server, [Phone; 3]) {
+    let all = [
         Phone::new(dir, "0a11ce001", 1),
         Phone::new(dir, "0b0b00002", 2),
         Phone::new(dir, "0ca201003", 3),
     ];
-    let [a, b, c] = &mut all;
-    a.meets(b);
-    a.meets(c);
-    b.meets(c);
-    all
+    let mut server = Server::default();
+    for phone in &all {
+        let published = (phone.device.clone(), phone.keys.clone());
+        server.phones.insert(phone.user.into(), published);
+    }
+    (server, all)
 }
 
 #[test]
 fn a_tally_is_kept_on_the_core() {
     let dir = Folder::new("tally");
-    let (mut server, [mut a, mut b, mut c]) = (Server::default(), family(&dir.0));
+    let (mut server, [mut a, mut b, mut c]) = family(&dir.0);
     a.add(5, b.user, 1);
     a.add(-2, "", 2);
     assert_eq!(wake(&mut a, &mut server).0, End::Done);
@@ -311,7 +333,6 @@ fn a_tally_is_kept_on_the_core() {
     assert_eq!(wake(&mut c, &mut server).1, ["1 of 2 counted, -2 now"]);
     // and back, in the family
     c.add(10, "", 3);
-    c.meets(&mut b);
     wake(&mut c, &mut server);
     wake(&mut a, &mut server);
     wake(&mut b, &mut server);
@@ -322,7 +343,7 @@ fn a_tally_is_kept_on_the_core() {
 #[test]
 fn what_the_app_cannot_keep_is_not_lost() {
     let dir = Folder::new("full");
-    let (mut server, [mut a, mut b, _]) = (Server::default(), family(&dir.0));
+    let (mut server, [mut a, mut b, _]) = family(&dir.0);
     a.add(5, b.user, 1);
     wake(&mut a, &mut server);
     b.store.app.full = true;
@@ -336,7 +357,7 @@ fn what_the_app_cannot_keep_is_not_lost() {
 #[test]
 fn one_that_is_damaged_is_asked_for_and_counted_once() {
     let dir = Folder::new("damaged");
-    let (mut server, [mut a, mut b, _]) = (Server::default(), family(&dir.0));
+    let (mut server, [mut a, mut b, _]) = family(&dir.0);
     a.add(1, b.user, 1);
     wake(&mut a, &mut server);
     wake(&mut b, &mut server);
@@ -347,10 +368,7 @@ fn one_that_is_damaged_is_asked_for_and_counted_once() {
     last.payload[middle] ^= 1;
     assert_eq!(wake(&mut b, &mut server).0, End::Done);
     assert_eq!(b.total(), 1);
-    // a sends it again on a new session, for which it takes b's keys
-    let end = wake(&mut a, &mut server).0;
-    assert_eq!(end, End::App("something is still to be sent".into()));
-    a.meets(&mut b);
+    // a sends it again on a new session, for which it asks for b's keys
     assert_eq!(wake(&mut a, &mut server).0, End::Done);
     wake(&mut b, &mut server);
     wake(&mut b, &mut server);

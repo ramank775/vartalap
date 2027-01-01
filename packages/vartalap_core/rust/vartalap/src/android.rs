@@ -85,11 +85,14 @@ impl Host<Shown> for Phone<'_, '_> {
         })
     }
 
-    fn post_ops(&mut self, body: &str) -> Option<Answer> {
+    fn post(&mut self, path: &str, body: &str) -> Option<Answer> {
         self.fetch(|env, host| {
+            let path = JString::from_str(env, path)?;
             let body = JString::from_str(env, body)?;
-            let (name, sig) = (jni_str!("postOps"), jni_sig!("(Ljava/lang/String;)[B"));
-            let answer = env.call_method(host, name, sig, &[JValue::Object(&body)])?;
+            let name = jni_str!("post");
+            let sig = jni_sig!("(Ljava/lang/String;Ljava/lang/String;)[B");
+            let given = [JValue::Object(&path), JValue::Object(&body)];
+            let answer = env.call_method(host, name, sig, &given)?;
             bytes(env, answer.l()?)
         })
     }

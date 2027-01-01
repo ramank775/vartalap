@@ -127,14 +127,10 @@ void main() {
     }
 
     await met();
-    for (final fault in [Fault.signedOut, Fault.tooOld, Fault.refused]) {
+    for (final fault in [Fault.signedOut, Fault.tooOld]) {
       await b.write(dm, 'hello');
       server.faults.add(fault);
       await forTheApp('$fault');
     }
-    await b.wakeDart(server);
-    await b.write(dm, 'who are you again?');
-    await b.lose('session');
-    await forTheApp('keys to ask for');
   }, skip: skip);
 }

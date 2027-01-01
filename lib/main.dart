@@ -380,7 +380,6 @@ class AppServices {
         dbPath: path,
         assets: '$dbDir/assets',
         api: authClient.baseUrl,
-        ws: wsTransport.endpoint,
         build: configStore.appBuild.build,
       ).catchError(
           (Object e) => debugPrint('Native wake not set up: $e')));

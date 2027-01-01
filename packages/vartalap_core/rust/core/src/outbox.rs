@@ -1,6 +1,8 @@
 //! What this phone sends: the queue it goes out from, sealed, and what the
 //! server says to it (the Dart `SyncScheduler`).
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use base64::{prelude::BASE64_STANDARD, Engine};
 use prost::Message;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -118,27 +120,66 @@ fn due(db: &Connection, now: i64) -> Result<Vec<Queued>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// What [op] puts on the wire, sealed and marked as on its way; none when only
-/// the app can send it (it needs someone's keys from the server, or could never
-/// be sent as it is).
+/// What became of an op that is due.
+enum Prepared {
+    /// Sealed and marked as on its way, with the group keys ahead of it.
+    Ready(Vec<wire::Envelope>, Vec<Key>),
+    /// Too many keys for one request: these first, then the op is prepared again.
+    Keys(Vec<wire::Envelope>, Vec<Key>),
+    /// The session with these people is still to be started.
+    Wants(Vec<String>),
+    /// It cannot be sealed now: as if it had been sent and not got there.
+    Unsealed(&'static str),
+    /// It could never be sent.
+    Never(&'static str),
+    /// To ourselves, so it is where it goes.
+    Kept,
+}
+
+/// What the server said when asked for someone's keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Asked {
+    /// They have none: a phone that never signed in since the encryption.
+    HasNone,
+    /// Nothing of use.
+    NoAnswer,
+}
+
+/// Of the sending under way.
+#[derive(Default)]
+pub(crate) struct Sending {
+    /// Whose keys were asked for in vain.
+    asked: HashMap<String, Asked>,
+    /// Whose keys to ask for.
+    wanted: BTreeSet<String>,
+    /// Group keys that went out ahead on their own, by group and member.
+    handed: HashSet<(String, String)>,
+}
+
 fn prepare<A: App>(
     app: &A,
     db: &Connection,
     me: &Me,
+    sending: &Sending,
     op: &Queued,
     now: i64,
-) -> Result<Option<(Vec<wire::Envelope>, Vec<Key>)>> {
+) -> Result<Prepared> {
     let dm = is_dm(&op.channel);
+    // ponytail: one phone per account; linked devices would get these
+    if op.channel == dm_channel(&me.user, &me.user) {
+        return Ok(Prepared::Kept);
+    }
     let peer = match &op.peer {
         None if dm => app.peer(db, &me.user, &op.channel)?,
         peer => peer.clone(),
     };
+    // the server derives a DM's id from the two, and would refuse another
     if dm != peer.is_some()
         || peer
             .as_ref()
             .is_some_and(|p| dm_channel(&me.user, p) != op.channel)
     {
-        return Ok(None);
+        return Ok(Prepared::Never("forbidden"));
     }
     let marks = if op.is_resend_request() {
         Marks {
@@ -175,7 +216,11 @@ fn prepare<A: App>(
         }
         let sealed = if let Some(peer) = &peer {
             if crypto::session_device(&records, peer)?.is_none() {
-                return Ok(None);
+                return Ok(match sending.asked.get(peer) {
+                    None => Prepared::Wants(vec![peer.clone()]),
+                    Some(Asked::HasNone) => Prepared::Unsealed("seal_failed:no_keys"),
+                    Some(Asked::NoAnswer) => Prepared::Unsealed("seal_failed:no_answer"),
+                });
             }
             let context = context(&op.op_id, &op.channel, peer, marks.ttl_sec);
             let (sealed, changed) =
@@ -195,16 +240,34 @@ fn prepare<A: App>(
                 holders.clear();
                 resend::set_holders(&mut records, group, vec![])?;
             }
+            members.retain(|member| {
+                !holders.contains(member)
+                    && !sending.handed.contains(&(group.clone(), member.clone()))
+            });
+            let mut wants = vec![];
+            let mut without = vec![];
+            for member in &members {
+                if crypto::session_device(&records, member)?.is_none() {
+                    match sending.asked.get(member) {
+                        None => wants.push(member.clone()),
+                        // their phone asks for the key when it has one
+                        Some(Asked::HasNone) => without.push(member.clone()),
+                        Some(Asked::NoAnswer) => {
+                            return Ok(Prepared::Unsealed("seal_failed:no_answer"))
+                        }
+                    }
+                }
+            }
+            if !wants.is_empty() {
+                return Ok(Prepared::Wants(wants));
+            }
+            members.retain(|member| !without.contains(member));
             // ponytail: always the old version; a group moves to the new one
             // when every phone in it has, which no build can do yet
             let key = crypto::group_key(&mut records, group, &me.user, &me.device, Version::Old)?;
+            let alone = members.len() >= MOST;
+            members.truncate(MOST);
             for member in members {
-                if holders.contains(&member) {
-                    continue;
-                }
-                if crypto::session_device(&records, &member)?.is_none() {
-                    return Ok(None);
-                }
                 let op_id = new_id(&me.user, now);
                 let context = context(&op_id, &dm_channel(&me.user, &member), &member, 0);
                 let (sealed, _) = crypto::seal_dm(&mut records, &context, &key, "", None)?;
@@ -214,6 +277,9 @@ fn prepare<A: App>(
                     group: group.clone(),
                     member,
                 });
+            }
+            if alone {
+                return Ok(Prepared::Keys(envelopes, keys));
             }
             let context = context(&op.op_id, group, "", marks.ttl_sec);
             crypto::seal_group(&mut records, &context, &payload, retry_of, Version::Old)?
@@ -239,15 +305,7 @@ fn prepare<A: App>(
         }
         sealed
     };
-    db.prepare_cached(
-        "UPDATE outbound_ops
-            SET status = 'in_flight', dispatched_at = ?, attempts = attempts + 1
-          WHERE op_id = ?",
-    )?
-    .execute(params![now, op.op_id])?;
-    if let Some(message) = &op.message {
-        app.leaving(db, message, now)?;
-    }
+    leaves(app, db, op, now)?;
     let peer = peer.as_deref();
     let (flags, ttl_sec) = (marks.flags, marks.ttl_sec);
     envelopes.push(envelope(
@@ -258,7 +316,21 @@ fn prepare<A: App>(
         flags,
         ttl_sec,
     )?);
-    Ok(Some((envelopes, keys)))
+    Ok(Prepared::Ready(envelopes, keys))
+}
+
+/// [op] is on its way, for one more time.
+fn leaves<A: App>(app: &A, db: &Connection, op: &Queued, now: i64) -> Result<()> {
+    db.prepare_cached(
+        "UPDATE outbound_ops
+            SET status = 'in_flight', dispatched_at = ?, attempts = attempts + 1
+          WHERE op_id = ?",
+    )?
+    .execute(params![now, op.op_id])?;
+    match &op.message {
+        Some(message) => app.leaving(db, message, now),
+        None => Ok(()),
+    }
 }
 
 /// The Dart `wireEnvelope`: a DM names its peer and no channel.
@@ -289,39 +361,83 @@ fn envelope(
 }
 
 impl<A: App> Store<A> {
-    /// Seals what is due and can go without the app, in one request's worth. None when
-    /// nothing is left that can: see [`Store::unsent`].
+    /// The sending starts anew: whose keys could not be had is asked for again.
+    pub fn begin_sending(&mut self) {
+        self.sending = Sending::default();
+    }
+
+    /// Seals what is due, in one request's worth. None when nothing is left
+    /// that can go now: see [`Store::wanted`] and [`Store::unsent`].
     pub fn next_batch(&mut self, now: i64) -> Result<Option<Batch>> {
         let mut batch = Batch::default();
         let mut envelopes = vec![];
         for op in due(&self.db, now)? {
-            if self.refused.contains(&op.op_id) {
+            if self.for_app.contains(&op.op_id) {
                 continue;
             }
             let tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (new, keys) = match prepare(&self.app, &tx, &self.me, &op, now) {
-                Ok(Some(ready)) => ready,
-                // one op that cannot be sealed must not hold up the rest
-                Ok(None)
-                | Err(Error::Crypto(crypto::Error::Invalid(_) | crypto::Error::NoSession)) => {
-                    continue;
-                }
-                Err(why) => return Err(why),
-            };
+            let (new, keys, whole) =
+                match prepare(&self.app, &tx, &self.me, &self.sending, &op, now) {
+                    Ok(Prepared::Ready(new, keys)) => (new, keys, true),
+                    Ok(Prepared::Keys(new, keys)) => (new, keys, false),
+                    Ok(Prepared::Wants(people)) => {
+                        self.sending.wanted.extend(people);
+                        continue;
+                    }
+                    Ok(Prepared::Kept) => {
+                        sent(&self.app, &tx, &op.op_id, now, now)?;
+                        if let (Some(message), "chat_payload") = (&op.message, &op.kind[..]) {
+                            self.app.kept(&tx, message, now)?;
+                        }
+                        tx.commit()?;
+                        continue;
+                    }
+                    Ok(Prepared::Never(why)) => {
+                        leaves(&self.app, &tx, &op, now)?;
+                        fail(&self.app, &tx, &op.op_id, "rejected", why, now)?;
+                        tx.commit()?;
+                        continue;
+                    }
+                    Ok(Prepared::Unsealed(why)) => {
+                        leaves(&self.app, &tx, &op, now)?;
+                        retry(&self.app, &tx, &op.op_id, why, None, now)?;
+                        tx.commit()?;
+                        continue;
+                    }
+                    // one op that cannot be sealed must not hold up the rest; what
+                    // sealing it wrote goes with the transaction
+                    Err(Error::Crypto(
+                        crypto::Error::Invalid(_)
+                        | crypto::Error::Refused(_)
+                        | crypto::Error::NoSession,
+                    )) => {
+                        drop(tx);
+                        let tx = self
+                            .db
+                            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        leaves(&self.app, &tx, &op, now)?;
+                        retry(&self.app, &tx, &op.op_id, "seal_failed", None, now)?;
+                        tx.commit()?;
+                        continue;
+                    }
+                    Err(why) => return Err(why),
+                };
             if envelopes.len() + new.len() > MOST {
-                if envelopes.is_empty() {
-                    continue; // a large group's keys: the app sends them one by one
-                }
-                break;
+                break; // not committed: it is the next batch's first
             }
             tx.commit()?;
             envelopes.extend(new);
+            if whole {
+                batch.ops.push(op.op_id);
+            } else {
+                let handed = keys.iter().map(|k| (k.group.clone(), k.member.clone()));
+                self.sending.handed.extend(handed);
+            }
             batch.keys.extend(keys);
-            batch.ops.push(op.op_id);
         }
-        if batch.ops.is_empty() {
+        if envelopes.is_empty() {
             return Ok(None);
         }
         batch.frame = wire::WsEnvelope {
@@ -332,9 +448,52 @@ impl<A: App> Store<A> {
         Ok(Some(batch))
     }
 
-    /// The server's answer to [batch], a `WsEnvelope` with its acks. An op it
-    /// turned down waits for the app, which knows what to undo. Those it took,
-    /// and its time for each.
+    /// Whose keys [`Store::next_batch`] found missing: ask the server, and say
+    /// what it gave ([`Store::start_session`], [`Store::no_keys`]).
+    pub fn wanted(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.sending.wanted)
+            .into_iter()
+            .collect()
+    }
+
+    /// [user]'s phone [device] can be written to, on the [keys] claimed for it.
+    pub fn start_session(
+        &mut self,
+        user: &str,
+        device: &str,
+        keys: &crypto::Bundle,
+        now: i64,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut records = Keys {
+            db: &tx,
+            cipher: &self.me.cipher,
+        };
+        match crypto::start_session(&mut records, user, device, keys) {
+            Ok(changed) => {
+                if changed {
+                    self.app.new_identity(&tx, user, now)?;
+                }
+                tx.commit()?;
+            }
+            Err(why @ crypto::Error::Storage(_)) => return Err(why.into()),
+            // keys that do not hold: as if there had been no answer
+            Err(_) => {
+                drop(tx);
+                self.no_keys(user, Asked::NoAnswer);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn no_keys(&mut self, user: &str, why: Asked) {
+        self.sending.asked.insert(user.into(), why);
+    }
+
+    /// The server's answer to [batch], a `WsEnvelope` with its acks. What it
+    /// turned down is undone. Those it took, and its time for each.
     pub fn answered(
         &mut self,
         batch: &Batch,
@@ -358,7 +517,7 @@ impl<A: App> Store<A> {
         };
         for op_id in &batch.ops {
             let Some(ack) = ack_of(op_id) else {
-                retry(&tx, op_id, "no_answer", None, now)?;
+                retry(&self.app, &tx, op_id, "no_answer", None, now)?;
                 continue;
             };
             let reason = |other: &'static str| match &ack.reason[..] {
@@ -376,11 +535,15 @@ impl<A: App> Store<A> {
                 }
                 wire::AckOutcome::AckTransient => {
                     let after = (ack.retry_after_ms > 0).then_some(ack.retry_after_ms as i64);
-                    retry(&tx, op_id, &reason("transient"), after, now)?;
+                    retry(&self.app, &tx, op_id, &reason("transient"), after, now)?;
                 }
+                wire::AckOutcome::AckPermanent => {
+                    fail(&self.app, &tx, op_id, "rejected", &reason("refused"), now)?;
+                }
+                // signed out: not for us to say, and not its fault
                 _ => {
-                    retry(&tx, op_id, &reason("refused"), Some(0), now)?;
-                    self.refused.insert(op_id.clone());
+                    again(&tx, op_id, &reason("auth_failure"), now)?;
+                    self.for_app.insert(op_id.clone());
                 }
             }
         }
@@ -404,7 +567,7 @@ impl<A: App> Store<A> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for op_id in &batch.ops {
-            retry(&tx, op_id, "network_error", None, now)?;
+            retry(&self.app, &tx, op_id, "network_error", None, now)?;
         }
         tx.commit()?;
         Ok(())
@@ -439,27 +602,73 @@ fn sent<A: App>(app: &A, db: &Connection, op_id: &str, at: i64, now: i64) -> Res
     }
 }
 
+/// An op goes this many times at most, and for this long.
+const ATTEMPTS: i64 = 10;
+const AGE_MS: i64 = 48 * 60 * 60 * 1000;
+
 /// [op_id] goes again after [after] ms, or after a wait that doubles with each
-/// try: 1 s, 2 s, up to 5 minutes, and a little by chance.
-fn retry(db: &Connection, op_id: &str, why: &str, after: Option<i64>, now: i64) -> Result<()> {
-    let attempts = db
-        .prepare_cached("SELECT attempts FROM outbound_ops WHERE op_id = ?")?
-        .query_row([op_id], |row| row.get::<_, i64>(0))
+/// try: 1 s, 2 s, up to 5 minutes, and a little by chance. Or not, after too
+/// many.
+fn retry<A: App>(
+    app: &A,
+    db: &Connection,
+    op_id: &str,
+    why: &str,
+    after: Option<i64>,
+    now: i64,
+) -> Result<()> {
+    let tried = db
+        .prepare_cached("SELECT attempts, created_at FROM outbound_ops WHERE op_id = ?")?
+        .query_row([op_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
         .optional()?;
-    let Some(attempts) = attempts else {
+    let Some((attempts, since)) = tried else {
         return Ok(());
     };
+    if attempts >= ATTEMPTS || now - since >= AGE_MS {
+        return fail(app, db, op_id, "dead_letter", why, now);
+    }
     let wait = after.unwrap_or_else(|| {
         let mut chance = [0; 1];
         getrandom::fill(&mut chance).expect("the phone has randomness");
         let nominal = (1000 << (attempts - 1).clamp(0, 9)).min(300_000);
         nominal + nominal * 3 / 10 * i64::from(chance[0]) / 255
     });
+    again(db, op_id, why, now + wait)
+}
+
+fn again(db: &Connection, op_id: &str, why: &str, at: i64) -> Result<()> {
     db.prepare_cached(
         "UPDATE outbound_ops
             SET status = 'retrying', next_retry_at = ?, last_error = ?, dispatched_at = NULL
           WHERE op_id = ?",
     )?
-    .execute(params![now + wait, why, op_id])?;
+    .execute(params![at, why, op_id])?;
     Ok(())
+}
+
+/// [op_id] will never get there: its row stays, [status] and why, for the app to
+/// say so, and what it did here is undone.
+fn fail<A: App>(
+    app: &A,
+    db: &Connection,
+    op_id: &str,
+    status: &str,
+    why: &str,
+    now: i64,
+) -> Result<()> {
+    let failed = db
+        .prepare_cached(
+            "UPDATE outbound_ops SET status = ?, last_error = ?, dispatched_at = NULL
+              WHERE op_id = ? RETURNING kind, target_message_id",
+        )?
+        .query_row([status, why, op_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .optional()?;
+    match failed {
+        Some((kind, Some(message))) => app.failed(db, op_id, &kind, &message, now),
+        _ => Ok(()),
+    }
 }

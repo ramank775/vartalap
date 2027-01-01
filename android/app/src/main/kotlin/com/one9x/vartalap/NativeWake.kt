@@ -70,7 +70,9 @@ object NativeWake {
         } ?: return null
         val end = open.run("wake")
         open.log.add("push", said(end))
-        return if (end.has("app")) null else Done(open.forGallery(end))
+        if (end.has("app")) return null
+        if (end.has("later")) sendLater(context)
+        return Done(open.forGallery(end))
     }
 
     private fun said(end: JSONObject) = when {
@@ -186,7 +188,7 @@ object NativeWake {
 
         override fun get(path: String) = ask(setup.getString("url") + path, null)
 
-        override fun postOps(body: String) = ask(setup.getString("ops"), body.toByteArray())
+        override fun post(path: String, body: String) = ask(setup.getString("url") + path, body.toByteArray())
 
         /** Once more, on a new connection, if the first breaks at once: Android
          *  cuts a sleeping app's, and the first request after that finds out.

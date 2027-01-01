@@ -44,8 +44,8 @@ impl Host<Shown> for Pipe {
         self.fetch(json!({ "get": path }))
     }
 
-    fn post_ops(&mut self, body: &str) -> Option<Answer> {
-        self.fetch(json!({ "ops": body }))
+    fn post(&mut self, path: &str, body: &str) -> Option<Answer> {
+        self.fetch(json!({ "post": path, "body": body }))
     }
 
     fn show(&mut self, shown: &Shown) {

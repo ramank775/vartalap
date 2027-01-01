@@ -1,6 +1,6 @@
 //! What a phone tells for what it received, and how an op of a chat goes out.
 
-use courier::rusqlite::{params, Connection, TransactionBehavior};
+use courier::rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use courier::{dm_channel, is_dm, queue, Marks, Op, Result};
 use prost::Message;
 use uuid::Uuid;
@@ -170,6 +170,64 @@ pub fn sent(db: &Connection, kind: &str, message: &str, at: i64, now: i64) -> Re
             .execute([message])?;
             db.prepare_cached("DELETE FROM message_versions WHERE message_id = ?")?
                 .execute([message])?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The op of [kind] for [message] will never get there: the Dart
+/// `_rollbackForTerminalOp`. A reaction stays, and the app says it failed.
+pub fn undo(db: &Connection, op_id: &str, kind: &str, message: &str, now: i64) -> Result<()> {
+    match kind {
+        "chat_payload" => {
+            db.prepare_cached(
+                "UPDATE messages SET message_state = 'rejected', state_updated_at = ?
+                  WHERE message_id = ?",
+            )?
+            .execute(params![now, message])?;
+        }
+        // the delete is undone: the message is back
+        "message_delete" => {
+            db.prepare_cached(
+                "UPDATE messages
+                    SET tombstoned = 0, tombstone_pending_until = NULL, state_updated_at = ?
+                  WHERE message_id = ?",
+            )?
+            .execute(params![now, message])?;
+        }
+        "message_edit" => {
+            // the versions this edit and any after it kept go with it; what is
+            // left says whether the text before was an edit too, and its time
+            let mark = db
+                .prepare_cached("SELECT rowid, made_at_ms FROM message_versions WHERE op_id = ?")?
+                .query_row([op_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                })
+                .optional()?;
+            let Some((first, made_at)) = mark else {
+                // queued by a build that kept no versions
+                db.prepare_cached(
+                    "UPDATE messages
+                        SET body = COALESCE(rollback_body, body), rollback_body = NULL,
+                            is_edited = last_edit_ms IS NOT NULL, state_updated_at = ?
+                      WHERE message_id = ?",
+                )?
+                .execute(params![now, message])?;
+                return Ok(());
+            };
+            db.prepare_cached("DELETE FROM message_versions WHERE message_id = ? AND rowid >= ?")?
+                .execute(params![message, first])?;
+            let edited = db
+                .prepare_cached("SELECT 1 FROM message_versions WHERE message_id = ?")?
+                .exists([message])?;
+            db.prepare_cached(
+                "UPDATE messages
+                    SET body = COALESCE(rollback_body, body), rollback_body = NULL,
+                        is_edited = ?, last_edit_ms = ?, state_updated_at = ?
+                  WHERE message_id = ?",
+            )?
+            .execute(params![edited, made_at.filter(|_| edited), now, message])?;
         }
         _ => {}
     }

@@ -12,8 +12,8 @@ use crate::{act, Act, Shown, Store, Vartalap};
 /// - `send`: what is still to be sent;
 /// - `act`: a button of `channel`'s notification, Mark as read or its `reply`.
 ///
-/// The answer: `done`, with the photos and videos that came; `later`, why
-/// something is still to be sent; or `app`, why the app has to do it.
+/// The answer: `done`, with the photos and videos that came, and `later`, why
+/// something is still to be sent, if so; or `app`, why the app has to do it.
 pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
     let mut store = match open(account, key) {
         Ok(store) => store,
@@ -34,7 +34,7 @@ pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
     };
     match end {
         End::Done => json!({ "done": store.app.media }),
-        End::Later(why) => json!({ "later": why }),
+        End::Later(why) => json!({ "later": why, "done": store.app.media }),
         End::App(why) => json!({ "app": why }),
     }
 }

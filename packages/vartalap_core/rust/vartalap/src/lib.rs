@@ -178,6 +178,26 @@ impl App for Vartalap {
         sending::sent(db, kind, message, at, now)
     }
 
+    fn failed(
+        &self,
+        db: &Connection,
+        op_id: &str,
+        kind: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<()> {
+        sending::undo(db, op_id, kind, message, now)
+    }
+
+    fn kept(&self, db: &Connection, message: &str, now: i64) -> Result<()> {
+        db.prepare_cached(
+            "UPDATE messages SET message_state = 'read', state_updated_at = ?
+              WHERE message_id = ? AND message_state IN ('pending', 'sending', 'sent', 'delivered')",
+        )?
+        .execute(params![now, message])?;
+        Ok(())
+    }
+
     fn new_identity(&self, db: &Connection, user: &str, now: i64) -> Result<()> {
         channels::note_new_identity(db, user, now)
     }

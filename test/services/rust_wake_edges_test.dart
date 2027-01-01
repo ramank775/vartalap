@@ -246,11 +246,12 @@ void main() {
       expect(receipts(alice), 1);
     });
 
-    test('lost again and again: left to the app, which sends it', () async {
+    test('lost again and again: it goes later', () async {
       server.faults.addAll([null, for (var i = 0; i < 9; i++) Fault.lost]);
       final began = clock.nowMs();
       final wake = await b.wakeRust(server);
-      expect(wake.app, isNotNull);
+      expect(wake.app, isNull);
+      expect(wake.later, isNotNull);
       expect(wake.shown.chats, hasLength(1), reason: 'shown all the same');
       expect(clock.nowMs() - began, lessThan(9000),
           reason: 'Google gives 10 s');
@@ -271,15 +272,14 @@ void main() {
     test('refused every time: asked once, not over and over', () async {
       server.asked.clear();
       server.faults.addAll([null, for (var i = 0; i < 50; i++) Fault.refused]);
-      expect((await b.wakeRust(server)).app, 'something is still to be sent');
+      final wake = await b.wakeRust(server);
+      expect((wake.app, wake.later), (null, null));
       expect(server.asked.where((r) => r.startsWith('POST')), hasLength(1));
-      server.faults.clear();
-      await b.wakeDart(server);
-      expect(receipts(alice), 1);
+      expect((await b.rows('outbound_ops')).single['status'], 'rejected');
     });
 
-    test('refused, or this session is: the app hears of it', () async {
-      for (final fault in [Fault.refused, Fault.signedOut, Fault.tooOld]) {
+    test('this session is refused: the app hears of it', () async {
+      for (final fault in [Fault.signedOut, Fault.tooOld]) {
         server.faults.addAll([null, fault]);
         expect((await b.wakeRust(server)).app, isNotNull, reason: '$fault');
         server.faults.clear();
@@ -575,8 +575,8 @@ void main() {
 
   group('what else waits in the queue', () {
     test(
-        'a message written with no network goes along; one to someone never '
-        'written to waits for the app', () async {
+        'a message written with no network goes along, and one to someone '
+        'whose keys are not to be had goes later', () async {
       await a.write(dm, 'hello');
       await a.wakeDart(server);
       await b.wakeDart(server);
@@ -602,14 +602,14 @@ void main() {
       await a.write(dm, 'more');
       await a.wakeDart(server);
       final left = await b.wakeRust(server);
-      expect(left.app, 'something is still to be sent');
-      expect(await stateOf(b, first), MessageState.pending);
+      expect((left.app, left.later), (null, 'something goes later'));
+      expect(await stateOf(b, first), MessageState.sending);
       expect(receipts(alice), 2, reason: 'what could go went');
     });
 
     test(
-        'a long queue on a slow network: what the time allows, the app the '
-        'rest, all of it once and in order', () async {
+        'a long queue on a slow network: what the time allows, and the rest '
+        'later, all of it once and in order', () async {
       await a.write(dm, 'hello');
       await a.wakeDart(server);
       await b.wakeDart(server);
@@ -618,7 +618,7 @@ void main() {
       }
       server.latency = const Duration(milliseconds: 250);
       final began = clock.nowMs();
-      expect((await b.wakeRust(server)).app, 'no time for all of it');
+      expect((await b.wakeRust(server)).later, 'no time for all of it');
       expect(clock.nowMs() - began, inInclusiveRange(4000, 6500));
       server.latency = Duration.zero;
       expect((await b.rows('outbound_ops')).length, inInclusiveRange(30, 50));
@@ -697,9 +697,8 @@ void main() {
     expect(await stateOf(a, id), MessageState.sent,
         reason: 'not told delivered: it cannot be read');
     final asked = await a.wakeRust(server);
-    expect(asked.app, 'something is still to be sent',
-        reason: 'a new session takes keys from the server, which the app gets');
-    await a.wakeDart(server);
+    expect((asked.app, asked.later), (null, null),
+        reason: 'on a new session, for which it asks for the keys');
     final filled = await sameWake(b, server);
     expect(filled.app, isNull);
     expect(await bodies(b, dm), ['first', 'second']);

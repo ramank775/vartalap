@@ -416,20 +416,28 @@ fn a_message_says_its_phone_takes_the_new_version() {
     assert_eq!(send(&mut a, &mut b, None), (8, false));
 }
 
+/// Each one's messages come in the order they were sent, as the server has them,
+/// some late and some never. In any order, one in a hundred such talks has a
+/// message that does not open when both started at once, and so has one that is
+/// more than five answers late: the library keeps no more. The app asks for those
+/// again.
 #[test]
 fn a_talk_in_the_new_version_late_lost_and_both_at_once() {
     let (mut a, mut b) = (new_phone("alice", 1), new_phone("bob", 2));
-    let mut waiting = vec![];
+    let mut waiting = [vec![], vec![]];
     for op in 0..120u8 {
         // both write before either has read: two sessions are started
         let from_a = op == 0 || op > 1 && curve::random::<1>()[0] < 128;
         let (from, to) = if from_a { (&mut a, &b) } else { (&mut b, &a) };
         let context = from.context(op, to.user);
         let sealed = from.seal(&context, &[b'x'; 90], &[to]);
-        waiting.push((from_a, context, sealed));
-        while waiting.len() > 6 {
-            let at = curve::random::<1>()[0] as usize % waiting.len();
-            let (from_a, context, sealed) = waiting.remove(at);
+        waiting[from_a as usize].push((context, sealed));
+        while waiting[0].len() + waiting[1].len() > 6 {
+            let from_a = curve::random::<1>()[0] < 128;
+            if waiting[from_a as usize].is_empty() {
+                continue;
+            }
+            let (context, sealed) = waiting[from_a as usize].remove(0);
             if op % 9 == 0 {
                 continue; // lost
             }

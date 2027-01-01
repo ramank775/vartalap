@@ -148,6 +148,23 @@ pub trait App {
         Ok(())
     }
 
+    /// The op of [kind] for [message] will never get there: undo it.
+    fn failed(
+        &self,
+        _db: &Connection,
+        _op_id: &str,
+        _kind: &str,
+        _message: &str,
+        _now: i64,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// [message] was to ourselves: sent, and read too.
+    fn kept(&self, _db: &Connection, _message: &str, _now: i64) -> Result<()> {
+        Ok(())
+    }
+
     /// [user]'s keys turned out to be new as we wrote to them.
     fn new_identity(&self, _db: &Connection, _user: &str, _now: i64) -> Result<()> {
         Ok(())
@@ -173,8 +190,9 @@ pub struct Store<A: App> {
     db: Connection,
     me: Arc<Me>,
     pub app: A,
-    /// Ops the server turned down: due, but for the app ([`Store::answered`]).
-    refused: HashSet<String>,
+    /// Ops the server wants us signed in again for: due, but for the app.
+    for_app: HashSet<String>,
+    sending: outbox::Sending,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -254,7 +272,8 @@ impl<A: App> Store<A> {
                 cipher: RecordCipher::new(user, key),
             }),
             app,
-            refused: HashSet::new(),
+            for_app: HashSet::new(),
+            sending: Default::default(),
         })
     }
 
@@ -266,8 +285,7 @@ impl<A: App> Store<A> {
         work(&mut self.app, &mut self.db, &self.me.user)
     }
 
-    /// What the encryption keeps, for what goes past the queue: a new session
-    /// with someone whose keys were fetched.
+    /// What the encryption keeps, for what goes past the queue.
     pub fn with_keys<T>(&mut self, work: impl FnOnce(&mut Keys) -> Result<T>) -> Result<T> {
         let tx = self.db.transaction()?;
         let done = work(&mut Keys {

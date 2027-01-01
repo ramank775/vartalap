@@ -27,7 +27,6 @@ Future<void> allowNativeWake({
   required String dbPath,
   required String assets,
   required Uri api,
-  required Uri ws,
   required int build,
 }) async {
   final prefs = await SharedPreferences.getInstance();
@@ -38,8 +37,6 @@ Future<void> allowNativeWake({
         'db': dbPath,
         'assets': assets,
         'url': api.origin,
-        // beside the socket, as OpsTransport has it
-        'ops': '${api.origin}${ws.path}/ops',
         'build': '$build',
         'storage': const AndroidOptions(resetOnError: false).toMap(),
       }));
