@@ -20,11 +20,15 @@ class VerifyOtpScreen extends StatefulWidget {
   /// How long the server wants before another send (its `retryAfter`).
   final Duration retryAfter;
 
+  /// What the code text looks like, in the server's words; null = nothing.
+  final String? hint;
+
   const VerifyOtpScreen({
     super.key,
     required this.authService,
     required this.phone,
     required this.retryAfter,
+    this.hint,
   });
 
   @override
@@ -37,6 +41,7 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
   bool _resending = false;
   int _resendIn = 0;
   Timer? _resendTimer;
+  late String? _hint = widget.hint;
 
   @override
   void initState() {
@@ -70,7 +75,10 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
       final sent = await widget.authService.resendOtp(widget.phone);
       if (!mounted) return;
       _otpController.clear();
-      setState(() => _startResendCountdown(sent.retryAfter));
+      setState(() {
+        _hint = sent.hint;
+        _startResendCountdown(sent.retryAfter);
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Code sent to ${widget.phone}')),
       );
@@ -139,6 +147,15 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
                   color: scheme.onSurfaceVariant,
                 ),
               ),
+              if (_hint case final hint?) ...[
+                const SizedBox(height: kSpaceSm),
+                Text(
+                  hint,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
               const SizedBox(height: kSpaceLg),
               // OTP input with individual character display
               _OtpInput(

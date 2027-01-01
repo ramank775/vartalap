@@ -106,6 +106,7 @@ class _LoginScreenState extends State<LoginScreen> {
             authService: widget.authService,
             phone: phone,
             retryAfter: sent.retryAfter,
+            hint: sent.hint,
           ),
         ),
       );

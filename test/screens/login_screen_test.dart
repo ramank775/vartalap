@@ -151,6 +151,26 @@ void main() {
     expect(find.text('Resend code in 0:30'), findsOneWidget);
   });
 
+  testWidgets("OTP screen: shows the server's hint, and a resend's newer one",
+      (tester) async {
+    final auth = _FakeAuthService()..hint = 'The SMS comes from ABCDEF';
+    await pumpLogin(tester, authService: auth);
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Phone number'), '9999999999');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('The SMS comes from ABCDEF'), findsOneWidget);
+
+    auth.hint = 'The SMS comes from VRTLAP';
+    await tester.pump(const Duration(seconds: 30));
+    await tester.tap(find.byKey(const Key('resendButton')));
+    await tester.pump();
+    expect(find.text('The SMS comes from ABCDEF'), findsNothing);
+    expect(find.text('The SMS comes from VRTLAP'), findsOneWidget);
+  });
+
   testWidgets('OTP screen: Change number and Resend fit a narrow phone',
       (tester) async {
     tester.view.physicalSize = const Size(822, 3600); // 274 dp, the AVD
@@ -208,6 +228,9 @@ class _FakeAuthService extends AuthService {
   /// Thrown by [sendOtp] when set.
   Object? sendError;
 
+  /// The server's hint in both replies.
+  String? hint;
+
   _FakeAuthService()
       : super(
           client: AuthClient(baseUrl: Uri.parse('https://example.invalid')),
@@ -218,20 +241,22 @@ class _FakeAuthService extends AuthService {
   Future<OtpSendResult> sendOtp(String phone) async {
     sentPhones.add(phone);
     if (sendError != null) throw sendError!;
-    return const OtpSendResult(
+    return OtpSendResult(
       sessionId: 'sess-1',
-      retryAfter: Duration(seconds: 30),
-      expiresIn: Duration(minutes: 5),
+      retryAfter: const Duration(seconds: 30),
+      expiresIn: const Duration(minutes: 5),
+      hint: hint,
     );
   }
 
   @override
   Future<OtpSendResult> resendOtp(String phone) async {
     resentPhones.add(phone);
-    return const OtpSendResult(
+    return OtpSendResult(
       sessionId: 'sess-1',
-      retryAfter: Duration(seconds: 30),
-      expiresIn: Duration(minutes: 4),
+      retryAfter: const Duration(seconds: 30),
+      expiresIn: const Duration(minutes: 4),
+      hint: hint,
     );
   }
 }
