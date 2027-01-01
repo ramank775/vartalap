@@ -277,6 +277,33 @@ void main() {
         reason: 'a push wake or the send job lives seconds; the 30 s '
             'in-flight timeout would outlive it');
   });
+
+  test('the core sends only once what an earlier run left is marked: else what '
+      'it sends is taken for that, and goes again', () async {
+    final store = await storeWithPendingOp('op-left', 'c-left');
+    await store.markOpInFlight(
+        opId: 'op-left',
+        messageId: null,
+        nowMs: DateTime.now().millisecondsSinceEpoch);
+    final scheduler =
+        schedulerFor(store, _ScriptedTransport(), _ScriptedTransport());
+    addTearDown(() async {
+      await scheduler.stop();
+      await store.close();
+    });
+    final found = Completer<OpStatus>();
+    scheduler.sendBy(Future.value((what) async {
+      final op = await store.fetchOutboundOp('op-left');
+      if (!found.isCompleted) found.complete(op!.status);
+      return {
+        for (final list in ['ops', 'questions', 'changed', 'log'])
+          list: const <Object>[],
+        'signedOut': false,
+      };
+    }), (path, body) async => (404, const <int>[]));
+    await scheduler.start();
+    expect(await found.future, OpStatus.retrying);
+  });
 }
 
 class _ScriptedTransport implements Transport {

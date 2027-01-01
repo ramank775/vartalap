@@ -135,6 +135,10 @@ class SyncScheduler {
   CoreSender? _core;
   bool _coreOpening = false;
 
+  /// What an earlier run left in flight is found. Until then the core waits:
+  /// what it sends would be taken for that, and go twice.
+  bool _swept = false;
+
   /// Fires whenever an outbound op gets an ACK_AUTH_FAILURE. The auth
   /// layer subscribes and triggers a session refresh; on success it
   /// calls [resumeAfterAuthRefresh] which flips [_authPaused] back to
@@ -215,6 +219,7 @@ class SyncScheduler {
       await store.markOpRetrying(
           opId: op.opId, nextRetryAt: now, reason: 'orphaned_in_flight');
     }
+    _swept = true;
     // Not waited for: it may ask the server for keys, and the app's first
     // screen waits for this start.
     unawaited(_track(_dispatchOnce()));
@@ -277,7 +282,7 @@ class SyncScheduler {
   // ---------------------------------------------------------------------
 
   Future<void> _dispatchOnce() async {
-    if (_running) unawaited(_core?.run());
+    if (_running && _swept) unawaited(_core?.run());
     // Single-flight: if a pass is already selecting/sending, don't
     // start a second overlapping SELECT — it would see the same rows
     // the running pass hasn't flipped to `in_flight` yet. Just ask the
