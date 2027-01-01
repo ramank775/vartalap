@@ -29,4 +29,8 @@ object Core {
     /** See `wake::run`. JSON in and out. */
     @JvmStatic
     external fun wake(account: String, key: ByteArray, host: Host): String
+
+    /** See `act::run`. No [reply]: the chat was read. */
+    @JvmStatic
+    external fun act(account: String, key: ByteArray, host: Host, channel: String, reply: String?): String
 }

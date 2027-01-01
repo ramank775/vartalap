@@ -971,10 +971,19 @@ Future<AppServices> initializeApp({
     debugPrint('Push init failed: $e');
   }
   if (!background) {
-    onNativeWake(() => services.store?.notifyChanged(const {
-          'channels', 'channel_members', 'contacts', 'invites', //
-          'messages', 'reactions', 'event_rsvps', 'outbound_ops',
-        }));
+    onNativeWake(
+      stored: () => services.store?.notifyChanged(const {
+        'channels', 'channel_members', 'contacts', 'invites', //
+        'messages', 'reactions', 'event_rsvps', 'outbound_ops',
+      }),
+      act: (action, channelId, input) {
+        if (services.store == null) return false;
+        // not waited for: it has been taken
+        unawaited(services.notifications.act(services.chatService,
+            action: action, channelId: channelId, input: input));
+        return true;
+      },
+    );
     handleLiveLocationCalls();
     unawaited(refreshBackgroundAccess());
     // Decision 201: the message check keeps pace with push.

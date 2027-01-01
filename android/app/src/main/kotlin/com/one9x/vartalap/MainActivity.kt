@@ -32,6 +32,16 @@ class MainActivity: FlutterActivity() {
         SharedFiles.start(this, if (savedInstanceState == null) intent else null)
     }
 
+    override fun onStart() {
+        super.onStart()
+        PushInbox.onScreen = true
+    }
+
+    override fun onStop() {
+        PushInbox.onScreen = false
+        super.onStop()
+    }
+
     // A share while we run (ShareActivity): Dart comes to take it.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
