@@ -539,6 +539,11 @@ class Server {
     faults.addAll(other.faults);
   }
 
+  /// [handle], or a real server's (test/integration/real_keys_test.dart).
+  Future<(int, List<int>)?> answer(
+          String user, String method, String path, List<int> body) async =>
+      handle(user, method, path, body);
+
   /// Null: no answer.
   (int, List<int>)? handle(
       String user, String method, String path, List<int> body) {
@@ -808,7 +813,7 @@ extension Wakes on Phone {
         say({});
       } else {
         final get = m['get'] as String?;
-        final answer = server.handle(user, get == null ? 'POST' : 'GET',
+        final answer = await server.answer(user, get == null ? 'POST' : 'GET',
             get ?? m['post'] as String, utf8.encode((m['body'] as String?) ?? ''));
         say(answer == null
             ? {}
