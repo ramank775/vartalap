@@ -1,12 +1,13 @@
 //! What the running app has the core do, as JSON in and out.
 
 use base64::{prelude::BASE64_STANDARD, Engine};
+use courier::wake::Wakes;
 use courier::wire::{Ack, AckOutcome};
-use courier::{Answer, Given, Question};
+use courier::{Answer, Envelope, Error, Given, Question};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::Store;
+use crate::{adopt_group, Effect, Roster, Store};
 
 /// `turn` ([`courier::Store::turn`]) has:
 /// - `now`, and `online`;
@@ -19,11 +20,29 @@ use crate::Store;
 /// each a `path` and the `body` of a POST or null; `signedOut`, `next`,
 /// `changed`, `log`.
 ///
+/// `receive` is an op from the server, its ids in text and its `payload` in
+/// base64, with `now` and `readReceipts` ([`courier::Store::receive`]). Back come
+/// the `effects` ([`effect`]), `changed` and `log`; or `ask`, a path: the same
+/// again with the server's `answer` to that, as in `answers`.
+///
+/// `adopt`, a `channel` and its `group` as the server lists it, and `now`: the
+/// same comes back.
+///
 /// `typing` has an `op`, a `channel` and its `payload` (base64). Back comes the
 /// `sealed` one, or null if it is not to go.
 pub fn ask(store: &mut Store, ask: &Value) -> Result<Value, String> {
     if let Some(turn) = ask.get("turn") {
         return take_turn(store, turn);
+    }
+    if let Some(op) = ask.get("receive") {
+        return receive(store, op);
+    }
+    if let Some(of) = ask.get("adopt") {
+        let channel = of["channel"].as_str().ok_or("no channel")?;
+        let group = Roster::from_json(&of["group"]).ok_or("not a group")?;
+        let now = of["now"].as_i64().ok_or("no now")?;
+        let effects = store.with(|_, db, me| adopt_group(db, me, channel, &group, now));
+        return Ok(told(store, effects.map_err(|why| why.to_string())?));
     }
     let Some(typing) = ask.get("typing") else {
         return Err("not something the core does".into());
@@ -34,6 +53,77 @@ pub fn ask(store: &mut Store, ask: &Value) -> Result<Value, String> {
         .seal_passing(text("op")?, text("channel")?, &payload)
         .map_err(|why| why.to_string())?;
     Ok(json!({ "sealed": sealed.map(|sealed| BASE64_STANDARD.encode(sealed)) }))
+}
+
+fn receive(store: &mut Store, op: &Value) -> Result<Value, String> {
+    let text = |name: &str| op[name].as_str().unwrap_or_default().to_string();
+    let number = |name: &str| op[name].as_u64().unwrap_or(0) as u32;
+    let env = Envelope {
+        op_id: text("op"),
+        channel_id: text("channel"),
+        sender_user: text("user"),
+        sender_device: text("device"),
+        peer: text("peer"),
+        payload: bytes(&op["payload"]).ok_or("no payload")?,
+        ephemeral: op["ephemeral"] == true,
+        ttl_sec: number("ttl"),
+        flags: number("flags"),
+        server_ms: op["at"].as_i64().unwrap_or(0),
+    };
+    let now = op["now"].as_i64().ok_or("no now")?;
+    store.app.read_receipts = op["readReceipts"] != false;
+    if let Some((asked, Some(said))) = answer(&op["answer"]) {
+        store
+            .with(|app, db, me| Ok(app.answer(db, me, &asked.path, &said, now)))
+            .map_err(|why| why.to_string())?
+            .map_err(|why| why.0)?;
+    }
+    let received = store.receive(&env, now);
+    // asked for anew each time: we may be let in later
+    store.app.groups.clear();
+    match received {
+        Ok(effects) => Ok(told(store, effects)),
+        Err(Error::Ask(path)) => Ok(json!({ "ask": path })),
+        Err(why) => Err(why.to_string()),
+    }
+}
+
+fn told(store: &mut Store, effects: Vec<Effect>) -> Value {
+    let effects: Vec<_> = effects.iter().filter_map(effect).collect();
+    json!({ "effects": effects, "changed": store.take_changed(), "log": store.take_log() })
+}
+
+/// What the app has to do, its name first. None: nothing, as yet.
+fn effect(effect: &Effect) -> Option<Value> {
+    Some(match effect {
+        Effect::New { channel } => json!(["new", channel]),
+        Effect::Media { channel, message } => json!(["media", channel, message]),
+        Effect::Unnamed { user } => json!(["unnamed", user]),
+        Effect::Typing {
+            channel,
+            user,
+            on,
+            at_ms,
+        } => json!(["typing", channel, user, on, at_ms]),
+        Effect::LiveLocation { payload } => json!(["live", BASE64_STANDARD.encode(payload)]),
+        Effect::ContactJoined { user } => json!(["joined", user]),
+        Effect::AskOwn {
+            channel,
+            peer,
+            since_ms,
+            up_to_ms,
+        } => json!(["askOwn", channel, peer, since_ms, up_to_ms]),
+        Effect::SendBack {
+            channel,
+            peer,
+            since_ms,
+            up_to_ms,
+        } => json!(["sendBack", channel, peer, since_ms, up_to_ms]),
+        // their chats say so already
+        Effect::NewIdentity { .. } => return None,
+        // ponytail: nothing until the new encryption is turned on (step 15)
+        Effect::CanMove { .. } => return None,
+    })
 }
 
 fn take_turn(store: &mut Store, turn: &Value) -> Result<Value, String> {

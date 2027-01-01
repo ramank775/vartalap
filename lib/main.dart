@@ -694,6 +694,9 @@ class AppServices {
           ? (_) => unawaited(
               syncDeviceContacts(chatService).catchError((Object _) {}))
           : null,
+      core: _core?.then((core) => core.ask),
+      server: authClient.ask,
+      queued: scheduler?.tickSoon,
     );
     await next.start();
     inboundReceiver = next;

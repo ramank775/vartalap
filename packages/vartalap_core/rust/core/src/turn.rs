@@ -43,15 +43,14 @@ pub struct Turn {
     /// When to take a turn for an op that has to wait, if nothing comes up
     /// before.
     pub next: Option<i64>,
-    /// The database is another than before.
-    pub changed: bool,
+    /// See [`Store::take_changed`].
+    pub changed: Vec<String>,
     pub log: Vec<String>,
 }
 
 impl<A: App> Store<A> {
     /// Takes in what the server said, and has what goes out next.
     pub fn turn(&mut self, given: Given, now: i64) -> Result<Turn> {
-        let before = self.db.total_changes();
         let mut turn = Turn::default();
         if given.online {
             self.for_app.clear();
@@ -84,7 +83,7 @@ impl<A: App> Store<A> {
             self.sending.rest();
         }
         turn.next = self.next_due(now)?;
-        turn.changed = self.db.total_changes() != before;
+        turn.changed = self.take_changed();
         turn.log = self.take_log();
         Ok(turn)
     }

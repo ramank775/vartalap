@@ -2131,6 +2131,7 @@ class _Harness {
   E2eeRecordStore? records;
   MessageCrypto? crypto;
   CoreProcess? core;
+  Future<AskCore>? coreOpening;
   InboundReceiver? inbound;
   late final StreamSubscription<TransportState> _wsStateSub;
 
@@ -2229,14 +2230,13 @@ class _Harness {
       ..seal = crypto.seal;
     crypto.tick = scheduler.tickSoon;
     if (_rust) {
-      scheduler.sendBy(
-          CoreProcess.open(
-                  db: path,
-                  user: userId,
-                  device: authClient.deviceId!,
-                  key: records.wrappingKey)
-              .then((core) => crypto.core = (this.core = core).ask),
-          authClient.ask);
+      final opening = coreOpening = CoreProcess.open(
+              db: path,
+              user: userId,
+              device: authClient.deviceId!,
+              key: records.wrappingKey)
+          .then((core) => crypto.core = (this.core = core).ask);
+      scheduler.sendBy(opening, authClient.ask);
     }
     await scheduler.start();
     chat = ChatService(
@@ -2320,6 +2320,12 @@ class _Harness {
       open: crypto!.open,
       applied: crypto!.applied,
       undecryptable: crypto!.requestResend,
+      core: coreOpening,
+      server: (path, body) {
+        if (failGroupFetch) throw const SocketException('offline');
+        return authClient.ask(path, body);
+      },
+      queued: scheduler.tickSoon,
     );
     await next.start();
     inbound = next;

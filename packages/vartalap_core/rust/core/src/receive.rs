@@ -14,6 +14,8 @@ pub struct Cx<'a, E> {
     pub now: i64,
     /// What is left to do once it is stored.
     pub effects: Vec<E>,
+    /// For the tester log.
+    pub log: Vec<String>,
 }
 
 impl<E> Cx<'_, E> {
@@ -91,14 +93,16 @@ impl<A: App> Store<A> {
             env: env.clone(),
             now,
             effects: vec![],
+            log: vec![],
         };
         apply(&mut self.app, &mut cx, open)?;
         if self.app.is_seen(&cx)? {
             resend::applied(&tx, &self.me, env)?;
         }
         self.app.finish(&mut cx)?;
-        let effects = cx.effects;
+        let Cx { effects, log, .. } = cx;
         tx.commit()?;
+        self.log.extend(log);
         Ok(effects)
     }
 }
@@ -112,6 +116,7 @@ fn apply<A: App, O: Into<Opened>>(
     if env.channel_id.is_empty() || env.op_id.is_empty() || env.payload.is_empty() {
         return Ok(());
     }
+    let op = format!("channel={} op_id={}", env.channel_id, env.op_id);
     let by_server = env.payload[0] == SERVER_EVENT;
     if env.ephemeral {
         if by_server {
@@ -134,10 +139,16 @@ fn apply<A: App, O: Into<Opened>>(
     if is_dm(&env.channel_id) {
         let sender = &env.sender_user;
         if sender.is_empty() || dm_channel(cx.me, sender) != env.channel_id {
+            cx.log.push(format!(
+                "InboundReceiver: dropping {op}, whose chat is not ours with its sender"
+            ));
             return Ok(());
         }
     } else if !app.knows_group(cx)? {
         // not ours to see, so there is nowhere to store it
+        cx.log.push(format!(
+            "InboundReceiver: dropping {op}, of an unknown group"
+        ));
         return Ok(());
     }
     // Opened before a chat is made: a group key never makes one.
@@ -150,6 +161,8 @@ fn apply<A: App, O: Into<Opened>>(
         Opening::Taken => Ok(()),
         Opening::Never => {
             if app.unopened(cx)? {
+                let line = format!("InboundReceiver: cannot decrypt {op}; asking for a re-send");
+                cx.log.push(line);
                 resend::ask_again(cx.db, cx.me, &env, cx.now)?;
             }
             Ok(())

@@ -121,9 +121,7 @@ class CoreSender {
       print(line);
     }
     if (_stopped) return;
-    if (turn['changed'] as bool) {
-      store.notifyChanged(const {'outbound_ops', 'messages', 'channels'});
-    }
+    store.notifyChanged({...(turn['changed'] as List).cast<String>()});
     if (turn['signedOut'] as bool) onAuthFailure();
     for (final asked in turn['questions'] as List) {
       unawaited(_ask(asked as Map<String, dynamic>));

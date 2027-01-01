@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' show max;
 import 'dart:typed_data';
 
@@ -14,6 +15,7 @@ import 'package:vartalap_transport/vartalap_transport.dart'
         uuidText;
 
 import 'clock.dart';
+import 'core_sender.dart' show AskCore, AskServer;
 import 'uuid7.dart';
 
 /// Public-profile fields needed to backfill a `contacts` row for a peer
@@ -165,6 +167,19 @@ class InboundReceiver {
   /// again. Not awaited: a lookup must not hold up the frames behind it.
   final void Function(String userId)? contactJoined;
 
+  /// The Rust core, once it has the account open: it receives then, in place
+  /// of everything here, and says what is left for the app to do
+  /// (rust/vartalap/src/running.rs). Frames wait for it to open. If it does
+  /// not, and for an op it fails on, [open] and the rest do it as before.
+  final Future<AskCore>? core;
+
+  /// Its questions to the server: a group this phone has no row for.
+  final AskServer? server;
+
+  /// The core queued something of its own: a re-send, or a request for one.
+  final void Function()? queued;
+
+  AskCore? _core;
   StreamSubscription<InboundEnvelope>? _sub;
   bool _running = false;
 
@@ -258,7 +273,13 @@ class InboundReceiver {
     this.resendOwnMessages,
     this.dmReadReceipts,
     this.contactJoined,
-  });
+    this.core,
+    this.server,
+    this.queued,
+  }) {
+    // [start] deals with one that does not open, which may be known before
+    core?.ignore();
+  }
 
   /// Subscribe to inbound pushes. Idempotent — re-calling after [stop]
   /// is supported and re-subscribes.
@@ -266,6 +287,16 @@ class InboundReceiver {
     if (_running) return;
     _running = true;
     _syncPointer = await store.syncPointer();
+    if (core case final core?) {
+      unawaited(_track(_chain = _chain.then((_) async {
+        try {
+          _core = await core;
+        } catch (e) {
+          // ignore: avoid_print
+          print('InboundReceiver: the core did not open: $e');
+        }
+      })));
+    }
     _sub = pushes.listen(
       (env) => _track(_chain = _chain.then((_) async {
             await (check?.call(this, env, () => _apply(env)) ?? _apply(env));
@@ -371,7 +402,7 @@ class InboundReceiver {
   Future<void> adoptGroups(Map<String, GroupRoster> groups) => _track(
         _chain = _chain.then((_) async {
           for (final MapEntry(:key, :value) in groups.entries) {
-            await _materializeGroup(key, value);
+            await _adopt(key, value);
           }
         }).catchError((Object e) {
           // ignore: avoid_print
@@ -379,7 +410,126 @@ class InboundReceiver {
         }),
       );
 
+  Future<void> _adopt(String channelId, GroupRoster group) async {
+    if (_core case final core?) {
+      try {
+        return await _told(await core({
+          'adopt': {
+            'channel': channelId,
+            'now': clock.nowMs(),
+            'group': {
+              'name': group.name,
+              'avatar_url': group.avatarUrl,
+              'roles': group.roles,
+              'created_at': group.createdAt,
+            },
+          }
+        }));
+      } catch (e) {
+        // ignore: avoid_print
+        print('InboundReceiver: the core: $e');
+      }
+    }
+    await _materializeGroup(channelId, group);
+  }
+
   Future<void> _apply(InboundEnvelope env) async {
+    if (!_running) return;
+    final core = _core;
+    if (core == null) return _applyHere(env);
+    Map<String, Object?>? answer;
+    while (true) {
+      final Map<String, dynamic> said;
+      try {
+        said = await core({
+          'receive': {
+            'op': env.opId,
+            'channel': env.channelId,
+            'user': env.senderUserId,
+            'device': env.senderDeviceId,
+            'peer': env.peer,
+            'payload': base64Encode(env.payload),
+            'ephemeral': env.ephemeral,
+            'ttl': env.ttlSec,
+            'flags': env.flags,
+            'at': env.serverTimestampMs,
+            'now': clock.nowMs(),
+            'readReceipts': dmReadReceipts?.call() ?? true,
+            'answer': answer,
+          }
+        });
+      } catch (e) {
+        // it changed nothing
+        // ignore: avoid_print
+        print('InboundReceiver: the core, op_id=${env.opId}: $e');
+        return _applyHere(env);
+      }
+      final path = said['ask'] as String?;
+      if (path == null) return _told(said, env);
+      if (answer != null) throw StateError('asked twice for $path');
+      // no answer throws through, as in [_fetchGroup]
+      final (status, body) = await server!(path, null);
+      answer = {'path': path, 'status': status, 'answer': base64Encode(body)};
+    }
+  }
+
+  /// What the core leaves for the app once it has stored [env], or a group.
+  Future<void> _told(Map<String, dynamic> said, [InboundEnvelope? env]) async {
+    for (final line in said['log'] as List) {
+      // ignore: avoid_print
+      print(line);
+    }
+    final changed = {...(said['changed'] as List).cast<String>()};
+    if (changed.isNotEmpty) store.notifyChanged(changed);
+    if (changed.contains('outbound_ops')) queued?.call();
+    for (final effect in said['effects'] as List) {
+      switch (effect) {
+        case ['new', final String channel]:
+          if (!_peerMessageCtrl.isClosed) _peerMessageCtrl.add(channel);
+        case ['media', final String channel, final String message]:
+          final attachments = (await store.fetchMessage(message))?.attachments;
+          if (attachments == null) break;
+          peerMessage?.call(channel, pb.ChatPayload.fromBuffer(attachments));
+        case ['unnamed', final String user]:
+          _resolveUnknownMembers([user]);
+        case [
+            'typing',
+            final String channel,
+            final String user,
+            final bool on,
+            final int at
+          ]:
+          if (_typingCtrl.isClosed) break;
+          _typingCtrl.add(TypingEvent(
+              channelId: channel, userId: user, isTyping: on, emittedAtMs: at));
+        // ponytail: seen already, so one cut off right here is not done again
+        case ['live', final String payload]:
+          await liveLocation?.call(
+              env!, pb.ChatPayload.fromBuffer(base64Decode(payload)));
+        case ['joined', final String user]:
+          contactJoined?.call(user);
+        case [
+            'askOwn',
+            final String channel,
+            final String peer,
+            final int since,
+            final int upTo
+          ]:
+          askOwnMessages?.call(channel, peer, since, upTo);
+        case [
+            'sendBack',
+            final String channel,
+            final String peer,
+            final int since,
+            final int upTo
+          ]:
+          resendOwnMessages?.call(peer, channel, since, upTo);
+      }
+    }
+  }
+
+  /// [_apply] by the Dart code.
+  Future<void> _applyHere(InboundEnvelope env) async {
     if (!_running) return;
     final channelId = env.channelId;
     final opId = env.opId;

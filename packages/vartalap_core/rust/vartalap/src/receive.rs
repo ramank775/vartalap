@@ -19,8 +19,8 @@ pub enum Effect {
     /// Something from someone else is new in this chat: a message to tell its
     /// author we have, or an invite. Both notify.
     New { channel: String },
-    /// With [`Vartalap::alone`]: a photo or video came that may go to the gallery
-    /// (Settings › Chats › Media visibility).
+    /// A photo or video came that may go to the gallery (Settings › Chats › Media
+    /// visibility).
     Media { channel: String, message: String },
     /// No name for this person yet: ask the server for their profile.
     Unnamed { user: String },
@@ -270,7 +270,7 @@ impl Receiving<'_, '_> {
                 let from = self.cx.env.sender_user.clone();
                 self.store_chat(chat, &from, self.cx.env.client_ms(), self.cx.env.server_ms)?;
                 if from != self.cx.me {
-                    if self.app.alone && chat.may_be_kept() {
+                    if chat.may_be_kept() {
                         let channel = channel.clone();
                         let message = chat.message.clone();
                         self.cx.effects.push(Effect::Media { channel, message });

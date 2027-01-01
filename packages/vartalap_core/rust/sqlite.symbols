@@ -30,6 +30,8 @@ sqlite3_mutex_free
 sqlite3_open_v2
 sqlite3_prepare_v3
 sqlite3_reset
+sqlite3_set_clientdata
 sqlite3_step
 sqlite3_threadsafe
 sqlite3_total_changes64
+sqlite3_update_hook

@@ -30,7 +30,7 @@ class CoreProcess {
         .listen((line) => _waiting
             .removeFirst()
             .complete(jsonDecode(line) as Map<String, dynamic>));
-    unawaited(stderr.addStream(_process.stderr));
+    _process.stderr.listen(stderr.add);
   }
 
   static Future<CoreProcess> open({

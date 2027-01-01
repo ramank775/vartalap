@@ -24,7 +24,7 @@ pub use turn::{Answer, Given, Question, Turn};
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use rusqlite;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -198,6 +198,8 @@ pub struct Store<A: App> {
     /// Whose keys the app is asking the server for.
     asking: BTreeSet<String>,
     log: Vec<String>,
+    /// The tables written to, as SQLite says.
+    changed: Arc<Mutex<BTreeSet<String>>>,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -250,7 +252,7 @@ impl<A: App> Store<A> {
     /// storage.
     pub fn open(path: &Path, user: &str, device: &str, key: [u8; 32], app: A) -> Result<Self> {
         // no CREATE: a missing file is the app's to make
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
@@ -269,6 +271,14 @@ impl<A: App> Store<A> {
                 known: A::SCHEMA,
             });
         }
+        let changed = Arc::new(Mutex::new(BTreeSet::new()));
+        let tables = changed.clone();
+        db.update_hook(Some(move |_, _: &str, table: &str, _| {
+            let mut tables = tables.lock().unwrap_or_else(PoisonError::into_inner);
+            if !tables.contains(table) {
+                tables.insert(table.to_string());
+            }
+        }))?;
         Ok(Store {
             db,
             me: Arc::new(Me {
@@ -281,7 +291,14 @@ impl<A: App> Store<A> {
             sending: Default::default(),
             asking: Default::default(),
             log: vec![],
+            changed,
         })
+    }
+
+    /// The tables changed since the last time, for what is on screen.
+    pub fn take_changed(&mut self) -> Vec<String> {
+        let mut changed = self.changed.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *changed).into_iter().collect()
     }
 
     /// The app at its own tables. [work] gets this phone's user too.
