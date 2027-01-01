@@ -2,8 +2,9 @@
 //! against the Dart receiver (packages/vartalap_sync/test/rust_check.dart). The
 //! op is JSON on stdin; what is left for the app to do comes out.
 
+use courier::{Envelope, Error, Opening, Result};
 use serde_json::{json, Value};
-use vartalap_store::{Effect, Envelope, Error, Group, Opening, Result, Roster, Store};
+use vartalap_core::{adopt_group, queue_receipts, Effect, Group, Roster, Store, Vartalap};
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().into()
@@ -34,46 +35,53 @@ fn main() {
         Value::Null => [0; 32],
         key => bytes(key).try_into().unwrap(),
     };
-    let mut store = Store::open(path.as_ref(), &user, &text(&job["device"]), key).unwrap();
-    store.read_receipts = job["read_receipts"].as_bool().unwrap();
+    let mut app = Vartalap {
+        read_receipts: job["read_receipts"].as_bool().unwrap(),
+        ..Default::default()
+    };
     for asked in job["asked"].as_array().unwrap() {
         let key = (text(&asked[0]), text(&asked[1]));
         let times = (asked[2].as_i64().unwrap(), asked[3].as_i64().unwrap());
-        store.asked.insert(key, times);
+        app.asked.insert(key, times);
     }
     let now = job["now"].as_i64().unwrap();
+    // what the server says of any group that is asked about
     let group = match &job["group"] {
-        Value::Null => Group::NotAsked,
-        Value::Bool(_) => Group::Gone,
-        group => Group::Is(roster(group)),
+        Value::Null => None,
+        Value::Bool(_) => Some(Group::Gone),
+        group => Some(Group::Is(roster(group))),
     };
     let sealed = !job["key"].is_null();
+    let mut store = Store::open(path.as_ref(), &user, &text(&job["device"]), key, app).unwrap();
     let answer = if let Some(channel) = job["receipts"].as_str() {
         let read = job["read"].as_bool().unwrap();
-        store.queue_receipts(channel, read, now).map(|_| vec![])
-    } else if let (Some(channel), Group::Is(roster)) = (job["adopt"].as_str(), &group) {
-        store.adopt_group(channel, roster, now)
+        let queued =
+            store.with(|app, db, me| queue_receipts(db, me, app.read_receipts, channel, read, now));
+        queued.map(|_| vec![])
+    } else if let (Some(channel), Some(Group::Is(roster))) = (job["adopt"].as_str(), &group) {
+        store.with(|_, db, me| adopt_group(db, me, channel, roster, now))
     } else {
-        receive(&mut store, &job["env"], &group, now, sealed)
+        match (receive(&mut store, &job["env"], now, sealed), group) {
+            (Err(Error::Ask(path)), Some(group)) => {
+                let id = path.rsplit('/').next().unwrap();
+                store.app.groups.insert(id.into(), group);
+                receive(&mut store, &job["env"], now, sealed)
+            }
+            (answer, _) => answer,
+        }
     };
     let answer = match answer {
         Ok(effects) => {
             let effects: Vec<_> = effects.iter().map(|e| format!("{e:?}")).collect();
             json!({ "effects": effects })
         }
-        Err(Error::UnknownGroup(id)) => json!({ "unknown_group": id }),
+        Err(Error::Ask(path)) => json!({ "unknown_group": path.rsplit('/').next() }),
         Err(why) => json!({ "error": why.to_string() }),
     };
     println!("{answer}");
 }
 
-fn receive(
-    store: &mut Store,
-    env: &Value,
-    group: &Group,
-    now: i64,
-    sealed: bool,
-) -> Result<Vec<Effect>> {
+fn receive(store: &mut Store, env: &Value, now: i64, sealed: bool) -> Result<Vec<Effect>> {
     let env = Envelope {
         op_id: text(&env["op"]),
         channel_id: text(&env["channel"]),
@@ -87,14 +95,14 @@ fn receive(
         server_ms: env["at"].as_i64().unwrap(),
     };
     if sealed {
-        return store.receive(&env, group, now);
+        return store.receive(&env, now);
     }
     // the other tests send payloads that are not sealed
-    let as_is = |_: &_, env: &Envelope, _: &mut _| {
+    let as_is = |_: &_, _: &_, env: &Envelope| {
         Ok(Opening::Read {
             payload: env.payload.clone(),
             retry_of: String::new(),
         })
     };
-    store.receive_with(&env, group, now, as_is)
+    store.receive_with(&env, now, as_is)
 }

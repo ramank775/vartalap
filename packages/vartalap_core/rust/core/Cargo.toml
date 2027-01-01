@@ -1,21 +1,22 @@
 [package]
-name = "vartalap-core"
+name = "courier"
 version = "0.1.0"
 edition = "2021"
 publish = false
 license = "GPL-3.0-only"
-description = "What the app calls: the library the phone loads"
-
-[lib]
-name = "vartalap_core"
-crate-type = ["cdylib", "rlib"]
+description = "The core: encrypted messages between people's phones over our chat server, whatever is in them. An app puts its own on top (courier::App)"
 
 [dependencies]
 base64 = "0.22"
+getrandom = "0.4"
 prost = "0.14"
+# Never `bundled`: the app has its own libsqlite3.so, and two copies of SQLite
+# in one process break each other's file locks.
+rusqlite = "0.44"
 serde_json = "1"
-vartalap-store = { path = "../store" }
+sha2 = "0.11"
+uuid = "1"
+vartalap-crypto = { path = "../crypto" }
 
-# Android's calls; built on Linux too, so that CI checks it.
-[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
-jni = "0.22"
+[build-dependencies]
+prost-build = "0.14"

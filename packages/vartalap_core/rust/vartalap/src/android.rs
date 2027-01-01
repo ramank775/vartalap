@@ -4,9 +4,10 @@ use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::{errors, jni_sig, jni_str, Env, EnvUnowned, JValue};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use vartalap_store::{Store, Unread};
 
-use crate::wake::{self, Answer, End, Host};
+use courier::wake::{self, Answer, End, Host};
+
+use crate::{to_json, Shown, Store, Vartalap};
 
 /// `Core.wake(account, key, host)`: a push wake ([`wake::run`]). [account] is
 /// JSON: `db`, `user`, `device`, `readReceipts`, `shown`, `assets`. Its answer
@@ -24,35 +25,38 @@ pub extern "system" fn Java_com_one9x_vartalap_Core_wake<'a>(
         let account = account.to_string();
         let key = env.convert_byte_array(&key)?;
         let end = match open(&account, &key) {
-            Ok((mut store, account)) => {
-                let text = |name: &str| account[name].as_str().unwrap_or_default();
+            Ok(mut store) => {
                 let mut host = Phone { env, host: &host };
-                wake::run(
-                    &mut store,
-                    &mut host,
-                    text("shown"),
-                    text("assets").as_ref(),
-                )
+                match wake::run(&mut store, &mut host) {
+                    End::Done => json!({ "done": store.app.media }),
+                    End::App(why) => json!({ "app": why }),
+                }
             }
-            Err(why) => End::App(why),
-        };
-        let end = match end {
-            End::Done { media } => json!({ "done": media }),
-            End::App(why) => json!({ "app": why }),
+            Err(why) => json!({ "app": why }),
         };
         JString::from_str(env, end.to_string())
     })
     .resolve::<errors::ThrowRuntimeExAndDefault>()
 }
 
-fn open(account: &str, key: &[u8]) -> Result<(Store, Value), String> {
+fn open(account: &str, key: &[u8]) -> Result<Store, String> {
     let account: Value = serde_json::from_str(account).map_err(|why| why.to_string())?;
     let text = |name: &str| account[name].as_str().ok_or(format!("no {name}"));
     let key = key.try_into().map_err(|_| "not a key")?;
-    let store = Store::open(text("db")?.as_ref(), text("user")?, text("device")?, key);
-    let mut store = store.map_err(|why| why.to_string())?;
-    store.read_receipts = account["readReceipts"] != false;
-    Ok((store, account))
+    let app = Vartalap {
+        read_receipts: account["readReceipts"] != false,
+        shown: text("shown")?.into(),
+        assets: text("assets")?.into(),
+        ..Default::default()
+    };
+    let store = Store::open(
+        text("db")?.as_ref(),
+        text("user")?,
+        text("device")?,
+        key,
+        app,
+    );
+    store.map_err(|why| why.to_string())
 }
 
 /// Kotlin's `Core.Host`.
@@ -98,7 +102,7 @@ fn bytes(env: &mut Env, array: JObject) -> errors::Result<Vec<u8>> {
     env.convert_byte_array(&array)
 }
 
-impl Host for Phone<'_, '_> {
+impl Host<Shown> for Phone<'_, '_> {
     fn now(&self) -> i64 {
         let since = SystemTime::now().duration_since(UNIX_EPOCH);
         since.unwrap_or_default().as_millis() as i64
@@ -122,8 +126,9 @@ impl Host for Phone<'_, '_> {
         })
     }
 
-    fn show(&mut self, unread: &Unread, unexplained: bool) {
-        let shown = json!({ "unread": wake::to_json(unread), "unexplained": unexplained });
+    fn show(&mut self, shown: &Shown) {
+        let unread = to_json(&shown.unread);
+        let shown = json!({ "unread": unread, "unexplained": shown.unexplained });
         self.call(|env, host| {
             let shown = JString::from_str(env, shown.to_string())?;
             let (name, sig) = (jni_str!("show"), jni_sig!("(Ljava/lang/String;)V"));

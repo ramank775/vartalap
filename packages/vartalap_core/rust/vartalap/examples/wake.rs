@@ -5,9 +5,9 @@
 use std::io::{stdin, stdout, BufRead, Write};
 
 use base64::{prelude::BASE64_STANDARD, Engine};
+use courier::wake::{run, Answer, End, Host};
 use serde_json::{json, Value};
-use vartalap_core::wake::{run, to_json, Answer, End, Host};
-use vartalap_store::{Store, Unread};
+use vartalap_core::{to_json, Shown, Store, Vartalap};
 
 struct Pipe {
     now: i64,
@@ -35,7 +35,7 @@ impl Pipe {
     }
 }
 
-impl Host for Pipe {
+impl Host<Shown> for Pipe {
     fn now(&self) -> i64 {
         self.now
     }
@@ -48,8 +48,9 @@ impl Host for Pipe {
         self.fetch(json!({ "ops": body }))
     }
 
-    fn show(&mut self, unread: &Unread, unexplained: bool) {
-        self.ask(json!({ "show": to_json(unread), "unexplained": unexplained }));
+    fn show(&mut self, shown: &Shown) {
+        let unread = to_json(&shown.unread);
+        self.ask(json!({ "show": unread, "unexplained": shown.unexplained }));
     }
 
     fn log(&mut self, line: &str) {
@@ -71,25 +72,19 @@ fn main() {
         now: job["now"].as_i64().unwrap(),
     };
     let path = text("db");
-    let end = match Store::open(
-        path.as_ref(),
-        &text("user"),
-        &text("device"),
-        key.try_into().unwrap(),
-    ) {
-        Ok(mut store) => {
-            store.read_receipts = job["read_receipts"].as_bool().unwrap();
-            run(
-                &mut store,
-                &mut host,
-                &text("shown"),
-                text("assets").as_ref(),
-            )
-        }
-        Err(why) => End::App(why.to_string()),
+    let app = Vartalap {
+        read_receipts: job["read_receipts"].as_bool().unwrap(),
+        shown: text("shown"),
+        assets: text("assets").into(),
+        ..Default::default()
     };
-    match end {
-        End::Done { media } => println!("{}", json!({ "done": media })),
-        End::App(why) => println!("{}", json!({ "app": why })),
-    }
+    let key = key.try_into().unwrap();
+    let end = match Store::open(path.as_ref(), &text("user"), &text("device"), key, app) {
+        Ok(mut store) => match run(&mut store, &mut host) {
+            End::Done => json!({ "done": store.app.media }),
+            End::App(why) => json!({ "app": why }),
+        },
+        Err(why) => json!({ "app": why.to_string() }),
+    };
+    println!("{end}");
 }

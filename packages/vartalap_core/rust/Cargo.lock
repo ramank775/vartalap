@@ -273,6 +273,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "courier"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "getrandom 0.4.4",
+ "prost",
+ "prost-build",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "uuid",
+ "vartalap-crypto",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1830,14 +1845,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "vartalap-core"
+name = "vartalap"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "courier",
  "jni",
  "prost",
+ "prost-build",
  "serde_json",
- "vartalap-store",
+ "uuid",
 ]
 
 [[package]]
@@ -1859,21 +1876,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "uuid",
-]
-
-[[package]]
-name = "vartalap-store"
-version = "0.1.0"
-dependencies = [
- "base64",
- "getrandom 0.4.4",
- "prost",
- "prost-build",
- "rusqlite",
- "serde_json",
- "sha2",
- "uuid",
- "vartalap-crypto",
 ]
 
 [[package]]

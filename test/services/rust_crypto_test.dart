@@ -407,6 +407,9 @@ void main() {
         type: pb.ChatPayloadType.TYPE_MESSAGE_CREATE,
         messageId: List.filled(16, 7),
         body: 'hello');
+    // the flag after it, as the Vartalap package adds it (its own test holds
+    // it to these bytes)
+    final flagged = [...sent.writeToBuffer(), 0x80, 5, 1];
     for (final group in [false, true]) {
       if (group) {
         final key = rust.env('', to: bob.user, payload: await rust.groupKey());
@@ -415,12 +418,11 @@ void main() {
                 .payload,
             isEmpty);
       }
-      final env = rust.env('',
-          to: group ? '' : bob.user, payload: sent.writeToBuffer());
+      final env = rust.env('', to: group ? '' : bob.user, payload: flagged);
       final sealed =
           group ? await rust.sealGroup(env) : await rust.seal(bob.user, env);
       final got = (await bob.open(_with(env, sealed))).payload;
-      expect(got, [...sent.writeToBuffer(), 0x80, 5, 1], reason: 'the flag');
+      expect(got, flagged);
       final read = pb.ChatPayload.fromBuffer(got);
       expect(read.body, 'hello');
       expect(read.type, sent.type);

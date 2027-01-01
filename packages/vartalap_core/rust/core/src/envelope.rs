@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::proto::wire;
+use crate::wire;
 
 /// The Dart `InboundEnvelope`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -108,6 +108,11 @@ pub fn user_bytes(user: &str) -> Vec<u8> {
         .ok()
         .filter(|_| user.len() == 9);
     id.map_or(vec![], |id| id.to_be_bytes()[3..].to_vec())
+}
+
+/// An id of 16 bytes as text.
+pub fn id_text(bytes: &[u8]) -> Option<String> {
+    Uuid::from_slice(bytes).ok().map(|id| id.to_string())
 }
 
 fn user_text(bytes: &[u8]) -> Option<String> {

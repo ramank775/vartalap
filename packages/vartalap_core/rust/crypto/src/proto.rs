@@ -214,10 +214,3 @@ pub struct DeviceList {
     #[prost(message, repeated, tag = "3")]
     pub devices: Vec<DeviceEntry>,
 }
-
-/// The one field of `ChatPayload` that is ours to write and read.
-#[derive(Clone, PartialEq, Message)]
-pub struct QuantumFlag {
-    #[prost(bool, tag = "80")]
-    pub accepts_quantum: bool,
-}

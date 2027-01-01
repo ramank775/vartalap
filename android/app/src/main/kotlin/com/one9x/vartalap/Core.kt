@@ -2,7 +2,7 @@ package com.one9x.vartalap
 
 import androidx.annotation.Keep
 
-/** The app's core in Rust: packages/vartalap_core/rust/core/src/android.rs. */
+/** The app's core in Rust: packages/vartalap_core/rust/vartalap/src/android.rs. */
 object Core {
     /** False on a phone that cannot load it; the app then does all of it. */
     val loaded: Boolean by lazy {

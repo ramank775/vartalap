@@ -1,10 +1,10 @@
 //! Messages and what is done to them: edits, deletes, reactions, answers to an
 //! event, receipts. The inbound writers of the Dart `ChatStore`.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use courier::rusqlite::{params, Connection, OptionalExtension};
 
-use crate::envelope::made_ms;
-use crate::Result;
+use courier::made_ms;
+use courier::Result;
 
 /// Stands for a message this phone could not decrypt, until its re-send.
 pub const UNDECRYPTED: &str = "application/x-vartalap-undecrypted";
@@ -162,7 +162,7 @@ fn parked(db: &Connection, message: &str) -> Result<Vec<Targeted>> {
             made_ms: None,
         })
     })?;
-    Ok(ops.collect::<rusqlite::Result<_>>()?)
+    Ok(ops.collect::<courier::rusqlite::Result<_>>()?)
 }
 
 /// Applies [op] if its sender may (§6a.4), or keeps it until its message is
