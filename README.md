@@ -57,8 +57,10 @@ SDK 36.
 
 ## Build and run
 
-Needs Flutter (CI uses 3.47.9, stable channel) and the Android SDK with
-Java 17. Debug and release builds both sign with the keystore named in
+Needs Flutter (CI uses 3.47.9, stable channel), the Android SDK with an NDK
+and Java 17, and for the core in Rust (`packages/vartalap_core`)
+[rustup](https://rustup.rs), which fetches the right compiler by itself, and
+`protoc`. Debug and release builds both sign with the keystore named in
 `android/key.properties` (`storePassword`, `keyPassword`, `keyAlias`,
 `storeFile`; not in git), so create one for your own key.
 

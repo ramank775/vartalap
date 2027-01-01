@@ -130,23 +130,25 @@ void main() {
       expect(await bodies(b, dm), ['you too']);
     });
 
-    test(
-        'a group the server cannot be asked about now: the app goes on from '
-        'there, and what came before it is kept and receipted', () async {
-      await a.write(dm, 'first');
-      await a.wakeDart(server);
-      await a.write(kGroup, 'then');
-      await a.wakeDart(server);
-      server.faults.addAll([null, Fault.lost]); // the page, then the group
-      final wake = await b.wakeRust(server);
-      expect(wake.app, isNotNull);
-      expect(await bodies(b, dm), ['first']);
-      expect(await b.rows('outbound_ops'), hasLength(1),
-          reason: 'its receipt, which the app sends');
-      await b.wakeDart(server);
-      expect(await bodies(b, kGroup), ['then']);
-      expect(receipts(alice), 2);
-    });
+    for (final fault in [Fault.lost, Fault.broken, Fault.nonsense]) {
+      test(
+          'a group the server cannot be asked about now ($fault): the app goes on from there, and what came before it is kept and receipted',
+          () async {
+        await a.write(dm, 'first');
+        await a.wakeDart(server);
+        await a.write(kGroup, 'then');
+        await a.wakeDart(server);
+        server.faults.addAll([null, fault]); // the page, then the group
+        final wake = await b.wakeRust(server);
+        expect(wake.app, isNotNull);
+        expect(await bodies(b, dm), ['first']);
+        expect(await b.rows('outbound_ops'), hasLength(1),
+            reason: 'its receipt, which the app sends');
+        await b.wakeDart(server);
+        expect(await bodies(b, kGroup), ['then']);
+        expect(receipts(alice), 2);
+      });
+    }
 
     test('many pages, and one whose ops all have one time', () async {
       for (var i = 0; i < 11; i++) {

@@ -65,6 +65,24 @@ emulator): Android starts the process 29, the Flutter engine 64, our own start
 until the first request 42, fetch and store 46. A phone's secure storage is a
 separate chip and its processor is slower, so its shares will differ.
 
+## The same emulator, without Flutter (1 Jan 2027, release build)
+
+App closed, its process killed before each of 6 messages; medians of the 5 after
+the first, ms. "Before" is the same build with Tester mode's Fast delivery off.
+
+| Step | Before | Without Flutter |
+|---|---|---|
+| Process start to our code | 138 | 47 |
+| Open the chats (and read the keys) | 15 | 11 |
+| Fetch | 6 | 5 |
+| Decrypt and store | 45 | 4 |
+| Make the receipt | 26 | 5 |
+| Send the receipt | 6 | 10 |
+| **The phone's part, added up** | **236** | **82** |
+
+Six messages are few; they show where the time went, not how long a phone takes.
+
 ## Still to measure
 
-The four cases on a real phone with build 109, on Wi-Fi and on mobile data.
+The four cases on a real phone with build 109, on Wi-Fi and on mobile data, with
+Fast delivery on and off. `tick_times.py` lists the two apart.
