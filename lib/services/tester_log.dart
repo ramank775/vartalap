@@ -5,9 +5,10 @@
 /// own `debugPrint`/`print` and the packages', through [zoned]), uncaught
 /// errors, the socket and network states, app lifecycle and push wakes go
 /// to `<support dir>/tester-logs/log-0.txt`, rolled over to `log-1.txt`
-/// at [maxBytes], so at most two of them. Each line is scrubbed of phone
-/// numbers and keys first. No log point carries message text, captions or
-/// file names. Off deletes the files.
+/// at [maxBytes], so at most two of them, and no line stays for much more
+/// than two weeks ([trim]). Each line is scrubbed of phone numbers and keys
+/// first. No log point carries message text, captions or file names. Off
+/// deletes the files.
 library vartalap.services.tester_log;
 
 import 'dart:async';
@@ -33,6 +34,9 @@ class TesterLog {
 
   /// Where `log-0.txt` rolls over.
   final int maxBytes;
+
+  /// What [trim] calls old.
+  static const maxAge = Duration(days: 7);
 
   /// Settings shows it; [add] writes only while it is true.
   final enabled = ValueNotifier<bool>(false);
@@ -64,6 +68,7 @@ class TesterLog {
       return platform?.call(error, stack) ?? false;
     };
     if (engine == 'app') {
+      log.trim();
       // the binding keeps it
       AppLifecycleListener(
           onStateChange: (state) => log.add('lifecycle', state.name));
@@ -121,6 +126,35 @@ class TesterLog {
         '${DateTime.now().toUtc().toIso8601String()} [$engine/$tag] $text\n',
         mode: FileMode.append,
       );
+    } catch (_) {}
+  }
+
+  /// At each start of the app: a log that began over [maxAge] ago rolls over
+  /// whatever its size, one that ended that long ago goes, and so does the
+  /// copy [export] made, after a day for the email app to read it. Whole
+  /// files only: another engine may be writing.
+  void trim() {
+    try {
+      final now = DateTime.now();
+      bool endedBefore(File f, Duration age) =>
+          f.existsSync() && f.lastModifiedSync().isBefore(now.subtract(age));
+      final previous = File('${dir.path}/log-1.txt');
+      if (endedBefore(previous, maxAge)) previous.deleteSync();
+      final copy = File('${dir.path}/vartalap-log.txt');
+      if (endedBefore(copy, const Duration(days: 1))) copy.deleteSync();
+      final current = File('${dir.path}/log-0.txt');
+      if (!current.existsSync()) return;
+      final file = current.openSync();
+      final String start;
+      try {
+        start = String.fromCharCodes(file.readSync(32));
+      } finally {
+        file.closeSync();
+      }
+      final began = DateTime.tryParse(start.split(' ').first);
+      if (began != null && began.isBefore(now.subtract(maxAge))) {
+        current.renameSync(previous.path);
+      }
     } catch (_) {}
   }
 

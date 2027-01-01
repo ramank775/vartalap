@@ -115,6 +115,45 @@ void main() {
     expect(numbers, [...numbers]..sort());
   });
 
+  test('old lines go by themselves, and so does the copy that was sent', () {
+    final now = DateTime.now().toUtc();
+    File file(String name) => File('${dir.path}/$name');
+    void write(String name, {required int began, required int ended}) {
+      DateTime ago(int days) => now.subtract(Duration(days: days));
+      file(name)
+        ..writeAsStringSync('${ago(began).toIso8601String()} [app/t] first\n'
+            '${ago(ended).toIso8601String()} [app/t] last\n')
+        ..setLastModifiedSync(ago(ended));
+    }
+
+    Set<String> left() =>
+        dir.listSync().map((f) => f.uri.pathSegments.last).toSet();
+    final log = TesterLog(dir)..enabled.value = true;
+
+    write('log-1.txt', began: 9, ended: 6);
+    write('log-0.txt', began: 6, ended: 0);
+    write('vartalap-log.txt', began: 9, ended: 0);
+    log.trim();
+    expect(left(), {'log-1.txt', 'log-0.txt', 'vartalap-log.txt'},
+        reason: 'nothing is old, and the email app may still read the copy');
+
+    write('log-1.txt', began: 20, ended: 9);
+    write('log-0.txt', began: 9, ended: 0);
+    write('vartalap-log.txt', began: 20, ended: 2);
+    final kept = file('log-0.txt').readAsStringSync();
+    log.trim();
+    expect(left(), {'log-1.txt'});
+    expect(file('log-1.txt').readAsStringSync(), kept,
+        reason: 'what was written last week is still there to send');
+    log.add('t', 'today');
+    expect(log.export()!.readAsStringSync(), allOf(startsWith(kept), contains('today')));
+
+    write('log-1.txt', began: 20, ended: 8);
+    file('log-0.txt').writeAsStringSync('not a line of ours');
+    log.trim();
+    expect(left(), {'log-0.txt', 'vartalap-log.txt'});
+  });
+
   test('off deletes the log, and there is nothing to send', () async {
     final log = TesterLog(Directory('${dir.path}/tester-logs'));
     expect(log.export(), isNull);
