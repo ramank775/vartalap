@@ -1,6 +1,7 @@
 //! What the running app has the core do, as JSON in and out.
 
 use base64::{prelude::BASE64_STANDARD, Engine};
+use courier::crypto::OnceKey;
 use courier::wake::Wakes;
 use courier::wire::{Ack, AckOutcome};
 use courier::{Answer, Envelope, Error, Given, Question};
@@ -28,6 +29,11 @@ use crate::{adopt_group, Effect, Roster, Store};
 /// `adopt`, a `channel` and its `group` as the server lists it, and `now`: the
 /// same comes back.
 ///
+/// `keys`, with `now`: this phone's own, made or renewed first if need be, as the
+/// `upload` that `PUT /v3.0/keys/me` takes; with `more`, further ones for a single
+/// use. `safetyNumber`, a user: the `number` to compare with them, or null.
+/// `forgetSent` has `before` and `now` ([`courier::Store::forget_sent`]).
+///
 /// `typing` has an `op`, a `channel` and its `payload` (base64). Back comes the
 /// `sealed` one, or null if it is not to go.
 pub fn ask(store: &mut Store, ask: &Value) -> Result<Value, String> {
@@ -44,6 +50,18 @@ pub fn ask(store: &mut Store, ask: &Value) -> Result<Value, String> {
         let effects = store.with(|_, db, me| adopt_group(db, me, channel, &group, now));
         return Ok(told(store, effects.map_err(|why| why.to_string())?));
     }
+    if let Some(of) = ask.get("keys") {
+        return keys(store, of);
+    }
+    if let Some(user) = ask["safetyNumber"].as_str() {
+        let number = store.safety_number(user).map_err(|why| why.to_string())?;
+        return Ok(json!({ "number": number }));
+    }
+    if let Some(of) = ask.get("forgetSent") {
+        let time = |name: &str| of[name].as_i64().ok_or(format!("no {name}"));
+        let done = store.forget_sent(time("before")?, time("now")?);
+        return done.map(|()| json!({})).map_err(|why| why.to_string());
+    }
     let Some(typing) = ask.get("typing") else {
         return Err("not something the core does".into());
     };
@@ -53,6 +71,25 @@ pub fn ask(store: &mut Store, ask: &Value) -> Result<Value, String> {
         .seal_passing(text("op")?, text("channel")?, &payload)
         .map_err(|why| why.to_string())?;
     Ok(json!({ "sealed": sealed.map(|sealed| BASE64_STANDARD.encode(sealed)) }))
+}
+
+fn keys(store: &mut Store, of: &Value) -> Result<Value, String> {
+    let now = of["now"].as_i64().ok_or("no now")?;
+    let (ours, once) = store
+        .own_keys(now, of["more"] == true)
+        .map_err(|why| why.to_string())?;
+    let base64 = |bytes: &[u8]| BASE64_STANDARD.encode(bytes);
+    let key = |(id, key): &OnceKey| json!({ "id": id, "publicKey": base64(key) });
+    Ok(json!({ "upload": {
+        "identityKey": base64(&ours.identity),
+        "registrationId": ours.registration_id,
+        "signedPreKey": {
+            "id": ours.signed_pre_key_id,
+            "publicKey": base64(&ours.signed_pre_key),
+            "signature": base64(&ours.signature),
+        },
+        "preKeys": once.iter().map(key).collect::<Vec<_>>(),
+    }}))
 }
 
 fn receive(store: &mut Store, op: &Value) -> Result<Value, String> {

@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::{prelude::BASE64_STANDARD, Engine};
 use serde_json::{json, Value};
 
-use crate::{job, online, running, Store};
+use crate::{files, job, online, running, Store};
 
 /// The accounts that are open, by number: the app's, and that of a Flutter that
 /// runs in the background beside it.
@@ -25,8 +26,9 @@ fn open_ones() -> MutexGuard<'static, BTreeMap<u64, Arc<Mutex<Store>>>> {
 /// Does what the JSON at [ask], [len] bytes, says, and waits for the database:
 /// not for the thread that draws. `open`, an account, answers with its `phone`;
 /// `close` ends that; `fetch` is [`online::fetch`]'s, which waits for the network
-/// beside the others; the rest, with a `phone`, is [`running::ask`]'s. The answer
-/// is JSON too, `{"error": why}` if it went wrong, and goes to
+/// beside the others; the rest, with a `phone`, is [`running::ask`]'s. What is done
+/// to [`files`] needs none: `seal` and `unseal`, `from` one `to` another, and
+/// `keyOf`, its path. The answer is JSON too, `{"error": why}` if it went wrong, and goes to
 /// [`vartalap_core_free`].
 ///
 /// # Safety
@@ -60,6 +62,25 @@ fn answer(ask: &[u8]) -> Result<Value, String> {
         let phone = NEXT.fetch_add(1, Ordering::Relaxed);
         open_ones().insert(phone, store);
         return Ok(json!({ "phone": phone }));
+    }
+    let (path, base64) = (
+        |of: &Value| of.as_str().map(PathBuf::from).ok_or("no path"),
+        |bytes: &[u8]| BASE64_STANDARD.encode(bytes),
+    );
+    let why = |why: std::io::Error| why.to_string();
+    if let Some(of) = ask.get("seal") {
+        let (key, md5) = files::seal(&path(&of["from"])?, &path(&of["to"])?).map_err(why)?;
+        return Ok(json!({ "key": base64(&key), "md5": base64(&md5) }));
+    }
+    if let Some(of) = ask.get("unseal") {
+        let key = BASE64_STANDARD.decode(of["key"].as_str().unwrap_or_default());
+        let key = key.map_err(|_| "not a key")?;
+        files::open(&key, &path(&of["from"])?, &path(&of["to"])?).map_err(why)?;
+        return Ok(json!({}));
+    }
+    if let Some(of) = ask.get("keyOf") {
+        let key = files::key_of(&path(of)?).map_err(why)?;
+        return Ok(json!({ "key": base64(&key) }));
     }
     let phone = ask["phone"].as_u64().ok_or("no phone")?;
     if ask["close"] == true {

@@ -59,9 +59,9 @@ class CoreProcess {
   Future<Map<String, dynamic>> fetch(Map<String, Object?> of) =>
       ask({'fetch': of});
 
-  /// What Kotlin has the same process do (`NativeWake.fetch`).
-  Future<Map<String, dynamic>> job(Map<String, Object?> account) =>
-      _ask(account);
+  /// What needs no open account ([Core.now]), or a `job` that Kotlin has the same
+  /// process do (`NativeWake.fetch`).
+  Future<Map<String, dynamic>> now(Map<String, Object?> what) => _ask(what);
 
   Future<Map<String, dynamic>> _ask(Map<String, Object?> what) async {
     final answer = Completer<Map<String, dynamic>>();

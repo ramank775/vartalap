@@ -368,8 +368,18 @@ class AppServices {
     LiveLocation.instance = LiveLocation(
         store: store, selfUserId: userId, tick: scheduler.tickSoon);
     // The server keeps an envelope 30 days; so does the re-send log.
-    unawaited(crypto.crypto.forgetSentBefore(
-        DateTime.now().subtract(const Duration(days: 30)).millisecondsSinceEpoch));
+    final now = DateTime.now();
+    final monthAgo =
+        now.subtract(const Duration(days: 30)).millisecondsSinceEpoch;
+    unawaited(core
+        .then((core) => core.ask({
+              'forgetSent': {
+                'before': monthAgo,
+                'now': now.millisecondsSinceEpoch,
+              }
+            }))
+        .then((_) {},
+            onError: (Object _) => crypto.crypto.forgetSentBefore(monthAgo)));
     scheduler.authFailures.listen(_authFailures.add);
     await scheduler.start();
     _userId = userId;
@@ -438,9 +448,21 @@ class AppServices {
       return;
     }
     try {
-      await ensureKeysPublished(store.db, records, authClient);
+      await ensureKeysPublished(store.db, records, authClient, core: _ownKeys);
     } catch (e) {
       debugPrint('Key publish failed: $e');
+    }
+  }
+
+  Future<E2eeKeyUpload?> _ownKeys({required bool more}) async {
+    try {
+      final said = await (await _core!).ask({
+        'keys': {'now': DateTime.now().millisecondsSinceEpoch, 'more': more}
+      });
+      return E2eeKeyUpload.fromJson(said['upload'] as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('Keys without the core: $e');
+      return null;
     }
   }
 

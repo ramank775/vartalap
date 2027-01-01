@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart'
     show ValueNotifier, listEquals, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartalap/services/asset_cache.dart';
+import 'package:vartalap/services/attachment_files.dart';
 import 'package:vartalap/services/timeline_client.dart';
 import 'package:vartalap/services/album_client.dart';
 import 'dart:isolate';
@@ -47,7 +48,7 @@ Future<({Uint8List key, String sealed, Uint8List md5})> _sealOffThread(
         String path) =>
     Isolate.run(() {
       final sealed = '$path.sealed';
-      final (:key, :md5) = sealAttachmentFile(path, sealed);
+      final (:key, :md5) = sealFile(path, sealed);
       return (key: key, sealed: sealed, md5: md5);
     });
 
@@ -203,7 +204,7 @@ class ChatService with TimelineService, AlbumService {
   /// The safety number to compare with [peerUserId] (decision 184), null
   /// until a message has gone between the two phones.
   Future<String?> safetyNumber(String peerUserId) async =>
-      crypto?.crypto.safetyNumber(peerUserId);
+      crypto?.safetyNumber(peerUserId);
 
   final ChatStore _store;
   final SyncScheduler _scheduler;
@@ -2361,7 +2362,7 @@ class ChatService with TimelineService, AlbumService {
       network: _wsTransport,
       onUploaded: _onAssetUploaded,
       onProgress: assets.reportUpload,
-      // Off the UI isolate: about 40 ms a MB in pure Dart.
+      // Off the UI isolate: in Dart it takes about 40 ms a MB.
       seal: _sealOffThread,
     );
   }

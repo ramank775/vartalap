@@ -170,7 +170,7 @@ void main() {
     tearDown(() => core.close());
 
     /// What Android does as the app is opened, before Flutter.
-    Future<void> opening({int? port}) => core.job({
+    Future<void> opening({int? port}) => core.now({
           ...online(port: port),
           'job': 'fetch',
           'db': b.path,

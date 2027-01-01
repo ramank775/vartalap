@@ -5,6 +5,7 @@
 pub mod android;
 mod channels;
 pub mod dart;
+mod files;
 mod live;
 #[macro_use]
 mod messages;

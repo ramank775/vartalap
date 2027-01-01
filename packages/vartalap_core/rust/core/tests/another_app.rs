@@ -120,11 +120,12 @@ impl Phone {
         .unwrap();
         let device = format!("0190aaaa-0000-4000-8000-0000000000{number:02x}");
         let mut store = Store::open(&path, user, &device, [number; 32], Tally::default()).unwrap();
-        let keys = store.with_keys(|keys| Ok(crypto::create_keys(keys)?));
+        let (mut keys, once) = store.own_keys(0, false).unwrap();
+        keys.pre_key = once.into_iter().next();
         Phone {
             user,
             device,
-            keys: keys.unwrap(),
+            keys,
             store,
         }
     }

@@ -74,6 +74,15 @@ class E2eeKeyUpload {
     }
   }
 
+  factory E2eeKeyUpload.fromJson(Map<String, dynamic> json) => E2eeKeyUpload(
+        identityKey: json['identityKey'] as String,
+        registrationId: json['registrationId'] as int,
+        signedPreKey: E2eeSignedPreKey.fromJson(json['signedPreKey']),
+        preKeys: [
+          for (final key in json['preKeys'] as List) E2eePreKey.fromJson(key)
+        ],
+      );
+
   Map<String, dynamic> toJson() => {
         'identityKey': identityKey,
         'registrationId': registrationId,

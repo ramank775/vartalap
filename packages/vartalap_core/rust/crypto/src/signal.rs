@@ -313,6 +313,28 @@ pub fn quantum_key(records: &mut impl Records, now: SystemTime) -> Result<Quantu
     })
 }
 
+/// The 60 digits two people can compare (decision 184): the same on both phones,
+/// unless someone is between them. None before a message went between the two.
+// ponytail: of the phone each has; with linked devices, of their main ones
+pub fn safety_number(records: &impl Records, me: &str, user: &str) -> Result<Option<String>> {
+    let Some(theirs) = records.read("identity_pin", user)? else {
+        return Ok(None);
+    };
+    let (ours, _) = crate::session::identity(records)?;
+    let key = |bytes: &[u8]| IdentityKey::decode(bytes).map_err(Error::from);
+    Fingerprint::new(
+        2,
+        5200,
+        me.as_bytes(),
+        &key(ours.public_key())?,
+        user.as_bytes(),
+        &key(&theirs)?,
+    )
+    .and_then(|both| both.display_string())
+    .map(Some)
+    .map_err(|why| Error::Refused(why.to_string()))
+}
+
 fn point(key: &[u8]) -> Result<PublicKey> {
     Ok(PublicKey::deserialize(key).map_err(SignalProtocolError::from)?)
 }

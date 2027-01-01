@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64 = "0.22"
+# as in net
+boring = "5.7"
 courier = { path = "../core" }
 prost = "0.14"
 serde_json = "1"

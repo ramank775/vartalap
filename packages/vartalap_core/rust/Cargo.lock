@@ -1936,6 +1936,7 @@ name = "vartalap"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "boring",
  "courier",
  "jni",
  "prost",

@@ -115,6 +115,19 @@ class MessageCrypto {
   /// The Rust core, once it has the account open.
   AskCore? core;
 
+  /// The number to compare with [peer] (decision 184); null before a message
+  /// went between the two phones.
+  Future<String?> safetyNumber(String peer) async {
+    try {
+      if (core case final core?) {
+        return (await core({'safetyNumber': peer}))['number'] as String?;
+      }
+    } catch (e) {
+      print('MessageCrypto: the core has no safety number: $e');
+    }
+    return crypto.safetyNumber(peer);
+  }
+
   /// A typing indicator: sealed only over what is already set up (a
   /// session, a handed-out group key), else null and not sent.
   Future<Uint8List?> sealTyping({

@@ -27,9 +27,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use rusqlite;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub use vartalap_crypto as crypto;
-use vartalap_crypto::{RecordCipher, Records};
+use vartalap_crypto::{Bundle, OnceKey, RecordCipher, Records};
 
 /// The envelope, from docs/proto.
 #[allow(clippy::all)]
@@ -318,6 +318,48 @@ impl<A: App> Store<A> {
         })?;
         tx.commit()?;
         Ok(done)
+    }
+
+    /// This phone's keys, to be published ([`crypto::own_keys`]).
+    pub fn own_keys(&mut self, now: i64, more: bool) -> Result<(Bundle, Vec<OnceKey>)> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let made = crypto::own_keys(
+            &mut Keys {
+                db: &tx,
+                cipher: &self.me.cipher,
+            },
+            now,
+            more,
+        )?;
+        tx.commit()?;
+        Ok(made)
+    }
+
+    /// What we and [user] can compare ([`crypto::safety_number`]).
+    pub fn safety_number(&mut self, user: &str) -> Result<Option<String>> {
+        let me = self.me.user.clone();
+        self.with_keys(|keys| Ok(crypto::safety_number(keys, &me, user)?))
+    }
+
+    /// What we sent before [cutoff], as long as the server keeps it, and what has
+    /// timed out cannot be asked for any more.
+    pub fn forget_sent(&mut self, cutoff: i64, now: i64) -> Result<()> {
+        let keys = Keys {
+            db: &self.db,
+            cipher: &self.me.cipher,
+        };
+        let stale = resend::stale(&keys, cutoff, now)?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        self.with_keys(|keys| {
+            for op in &stale {
+                keys.remove("sent", op)?;
+            }
+            Ok(())
+        })
     }
 
     /// §10.6: the newest server time among the ops handled, where the next

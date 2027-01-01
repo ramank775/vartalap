@@ -2255,7 +2255,19 @@ class _Harness {
   /// under it.
   Future<void> publishKeys() async {
     try {
-      await ensureKeysPublished(store.db, records!, authClient);
+      await ensureKeysPublished(store.db, records!, authClient,
+          core: !_rust
+              ? null
+              : ({required bool more}) async {
+                  final said = await (await coreOpening!)({
+                    'keys': {
+                      'now': DateTime.now().millisecondsSinceEpoch,
+                      'more': more
+                    }
+                  });
+                  return E2eeKeyUpload.fromJson(
+                      said['upload'] as Map<String, dynamic>);
+                });
     } catch (_) {}
   }
 

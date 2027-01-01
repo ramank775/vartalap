@@ -10,6 +10,8 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+const _so = 'libvartalap_core.so';
+
 /// An account open in the core. It waits for the database on a thread of its
 /// own, never on the one that draws.
 class Core {
@@ -30,7 +32,7 @@ class Core {
     required String user,
     required String device,
     required Uint8List key,
-    String library = 'libvartalap_core.so',
+    String library = _so,
   }) async {
     final answers = ReceivePort();
     final asks = Completer<SendPort>();
@@ -83,6 +85,15 @@ class Core {
     _waiting.add(answer);
     _asks.send(what);
     final said = await answer.future;
+    if (said['error'] case final String why) throw StateError(why);
+    return said;
+  }
+
+  /// What needs no account (`dart.rs`), at once: it takes as long as it takes.
+  /// Throws where there is no core.
+  static Map<String, dynamic> now(Map<String, Object?> what,
+      {String library = _so}) {
+    final said = _call(DynamicLibrary.open(library), what);
     if (said['error'] case final String why) throw StateError(why);
     return said;
   }

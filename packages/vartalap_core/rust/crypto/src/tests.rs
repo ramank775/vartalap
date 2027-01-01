@@ -50,7 +50,7 @@ fn phone(user: &'static str, number: u8) -> Phone {
         quantum: None,
         broken: false,
     };
-    create_keys(&mut phone).unwrap();
+    own_keys(&mut phone, 0, false).unwrap();
     phone
 }
 

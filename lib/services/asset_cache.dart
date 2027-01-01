@@ -23,6 +23,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vartalap/services/attachment_files.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_transport/vartalap_transport.dart';
@@ -296,7 +297,7 @@ class AssetCache {
           final size = f.lengthSync();
           final like = missing.where((w) => w.name == name && w.size == size);
           if (like.isEmpty) continue;
-          final key = attachmentFileKey(f.path);
+          final key = fileKey(f.path);
           for (final w in like.toList()) {
             if (!listEquals(w.key, key)) continue;
             Link('$root/${w.object}')
@@ -318,11 +319,11 @@ class AssetCache {
   }
 }
 
-/// [openSealedAttachmentFile] off the UI isolate. Top level, so the
+/// [openSealedFile] off the UI isolate. Top level, so the
 /// closure the isolate is sent holds these three values and nothing of a
 /// caller's (a cache's pending futures cannot be sent).
 Future<void> _openOffThread(Uint8List key, String from, String to) =>
-    Isolate.run(() => openSealedAttachmentFile(key, from, to));
+    Isolate.run(() => openSealedFile(key, from, to));
 
 const _media = MethodChannel('vartalap/media');
 

@@ -143,16 +143,38 @@ fn take_sent(records: &mut Keys, op_id: &str, now: i64) -> Result<Option<Value>>
         return Ok(None);
     };
     let mut sent: Value = serde_json::from_slice(&sent).map_err(|_| damaged("sent"))?;
-    let expired = match (sent["at"].as_i64(), sent["ttl"].as_i64()) {
-        (Some(at), Some(ttl)) => at + ttl * 1000 <= now,
-        _ => false,
-    };
-    if expired || sent["resent"] == true {
+    if expired(&sent, now) || sent["resent"] == true {
         return Ok(None);
     }
     sent["resent"] = true.into();
     records.write("sent", op_id, sent.to_string().as_bytes())?;
     Ok(Some(sent))
+}
+
+fn expired(sent: &Value, now: i64) -> bool {
+    match (sent["at"].as_i64(), sent["ttl"].as_i64()) {
+        (Some(at), Some(ttl)) => at + ttl * 1000 <= now,
+        _ => false,
+    }
+}
+
+/// The ops we sent before [cutoff], or that have timed out.
+pub fn stale(records: &Keys, cutoff: i64, now: i64) -> Result<Vec<String>> {
+    let mut all = records
+        .db
+        .prepare("SELECT record_key FROM e2ee_records WHERE namespace = 'sent'")?;
+    let all = all.query_map([], |row| row.get(0))?;
+    let mut stale = vec![];
+    for op in all {
+        let op: String = op?;
+        let sent = records.read("sent", &op)?.unwrap_or_default();
+        // one that makes no sense could not be sent again either
+        let sent: Value = serde_json::from_slice(&sent).unwrap_or_default();
+        if sent["at"].as_i64().is_none_or(|at| at < cutoff) || expired(&sent, now) {
+            stale.push(op);
+        }
+    }
+    Ok(stale)
 }
 
 /// Who has our key for [group]; none if it was never sent to.
