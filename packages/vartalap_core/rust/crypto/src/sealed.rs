@@ -5,11 +5,9 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
     ChaCha20Poly1305,
 };
-use prost::Message;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::proto::QuantumFlag;
 use crate::session::{self, address, Bundle};
 use crate::{curve, group, signal, Error, Records, Result};
 
@@ -64,15 +62,12 @@ pub struct Context {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Opened {
-    /// The `ChatPayload`; empty for a group key, which is taken here.
+    /// What the sender's app put in; empty for a group key, which is taken here.
     pub payload: Vec<u8>,
     /// The op this one re-sends; empty for none.
     pub retry_of: String,
     /// The sender has a new phone: their chat says "security code changed".
     pub identity_changed: bool,
-    /// Their phone takes the new encryption and we still write to it in the
-    /// old one: claim its keys, and the next message moves over.
-    pub can_move: bool,
 }
 
 /// A device to seal for: the peer's, or another one of our own.
@@ -146,7 +141,6 @@ impl Context {
             payload: payload.to_vec(),
             retry_of,
             identity_changed: false,
-            can_move: false,
         })
     }
 
@@ -176,8 +170,7 @@ pub fn open(
         return Ok(Opened::default());
     }
     if let Some(staged) = records.read("inbox", &inbox_key)? {
-        let mut opened = context.decode(&staged)?;
-        opened.can_move = can_move(records, context, &opened.payload)?;
+        let opened = context.decode(&staged)?;
         return Ok(opened);
     }
     let [MARKER, FORMAT, kind, body @ ..] = sealed else {
@@ -247,32 +240,22 @@ pub fn open(
             });
         }
     }
-    opened.can_move = can_move(records, context, &opened.payload)?;
     if !context.ephemeral {
         records.write("inbox", &inbox_key, &plain)?;
     }
     Ok(opened)
 }
 
-/// [payload], a `ChatPayload`, saying that this phone takes the new encryption
-/// if it has published a key for it. Two encoded messages in a row are one
-/// with the fields of both; a phone that does not know this one skips it.
-fn flagged(records: &impl Records, payload: &[u8]) -> Result<Vec<u8>> {
-    let mut payload = payload.to_vec();
-    let is_key = matches!(payload.first(), Some(&(GROUP_KEY | SIGNAL_GROUP_KEY)));
-    if !is_key && records.read("self", "quantum_prekey")?.is_some() {
-        let flag = QuantumFlag {
-            accepts_quantum: true,
-        };
-        flag.encode(&mut payload).expect("a Vec grows");
-    }
-    Ok(payload)
+/// Whether this phone has published a key for the new encryption. Its app says
+/// so in what it sends, and the other phone moves over ([`could_move`]).
+pub fn takes_quantum(records: &impl Records) -> Result<bool> {
+    Ok(records.read("self", "quantum_prekey")?.is_some())
 }
 
-fn can_move(records: &impl Records, context: &Context, payload: &[u8]) -> Result<bool> {
-    let theirs = QuantumFlag::decode(payload).is_ok_and(|flag| flag.accepts_quantum);
-    let ours = version(records, &context.sender_user, &context.sender_device)?;
-    Ok(theirs && ours == Some(Version::Old))
+/// Whether we still write to this phone in the old version: if it takes the
+/// new one, its keys are worth fetching.
+pub fn could_move(records: &impl Records, user: &str, device: &str) -> Result<bool> {
+    Ok(version(records, user, device)? == Some(Version::Old))
 }
 
 /// This device's part of a message to several, and the content they share.
@@ -330,6 +313,31 @@ pub fn version(records: &impl Records, user: &str, device: &str) -> Result<Optio
     })
 }
 
+fn start(records: &mut impl Records, to: &str, bundle: &Bundle) -> Result<bool> {
+    match &bundle.quantum {
+        Some(quantum) => signal::start(records, to, bundle, quantum),
+        None => {
+            // gone back to a build without the new version
+            records.remove("signal_session", to)?;
+            session::start(records, to, bundle)
+        }
+    }
+}
+
+/// Starts a session with [user]'s phone [device] on the keys the server gave
+/// for it: what is sealed for them from now on goes there. True when its user's
+/// identity changed.
+pub fn start_session(
+    records: &mut impl Records,
+    user: &str,
+    device: &str,
+    keys: &Bundle,
+) -> Result<bool> {
+    let changed = start(records, &address(user, device), keys)?;
+    records.write("peer_device", user, device.as_bytes())?;
+    Ok(changed)
+}
+
 /// Seals [plain] for one phone, in the version of the keys claimed from it or,
 /// with none claimed, of the session we have. The kind, the message, and
 /// whether its user's identity changed.
@@ -342,14 +350,7 @@ fn seal_for(
 ) -> Result<(u8, Vec<u8>, bool)> {
     let to = address(user, device);
     let started = match claimed {
-        Some(bundle) => match &bundle.quantum {
-            Some(quantum) => signal::start(records, &to, bundle, quantum)?,
-            None => {
-                // gone back to a build without the new version
-                records.remove("signal_session", &to)?;
-                session::start(records, &to, bundle)?
-            }
-        },
+        Some(bundle) => start(records, &to, bundle)?,
         None => false,
     };
     let version = version(records, user, device)?.ok_or(Error::NoSession)?;
@@ -376,7 +377,6 @@ pub fn seal_dm(
     retry_of: &str,
     claimed: Option<(&str, &Bundle)>,
 ) -> Result<(Vec<u8>, bool)> {
-    let payload = &flagged(records, payload)?;
     let device = match claimed {
         Some((device, _)) => {
             records.write("peer_device", &context.peer, device.as_bytes())?;
@@ -401,7 +401,6 @@ pub fn seal_devices(
     targets: &[Target],
 ) -> Result<(Vec<u8>, Vec<String>)> {
     let count = u8::try_from(targets.len()).map_err(|_| Error::Invalid("too many devices"))?;
-    let payload = &flagged(records, payload)?[..];
     let (each, content) = if payload.len() > SHARE_ABOVE {
         let key: [u8; 32] = curve::random();
         let content = content_cipher(&key)?
@@ -445,7 +444,7 @@ pub fn seal_group(
     retry_of: &str,
     version: Version,
 ) -> Result<Vec<u8>> {
-    let plain = context.encode(&flagged(records, payload)?, retry_of)?;
+    let plain = context.encode(payload, retry_of)?;
     let (kind, message) = match version {
         Version::Old => (
             GROUP,

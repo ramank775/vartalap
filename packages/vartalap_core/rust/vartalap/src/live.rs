@@ -1,14 +1,14 @@
 //! A live location's rows (SYNC_PROTOCOL §21), as far as they need no app: the
 //! Dart `LiveLocation.apply` for a share of someone else's.
 
+use courier::rusqlite::{params, Connection, OptionalExtension};
 use prost::Message;
-use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::proto::payload::{ChatPayload, ChatPayloadType as Type};
+use crate::proto::{ChatPayload, ChatPayloadType as Type};
 use crate::receive::Effect;
-use crate::{Envelope, Result};
+use courier::{Envelope, Result};
 
 /// Does what [effect] asks if it takes no app. Not so: turning this phone's own
 /// location on or off, who may do that, and lost messages (§28), where the one

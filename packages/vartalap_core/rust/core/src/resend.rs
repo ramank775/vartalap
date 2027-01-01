@@ -1,5 +1,5 @@
 //! The encryption's part in receiving: opening an op, asking for one that does
-//! not open, and sending one of ours again. The app's Dart `MessageCrypto`.
+//! not open, and sending one of ours again. The Dart `MessageCrypto`.
 
 use base64::{prelude::BASE64_STANDARD, Engine};
 use rusqlite::Connection;
@@ -7,30 +7,15 @@ use serde_json::Value;
 use uuid::Uuid;
 use vartalap_crypto::{self as crypto, Context, Records};
 
-use crate::channels::{self, Group};
 use crate::envelope::{dm_channel, is_dm};
-use crate::receive::{Effect, Opening};
-use crate::sending::{self, Op};
-use crate::{Envelope, Error, Me, Result, Store, Table};
+use crate::outbox::{self, Op};
+use crate::receive::{Opened, Opening};
+use crate::{App, Envelope, Error, Keys, Me, Result};
 
 /// How an op that asks for another again starts (decision 188): its id follows
 /// (16 bytes) and, if that went to a group, the group's. Not encrypted: it holds
 /// only ids, and the session it would be sealed on may be the broken one.
 const RESEND_REQUEST: [u8; 3] = [0x45, 2, 5];
-
-impl Store {
-    /// Receives one op: opens it, stores it, and queues what must be sent back
-    /// for it to be read. What is left for the app comes back; an op that fails
-    /// has changed nothing and can be given again. [group]: what the server
-    /// says of the op's group, once it was asked.
-    pub fn receive(&mut self, env: &Envelope, group: &Group, now: i64) -> Result<Vec<Effect>> {
-        let me = self.me.clone();
-        let effects = self.receive_with(env, group, now, |db, env, effects| {
-            open(db, &me, env, effects, now)
-        })?;
-        Ok(effects)
-    }
-}
 
 fn context(env: &Envelope) -> Context {
     Context {
@@ -44,47 +29,39 @@ fn context(env: &Envelope) -> Context {
     }
 }
 
-fn open(
-    db: &Connection,
-    me: &Me,
-    env: &Envelope,
-    effects: &mut Vec<Effect>,
-    now: i64,
-) -> Result<Opening> {
-    let mut records = Table {
+pub fn open<A: App>(app: &A, db: &Connection, me: &Me, env: &Envelope, now: i64) -> Result<Opened> {
+    let mut records = Keys {
         db,
         cipher: &me.cipher,
     };
     if let Some(asked) = env.payload.strip_prefix(&RESEND_REQUEST) {
-        send_again(&mut records, &me.user, env, asked, now)?;
-        return Ok(Opening::Taken);
+        send_again(app, &mut records, &me.user, env, asked, now)?;
+        return Ok(Opening::Taken.into());
     }
-    let user = env.sender_user.clone();
     // what a failed try has written goes; the rest of the transaction stays
     db.execute_batch("SAVEPOINT opening")?;
     match crypto::open(&mut records, &me.device, &context(env), &env.payload) {
         Ok(opened) => {
             db.execute_batch("RELEASE opening")?;
-            if opened.identity_changed {
-                effects.push(Effect::NewIdentity { user: user.clone() });
-            }
-            if opened.can_move {
-                let device = env.sender_device.clone();
-                effects.push(Effect::CanMove { user, device });
-            }
-            Ok(if opened.payload.is_empty() {
-                Opening::Taken
-            } else {
-                Opening::Read {
-                    payload: opened.payload,
-                    retry_of: opened.retry_of,
-                }
+            let can_move = app.takes_quantum(&opened.payload)
+                && crypto::could_move(&records, &env.sender_user, &env.sender_device)?;
+            Ok(Opened {
+                new_identity: opened.identity_changed,
+                can_move,
+                what: if opened.payload.is_empty() {
+                    Opening::Taken
+                } else {
+                    Opening::Read {
+                        payload: opened.payload,
+                        retry_of: opened.retry_of,
+                    }
+                },
             })
         }
         Err(why @ crypto::Error::Storage(_)) => Err(Error::Crypto(why)),
         Err(_) => {
             db.execute_batch("ROLLBACK TO opening; RELEASE opening")?;
-            Ok(Opening::Never)
+            Ok(Opening::Never.into())
         }
     }
 }
@@ -105,13 +82,20 @@ pub fn ask_again(db: &Connection, me: &str, env: &Envelope, now: i64) -> Result<
         kind: "chat_payload",
         retry_of: None,
     };
-    sending::queue(db, me, op, now)?;
+    outbox::queue(db, me, op, now)?;
     Ok(())
 }
 
 /// [env]'s sender could not open one of ours: once more, sealed afresh for the
 /// phone they have now, under a new op id that names the old.
-fn send_again(records: &mut Table, me: &str, env: &Envelope, asked: &[u8], now: i64) -> Result<()> {
+fn send_again<A: App>(
+    app: &A,
+    records: &mut Keys,
+    me: &str,
+    env: &Envelope,
+    asked: &[u8],
+    now: i64,
+) -> Result<()> {
     let id = |bytes: &[u8]| Uuid::from_slice(bytes).map(|id| id.to_string());
     let (op_id, group) = match asked.len() {
         16 => (id(asked), None),
@@ -122,7 +106,7 @@ fn send_again(records: &mut Table, me: &str, env: &Envelope, asked: &[u8], now: 
     // only for someone it went to: a member of the group, or the DM's other
     // person, whose request comes on that DM
     let channel = match &group {
-        Some(group) if channels::members(records.db, group)?.contains(&env.sender_user) => group,
+        Some(group) if app.members(records.db, group)?.contains(&env.sender_user) => group,
         None if is_dm(&env.channel_id) => &env.channel_id,
         _ => return Ok(()),
     };
@@ -144,7 +128,7 @@ fn send_again(records: &mut Table, me: &str, env: &Envelope, asked: &[u8], now: 
         kind: sent["kind"].as_str().unwrap_or("chat_payload"),
         retry_of: Some(&op_id),
     };
-    sending::queue(records.db, me, op, now)?;
+    outbox::queue(records.db, me, op, now)?;
     Ok(())
 }
 
@@ -154,7 +138,7 @@ fn damaged(what: &str) -> Error {
 
 /// What we sent as [op_id], if it is still kept, not timed out (decision 222),
 /// and was not sent again before.
-fn take_sent(records: &mut Table, op_id: &str, now: i64) -> Result<Option<Value>> {
+fn take_sent(records: &mut Keys, op_id: &str, now: i64) -> Result<Option<Value>> {
     let Some(sent) = records.read("sent", op_id)? else {
         return Ok(None);
     };
@@ -172,7 +156,7 @@ fn take_sent(records: &mut Table, op_id: &str, now: i64) -> Result<Option<Value>
 }
 
 /// Who has our key for [group]; none if it was never sent to.
-pub fn holders(records: &Table, group: &str) -> Result<Option<Vec<String>>> {
+pub fn holders(records: &Keys, group: &str) -> Result<Option<Vec<String>>> {
     let holders = records.read("group_key_holders", group)?;
     let holders = holders
         .map(|json| serde_json::from_slice(&json))
@@ -180,13 +164,13 @@ pub fn holders(records: &Table, group: &str) -> Result<Option<Vec<String>>> {
     holders.map_err(|_| damaged("group_key_holders"))
 }
 
-pub fn set_holders(records: &mut Table, group: &str, holders: Vec<String>) -> Result<()> {
+pub fn set_holders(records: &mut Keys, group: &str, holders: Vec<String>) -> Result<()> {
     let holders = Value::from(holders).to_string();
     Ok(records.write("group_key_holders", group, holders.as_bytes())?)
 }
 
 /// [member] has our key for [group].
-pub fn add_holder(records: &mut Table, group: &str, member: &str) -> Result<()> {
+pub fn add_holder(records: &mut Keys, group: &str, member: &str) -> Result<()> {
     let mut held = holders(records, group)?.unwrap_or_default();
     if !held.iter().any(|holder| holder == member) {
         held.push(member.into());
@@ -197,7 +181,7 @@ pub fn add_holder(records: &mut Table, group: &str, member: &str) -> Result<()> 
 }
 
 /// [member] gets our key for [group] again with the next message to it.
-fn forget_holder(records: &mut Table, group: &str, member: &str) -> Result<()> {
+fn forget_holder(records: &mut Keys, group: &str, member: &str) -> Result<()> {
     let Some(mut held) = holders(records, group)? else {
         return Ok(());
     };
@@ -206,14 +190,14 @@ fn forget_holder(records: &mut Table, group: &str, member: &str) -> Result<()> {
 }
 
 /// Keeps what we send as [op_id] for 30 days, in case it must be sent again.
-pub fn remember_sent(records: &mut Table, op_id: &str, mut sent: Value, now: i64) -> Result<()> {
+pub fn remember_sent(records: &mut Keys, op_id: &str, mut sent: Value, now: i64) -> Result<()> {
     sent["at"] = now.into();
     Ok(records.write("sent", op_id, sent.to_string().as_bytes())?)
 }
 
 /// The op is stored, so its opened copy can go.
 pub fn applied(db: &Connection, me: &Me, env: &Envelope) -> Result<()> {
-    let mut records = Table {
+    let mut records = Keys {
         db,
         cipher: &me.cipher,
     };

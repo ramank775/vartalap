@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension};
-use serde_json::Value;
+use courier::rusqlite::{Connection, OptionalExtension};
+use serde_json::{json, Value};
 
-use crate::{Result, Store};
+use courier::Result;
 
 /// One chat's notification, in place of the one it has.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +102,7 @@ fn contacts(db: &Connection) -> Result<HashMap<String, Contact>> {
         };
         Ok((row.get(0)?, contact))
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(rows.collect::<courier::rusqlite::Result<_>>()?)
 }
 
 /// The photo at [url] if this phone has it: nothing here waits for a download.
@@ -176,24 +176,21 @@ fn unread_lines(db: &Connection, me: &str, channel: &str, mut unread: i64) -> Re
     Ok(lines)
 }
 
-impl Store {
-    /// What to show for what is unread. [shown]: [`Unread::shown`] of the last
-    /// time, here or in the app; [assets]: where the app keeps its files.
-    pub fn unread(&self, shown: &str, assets: &Path, now: i64) -> Result<Unread> {
-        let before: BTreeMap<String, String> = serde_json::from_str(shown).unwrap_or_default();
-        let is_new = |key: &str, mark: &String| before.get(key).is_none_or(|old| old < mark);
-        let db = &self.db;
-        let me = &self.me.user;
-        let people = contacts(db)?;
-        let name = |user: &str| {
-            let known = people.get(user).map(Contact::label);
-            known.unwrap_or_else(|| "Unknown".into())
-        };
-        let mut unread = Unread::default();
-        let mut marks = BTreeMap::new();
-        // the chats as the app lists them, and a DM's other person
-        let mut query = db.prepare_cached(
-            "SELECT c.channel_id, c.kind, c.name, COALESCE(c.avatar_url, ''), c.unread_count,
+/// What to show for what is unread. [shown]: [`Unread::shown`] of the last
+/// time, here or in the app; [assets]: where the app keeps its files.
+pub fn unread(db: &Connection, me: &str, shown: &str, assets: &Path, now: i64) -> Result<Unread> {
+    let before: BTreeMap<String, String> = serde_json::from_str(shown).unwrap_or_default();
+    let is_new = |key: &str, mark: &String| before.get(key).is_none_or(|old| old < mark);
+    let people = contacts(db)?;
+    let name = |user: &str| {
+        let known = people.get(user).map(Contact::label);
+        known.unwrap_or_else(|| "Unknown".into())
+    };
+    let mut unread = Unread::default();
+    let mut marks = BTreeMap::new();
+    // the chats as the app lists them, and a DM's other person
+    let mut query = db.prepare_cached(
+        "SELECT c.channel_id, c.kind, c.name, COALESCE(c.avatar_url, ''), c.unread_count,
                     COALESCE(c.muted_until_ms, 0),
                     (SELECT pm.user_id FROM channel_members pm
                       WHERE pm.channel_id = c.channel_id AND pm.removed_at IS NULL
@@ -202,120 +199,119 @@ impl Store {
               WHERE c.last_message_id IS NOT NULL AND c.unread_count != 0
                 AND c.tombstoned = 0 AND c.deleted_locally = 0
               ORDER BY c.pinned DESC, c.last_activity_ms DESC LIMIT 100",
-        )?;
-        let mut rows = query.query([me])?;
-        while let Some(row) = rows.next()? {
-            let channel: String = row.get(0)?;
-            let group = row.get::<_, String>(1)? == "group";
-            let own_name: Option<String> = row.get(2)?;
-            let count: i64 = row.get(4)?;
-            let muted_until: i64 = row.get(5)?;
-            let peer: Option<String> = row.get(6)?;
-            let lines = unread_lines(db, me, &channel, count)?;
-            let Some(newest) = lines.iter().rfind(|l| l.content_type != GROUP_EVENT) else {
-                continue;
-            };
-            // sorts as the chat does
-            let mark = format!("{:015} {}", newest.server_ms, newest.id);
-            let new = is_new(&channel, &mark);
-            marks.insert(channel.clone(), mark);
-            // a muted chat's lines count as shown: unmuting never alerts for them
-            if muted_until > now {
-                continue;
-            }
-            unread.in_chats += 1;
-            unread.messages += count;
-            if !new {
-                continue;
-            }
-            let peer = (!group).then(|| people.get(&peer?)).flatten();
-            let title = if group {
-                own_name.unwrap_or_else(|| "Unnamed group".into())
-            } else {
-                let label = peer.map(Contact::label).filter(|label| label != "Unknown");
-                label.or(own_name).unwrap_or_else(|| "Unknown".into())
-            };
-            let url = if group {
-                row.get(3)?
-            } else {
-                peer.map(|p| p.photo.clone()).unwrap_or_default()
-            };
-            let chat_photo = photo(assets, &url);
-            let until_ms = lines.iter().filter_map(|line| line.until_ms).min();
-            let line = |row: &Row| Line {
-                text: text(row, me, &name),
-                at_ms: row.at_ms,
-                author: row.author.clone(),
-                name: if group {
-                    name(&row.author)
-                } else {
-                    title.clone()
-                },
-                photo: if group {
-                    people
-                        .get(&row.author)
-                        .and_then(|person| photo(assets, &person.photo))
-                } else {
-                    chat_photo.clone()
-                },
-            };
-            let lines = lines.iter().map(line).collect();
-            unread.chats.push(Chat {
-                channel,
-                title,
-                group,
-                lines,
-                photo: chat_photo,
-                until_ms,
-            });
-        }
-        if let Some((text, mark)) = self.invites(&people)? {
-            if is_new(INVITES, &mark) {
-                unread.invites = Some(text);
-            }
-            marks.insert(INVITES.into(), mark);
-        }
-        unread.shown = serde_json::to_string(&marks).expect("texts");
-        Ok(unread)
-    }
-
-    /// The invites to us, and the newest one's time.
-    fn invites(
-        &self,
-        people: &HashMap<String, Contact>,
-    ) -> Result<Option<((String, String), String)>> {
-        let newest = self
-            .db
-            .prepare_cached(
-                "SELECT channel_id, from_user, name, created_at, COUNT(*) OVER ()
-                   FROM invites WHERE to_user = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            )?
-            .query_row([&self.me.user], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                ))
-            })
-            .optional()?;
-        let Some((channel, from, group_name, at, count)) = newest else {
-            return Ok(None);
+    )?;
+    let mut rows = query.query([me])?;
+    while let Some(row) = rows.next()? {
+        let channel: String = row.get(0)?;
+        let group = row.get::<_, String>(1)? == "group";
+        let own_name: Option<String> = row.get(2)?;
+        let count: i64 = row.get(4)?;
+        let muted_until: i64 = row.get(5)?;
+        let peer: Option<String> = row.get(6)?;
+        let lines = unread_lines(db, me, &channel, count)?;
+        let Some(newest) = lines.iter().rfind(|l| l.content_type != GROUP_EVENT) else {
+            continue;
         };
-        let from = people.get(&from).map(Contact::label);
-        let from = from.unwrap_or_else(|| "Someone".into());
-        let text = if count > 1 {
-            let waiting = format!("{count} invites are waiting for your answer");
-            ("Invites".into(), waiting)
-        } else if crate::envelope::is_dm(&channel) {
-            (from, "Wants to chat with you".into())
+        // sorts as the chat does
+        let mark = format!("{:015} {}", newest.server_ms, newest.id);
+        let new = is_new(&channel, &mark);
+        marks.insert(channel.clone(), mark);
+        // a muted chat's lines count as shown: unmuting never alerts for them
+        if muted_until > now {
+            continue;
+        }
+        unread.in_chats += 1;
+        unread.messages += count;
+        if !new {
+            continue;
+        }
+        let peer = (!group).then(|| people.get(&peer?)).flatten();
+        let title = if group {
+            own_name.unwrap_or_else(|| "Unnamed group".into())
         } else {
-            let group = group_name.unwrap_or_else(|| "Group invite".into());
-            (group, format!("{from} invited you to this group"))
+            let label = peer.map(Contact::label).filter(|label| label != "Unknown");
+            label.or(own_name).unwrap_or_else(|| "Unknown".into())
         };
-        Ok(Some((text, format!("{at:015}"))))
+        let url = if group {
+            row.get(3)?
+        } else {
+            peer.map(|p| p.photo.clone()).unwrap_or_default()
+        };
+        let chat_photo = photo(assets, &url);
+        let until_ms = lines.iter().filter_map(|line| line.until_ms).min();
+        let line = |row: &Row| Line {
+            text: text(row, me, &name),
+            at_ms: row.at_ms,
+            author: row.author.clone(),
+            name: if group {
+                name(&row.author)
+            } else {
+                title.clone()
+            },
+            photo: if group {
+                people
+                    .get(&row.author)
+                    .and_then(|person| photo(assets, &person.photo))
+            } else {
+                chat_photo.clone()
+            },
+        };
+        let lines = lines.iter().map(line).collect();
+        unread.chats.push(Chat {
+            channel,
+            title,
+            group,
+            lines,
+            photo: chat_photo,
+            until_ms,
+        });
     }
+    if let Some((text, mark)) = invites(db, me, &people)? {
+        if is_new(INVITES, &mark) {
+            unread.invites = Some(text);
+        }
+        marks.insert(INVITES.into(), mark);
+    }
+    unread.shown = serde_json::to_string(&marks).expect("texts");
+    Ok(unread)
+}
+
+/// The invites to us, and the newest one's time.
+fn invites(
+    db: &Connection,
+    me: &str,
+    people: &HashMap<String, Contact>,
+) -> Result<Option<((String, String), String)>> {
+    let newest = db
+        .prepare_cached(
+            "SELECT channel_id, from_user, name, created_at, COUNT(*) OVER ()
+                   FROM invites WHERE to_user = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )?
+        .query_row([me], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .optional()?;
+    let Some((channel, from, group_name, at, count)) = newest else {
+        return Ok(None);
+    };
+    let from = people.get(&from).map(Contact::label);
+    let from = from.unwrap_or_else(|| "Someone".into());
+    let text = if count > 1 {
+        let waiting = format!("{count} invites are waiting for your answer");
+        ("Invites".into(), waiting)
+    } else if courier::is_dm(&channel) {
+        (from, "Wants to chat with you".into())
+    } else {
+        let group = group_name.unwrap_or_else(|| "Group invite".into());
+        (group, format!("{from} invited you to this group"))
+    };
+    Ok(Some((text, format!("{at:015}"))))
 }
 
 /// A line's words: the Dart `messagePreview` and `groupEventText`.
@@ -453,4 +449,22 @@ fn album_title(body: &str) -> String {
         (Value::String(_), Value::String(_), Value::String(title)) => title.clone(),
         _ => String::new(),
     }
+}
+
+/// For the platform to draw.
+pub fn to_json(unread: &Unread) -> Value {
+    let chats = unread.chats.iter().map(|chat| {
+        let lines = chat
+            .lines
+            .iter()
+            .map(|line| json!([line.text, line.at_ms, line.author, line.name, line.photo]));
+        json!({
+            "channel": chat.channel, "title": chat.title, "group": chat.group,
+            "photo": chat.photo, "until": chat.until_ms, "lines": lines.collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "chats": chats.collect::<Vec<_>>(), "in_chats": unread.in_chats,
+        "messages": unread.messages, "invites": unread.invites, "shown": unread.shown,
+    })
 }

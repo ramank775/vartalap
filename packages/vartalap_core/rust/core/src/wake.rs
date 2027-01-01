@@ -1,36 +1,76 @@
 //! A push that finds the app closed, start to finish: fetch what the server
-//! has, store it, tell its senders, and say what to show. No Flutter.
+//! has, have it stored, tell its senders, and say what to show.
 //!
-//! The Dart wake (`initializeApp(background: true)`, `PushService`) does the
-//! same and more. What this one cannot do, and any fault, goes to that one
+//! What this cannot do, and any fault, is for the app to go on with
 //! ([`End::App`]): whatever was stored here it finds stored, and the rest as if
 //! this had never run.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use base64::{prelude::BASE64_STANDARD, Engine};
 use prost::Message;
+use rusqlite::Connection;
 use serde_json::{json, Value};
-use vartalap_store::proto::wire::PendingPage;
-use vartalap_store::{Effect, Envelope, Error, Group, Roster, Store, Unread};
+
+use crate::wire::PendingPage;
+use crate::{App, Envelope, Error, Store};
 
 pub struct Answer {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
+/// What an [`App`] does of a wake.
+pub trait Wakes: App {
+    /// The notifications, as the platform is told to draw them.
+    type Shown;
+
+    /// A wake begins: no app runs that could do what an effect asks, so an op
+    /// that leaves something only it can do is [`Error::NeedsApp`].
+    fn begin(&mut self);
+
+    /// This op was received, or had been before: a wake that was killed may have
+    /// stored it and told no one.
+    fn came(&mut self, env: &Envelope, effects: Vec<Self::Effect>);
+
+    /// All that came is stored: queue what its senders are told. For the log,
+    /// a line for each.
+    fn tell(&mut self, db: &mut Connection, me: &str, now: i64) -> crate::Result<Vec<String>>;
+
+    /// What to ask the server before anything is shown: the paths of its GETs.
+    fn wants(&mut self) -> Vec<String>;
+
+    /// Its answer to one of [`Wakes::wants`] or to an [`Error::Ask`]. An error
+    /// for an answer the wake cannot go on with.
+    fn answer(
+        &mut self,
+        db: &mut Connection,
+        me: &str,
+        path: &str,
+        answer: &Answer,
+        now: i64,
+    ) -> Result<()>;
+
+    /// What to show, [pulled] ops having come.
+    fn show(
+        &mut self,
+        db: &mut Connection,
+        me: &str,
+        pulled: usize,
+        now: i64,
+    ) -> crate::Result<Self::Shown>;
+}
+
 /// The phone, as a wake needs it.
-pub trait Host {
+pub trait Host<S> {
     /// ms since 1970.
     fn now(&self) -> i64;
     /// Asks our server's API. None: no answer.
     fn get(&mut self, path: &str) -> Option<Answer>;
     /// The socket's frames over https (§5.11), as JSON.
     fn post_ops(&mut self, body: &str) -> Option<Answer>;
-    /// Posts the notifications, without waiting for them. [unexplained]: we
-    /// were woken and found nothing, so all it can say is "New activity".
-    fn show(&mut self, unread: &Unread, unexplained: bool);
+    /// Posts the notifications, without waiting for them.
+    fn show(&mut self, shown: &S);
     /// A line for the tester log, worded as the app's: scripts/tick_times.py
     /// reads both.
     fn log(&mut self, line: &str);
@@ -39,9 +79,7 @@ pub trait Host {
 
 #[derive(Debug, PartialEq)]
 pub enum End {
-    /// All of it is done. The photos and videos that came, by chat and
-    /// message: they may go to the gallery.
-    Done { media: Vec<(String, String)> },
+    Done,
     /// The app has to go on from here, and why.
     App(String),
 }
@@ -53,42 +91,36 @@ const SEND_MS: i64 = 5000;
 /// The next try is worth waiting for if it comes within this.
 const SOON_MS: i64 = 3000;
 
-/// [shown]: what the last notifications said was shown; [assets]: the app's
-/// folder of files.
-pub fn run(store: &mut Store, host: &mut impl Host, shown: &str, assets: &Path) -> End {
-    store.alone = true;
-    let mut wake = Wake {
-        store,
-        host,
-        chats: BTreeSet::new(),
-        people: BTreeSet::new(),
-        media: vec![],
-    };
+pub fn run<A: Wakes>(store: &mut Store<A>, host: &mut impl Host<A::Shown>) -> End {
+    store.app.begin();
+    let mut wake = Wake { store, host };
     // its receipts first, whatever happened: the app will not see these
     // messages as new, so it would send none
     let pulled = wake.pull();
-    let queued = wake.queue_receipts();
+    let told = wake.tell();
     let ended = pulled.and_then(|pulled| {
-        queued?;
-        // a name first, if one is missing: it would say "Unknown"
-        if wake.people.is_empty() {
-            wake.show(pulled, shown, assets)?;
+        told?;
+        let wants = wake.store.app.wants();
+        if wants.is_empty() {
+            wake.show(pulled)?;
             wake.send()
         } else {
+            // the senders do not wait for it
             let sent = wake.send();
-            wake.ask_names()?;
-            wake.show(pulled, shown, assets)?;
+            wake.ask(wants)?;
+            wake.show(pulled)?;
             sent
         }
     });
     match ended {
-        Ok(()) => End::Done { media: wake.media },
+        Ok(()) => End::Done,
         Err(why) => End::App(why.0),
     }
 }
 
 /// Why the app has to go on.
-struct Why(String);
+#[derive(Debug)]
+pub struct Why(pub String);
 
 impl From<Error> for Why {
     fn from(why: Error) -> Why {
@@ -96,20 +128,14 @@ impl From<Error> for Why {
     }
 }
 
-type Result<T> = std::result::Result<T, Why>;
+pub type Result<T> = std::result::Result<T, Why>;
 
-struct Wake<'a, H: Host> {
-    store: &'a mut Store,
+struct Wake<'a, A: App, H> {
+    store: &'a mut Store<A>,
     host: &'a mut H,
-    /// The chats of all that came, new or not: a wake that was killed may have
-    /// stored a message and queued no receipt.
-    chats: BTreeSet<String>,
-    /// Those without a name.
-    people: BTreeSet<String>,
-    media: Vec<(String, String)>,
 }
 
-impl<H: Host> Wake<'_, H> {
+impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
     /// §10.6: page after page from the pointer on. How many ops came.
     fn pull(&mut self) -> Result<usize> {
         let from = self.store.pointer()?;
@@ -150,64 +176,57 @@ impl<H: Host> Wake<'_, H> {
 
     fn receive(&mut self, env: &Envelope) -> Result<()> {
         let now = self.host.now();
-        let effects = match self.store.receive(env, &Group::NotAsked, now) {
-            Err(Error::UnknownGroup(id)) => {
-                let group = self.group(&id)?;
-                self.store.receive(env, &group, now)?
+        let mut asked = BTreeSet::new();
+        let effects = loop {
+            match self.store.receive(env, now) {
+                // the same again would be for ever
+                Err(Error::Ask(path)) if asked.insert(path.clone()) => {
+                    let answer = self.get(&path)?;
+                    self.answer(&path, &answer)?;
+                }
+                other => break other?,
             }
-            other => other?,
         };
-        self.chats.insert(env.channel_id.clone());
-        for effect in effects {
-            match effect {
-                Effect::New { channel } => {
-                    self.chats.insert(channel);
-                }
-                Effect::Unnamed { user } => {
-                    self.people.insert(user);
-                }
-                Effect::Media { channel, message } => self.media.push((channel, message)),
-                // done already ([`Store::alone`]), or nothing to do for a
-                // closed app: typing, a contact who joined, new keys (claimed
-                // when their next message says so again)
-                _ => {}
-            }
-        }
+        self.store.app.came(env, effects);
         Ok(())
-    }
-
-    /// A group we were added to, or one whose event never came.
-    fn group(&mut self, id: &str) -> Result<Group> {
-        let answer = self.get(&format!("/v3.0/channels/{id}"))?;
-        match answer.status {
-            200 => {
-                let roster = serde_json::from_slice(&answer.body).ok();
-                let roster = roster.as_ref().and_then(roster_of);
-                let roster = roster.ok_or(Why("a group made no sense".into()))?;
-                Ok(Group::Is(roster))
-            }
-            403 | 404 => Ok(Group::Gone),
-            status => Err(Why(format!("a group answered {status}"))),
-        }
     }
 
     fn get(&mut self, path: &str) -> Result<Answer> {
         self.host.get(path).ok_or(Why("no answer".into()))
     }
 
-    fn queue_receipts(&mut self) -> Result<()> {
+    fn answer(&mut self, path: &str, answer: &Answer) -> Result<()> {
         let now = self.host.now();
-        for channel in &self.chats {
-            if !self.store.owes_receipt(channel)? {
-                continue;
-            }
-            let (ops, marker) = self.store.queue_receipts(channel, false, now)?;
-            for op in ops {
-                self.host.log(&format!(
-                    "ChatService: delivery receipt op={op} up to {marker}"
-                ));
+        let store = &mut *self.store;
+        store
+            .app
+            .answer(&mut store.db, &store.me.user, path, answer, now)
+    }
+
+    fn tell(&mut self) -> Result<()> {
+        let now = self.host.now();
+        for line in self.store.with(|app, db, me| app.tell(db, me, now))? {
+            self.host.log(&line);
+        }
+        Ok(())
+    }
+
+    /// Whatever is not answered is done without.
+    fn ask(&mut self, paths: Vec<String>) -> Result<()> {
+        for path in paths {
+            if let Some(answer) = self.host.get(&path) {
+                self.answer(&path, &answer)?;
             }
         }
+        Ok(())
+    }
+
+    fn show(&mut self, pulled: usize) -> Result<()> {
+        let now = self.host.now();
+        let shown = self
+            .store
+            .with(|app, db, me| app.show(db, me, pulled, now))?;
+        self.host.show(&shown);
         Ok(())
     }
 
@@ -254,71 +273,10 @@ impl<H: Host> Wake<'_, H> {
             }
         }
     }
-
-    fn ask_names(&mut self) -> Result<()> {
-        for user in std::mem::take(&mut self.people) {
-            // without a name it still shows, and the app asks again
-            let answer = self.host.get(&format!("/v3.0/users/{user}"));
-            let answer = answer.filter(|answer| answer.status == 200);
-            let profile = answer.and_then(|answer| serde_json::from_slice(&answer.body).ok());
-            let Some(profile): Option<Value> = profile else {
-                continue;
-            };
-            let given = |name: &str| profile[name].as_str().map(String::from);
-            let now = self.host.now();
-            let (username, name) = (given("username"), given("displayName"));
-            self.store
-                .put_profile(&user, username, name, given("avatarUrl"), now)?;
-        }
-        Ok(())
-    }
-
-    fn show(&mut self, pulled: usize, shown: &str, assets: &Path) -> Result<()> {
-        let unread = self.store.unread(shown, assets, self.host.now())?;
-        let unexplained = pulled == 0 && unread.in_chats == 0;
-        self.host.show(&unread, unexplained);
-        Ok(())
-    }
-}
-
-/// The Dart `groupRosterFromJson`.
-fn roster_of(json: &Value) -> Option<Roster> {
-    let text = |name: &str| json[name].as_str().map(String::from);
-    let mut roles = std::collections::BTreeMap::new();
-    for member in json["members"].as_array().into_iter().flatten() {
-        roles.insert(member.as_str()?.to_string(), "member".to_string());
-    }
-    for (member, role) in json["roles"].as_object().into_iter().flatten() {
-        roles.insert(member.clone(), role.as_str()?.to_string());
-    }
-    Some(Roster {
-        name: text("name"),
-        avatar_url: text("avatar_url"),
-        roles: roles.into_iter().collect(),
-        created_ms: json["created_at"].as_f64().unwrap_or(0.0) as i64,
-    })
 }
 
 /// The `WsEnvelope` in an answer to `POST /wss/ops`.
 fn frame_of(body: &[u8]) -> Option<Vec<u8>> {
     let json: Value = serde_json::from_slice(body).ok()?;
     BASE64_STANDARD.decode(json["frame"].as_str()?).ok()
-}
-
-/// For the platform to draw.
-pub fn to_json(unread: &Unread) -> Value {
-    let chats = unread.chats.iter().map(|chat| {
-        let lines = chat
-            .lines
-            .iter()
-            .map(|line| json!([line.text, line.at_ms, line.author, line.name, line.photo]));
-        json!({
-            "channel": chat.channel, "title": chat.title, "group": chat.group,
-            "photo": chat.photo, "until": chat.until_ms, "lines": lines.collect::<Vec<_>>(),
-        })
-    });
-    json!({
-        "chats": chats.collect::<Vec<_>>(), "in_chats": unread.in_chats,
-        "messages": unread.messages, "invites": unread.invites, "shown": unread.shown,
-    })
 }

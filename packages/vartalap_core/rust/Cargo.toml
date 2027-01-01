@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "crypto", "store"]
+members = ["core", "crypto", "vartalap"]
 resolver = "2"
 
 [profile.release]

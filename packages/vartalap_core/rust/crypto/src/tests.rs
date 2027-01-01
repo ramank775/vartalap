@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use prost::Message;
 
-use crate::curve::{self, KeyPair};
+use crate::curve;
 use crate::proto::{IdentityKeyPair, PreKeyRecord, SignedPreKeyRecord};
 use crate::*;
 
@@ -50,52 +50,9 @@ fn phone(user: &'static str, number: u8) -> Phone {
         quantum: None,
         broken: false,
     };
-    let (identity, signed, one_time) = (
-        KeyPair::generate(),
-        KeyPair::generate(),
-        KeyPair::generate(),
-    );
-    let signature = curve::sign(&identity.private, &signed.public)
-        .unwrap()
-        .to_vec();
-    let mut put = |ns: &str, key: &str, value: Vec<u8>| phone.write(ns, key, &value).unwrap();
-    put("self", "registration", 7u32.to_be_bytes().to_vec());
-    put(
-        "self",
-        "identity",
-        IdentityKeyPair {
-            public_key: Some(identity.public),
-            private_key: Some(identity.private),
-        }
-        .encode_to_vec(),
-    );
-    put(
-        "signed_prekey",
-        "1",
-        SignedPreKeyRecord {
-            id: Some(1),
-            public_key: Some(signed.public),
-            private_key: Some(signed.private),
-            signature: Some(signature),
-            timestamp: Some(0),
-        }
-        .encode_to_vec(),
-    );
-    put(
-        "prekey",
-        "1",
-        PreKeyRecord {
-            id: Some(1),
-            public_key: Some(one_time.public),
-            private_key: Some(one_time.private),
-        }
-        .encode_to_vec(),
-    );
+    create_keys(&mut phone).unwrap();
     phone
 }
-
-/// `accepts_quantum: true` in a ChatPayload.
-const FLAG: [u8; 3] = [0x80, 5, 1];
 
 /// A phone that speaks the new version too.
 fn new_phone(user: &'static str, number: u8) -> Phone {
@@ -125,7 +82,7 @@ impl Phone {
         let one_time = self.read("prekey", "1").unwrap();
         let one_time = one_time.map(|key| PreKeyRecord::decode(&key[..]).unwrap());
         Bundle {
-            registration_id: 7,
+            registration_id: u32::from_be_bytes(get("self", "registration").try_into().unwrap()),
             identity: self.device().identity,
             signed_pre_key_id: 1,
             signed_pre_key: signed.public_key().to_vec(),
@@ -197,15 +154,9 @@ impl Phone {
     fn open(&mut self, context: &Context, sealed: &[u8]) -> Result<Opened> {
         let me = self.id.clone();
         let before = self.rows.clone();
-        let mut opened = open(self, &me, context, sealed);
+        let opened = open(self, &me, context, sealed);
         if opened.is_err() {
             self.rows = before;
-        }
-        // what was sealed, without the flag a new phone adds
-        if let Ok(opened) = &mut opened {
-            if let Some(sent) = opened.payload.strip_suffix(&FLAG) {
-                opened.payload = sent.to_vec();
-            }
         }
         opened
     }
@@ -277,7 +228,7 @@ fn nothing_unseen(phone: Make) {
     let (long, other) = (vec![b'x'; 500], vec![b'y'; 500]);
     let first = a.seal(&one, &long, &[&b, &tablet]);
     let second = a.seal(&two, &other, &[&b, &tablet]);
-    let content = 500 + 16 + if a.quantum.is_some() { FLAG.len() } else { 0 };
+    let content = 500 + 16;
     let cut = first[..first.len() - content].to_vec();
     let swapped = [&cut[..], &second[second.len() - content..]].concat();
     for bad in [cut, swapped] {
@@ -428,20 +379,21 @@ fn a_chat_moves_to_the_new_version_and_back() {
 
 #[test]
 fn a_message_says_its_phone_takes_the_new_version() {
-    // a ChatPayload of nothing but its type
-    let payload = [0x10, 1];
+    // in whatever way their app does
     let (mut a, mut b) = (phone("alice", 1), phone("bob", 2));
     let mut op = 0;
     let mut send = |from: &mut Phone, to: &mut Phone, claimed: Option<&Bundle>| {
         op += 1;
         let context = from.context(op, to.user);
         let claimed = claimed.map(|bundle| (&to.id[..], bundle));
+        let payload = [takes_quantum(from).unwrap().into()];
         let (sealed, _) = seal_dm(from, &context, &payload, "", claimed).unwrap();
         let opened = to.open(&context, &sealed).unwrap();
         assert_eq!(opened.payload, payload);
         // a second delivery says the same
         assert_eq!(to.open(&context, &sealed).unwrap(), opened);
-        (sealed[2], opened.can_move)
+        let can_move = payload == [1] && could_move(to, from.user, &from.id).unwrap();
+        (sealed[2], can_move)
     };
     let bundle = b.bundle();
     assert_eq!(send(&mut a, &mut b, Some(&bundle)), (1, false));

@@ -1,11 +1,11 @@
 //! Chats, their members, the people in them and their invites: the inbound
 //! writers of the Dart `ChatStore`, and the lines a group's history shows.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use courier::rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::messages::{refresh_last, GROUP_EVENT};
-use crate::Result;
+use courier::Result;
 
 /// A group as the server describes it (`GET /v3.0/channels/{id}`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,12 +17,29 @@ pub struct Roster {
     pub created_ms: i64,
 }
 
-/// What the server said of a group this phone has no row for.
-#[derive(Clone, Debug, Default, PartialEq)]
+impl Roster {
+    /// The Dart `groupRosterFromJson`.
+    pub fn from_json(json: &Value) -> Option<Roster> {
+        let text = |name: &str| json[name].as_str().map(String::from);
+        let mut roles = std::collections::BTreeMap::new();
+        for member in json["members"].as_array().into_iter().flatten() {
+            roles.insert(member.as_str()?.to_string(), "member".to_string());
+        }
+        for (member, role) in json["roles"].as_object().into_iter().flatten() {
+            roles.insert(member.clone(), role.as_str()?.to_string());
+        }
+        Some(Roster {
+            name: text("name"),
+            avatar_url: text("avatar_url"),
+            roles: roles.into_iter().collect(),
+            created_ms: json["created_at"].as_f64().unwrap_or(0.0) as i64,
+        })
+    }
+}
+
+/// What the server says of a group, once it was asked.
+#[derive(Clone, Debug)]
 pub enum Group {
-    #[default]
-    NotAsked,
-    /// Gone, or not ours to see.
     Gone,
     Is(Roster),
 }
@@ -111,7 +128,7 @@ pub fn members(db: &Connection, channel: &str) -> Result<Vec<String>> {
         "SELECT user_id FROM channel_members WHERE channel_id = ? AND removed_at IS NULL",
     )?;
     let users = query.query_map([channel], |row| row.get(0))?;
-    Ok(users.collect::<rusqlite::Result<_>>()?)
+    Ok(users.collect::<courier::rusqlite::Result<_>>()?)
 }
 
 /// Shown in the chat list, or not: a deleted group, or one we are back in.
@@ -217,7 +234,7 @@ pub fn note_new_identity(db: &Connection, user: &str, now: i64) -> Result<()> {
           WHERE c.tombstoned = 0",
     )?;
     let chats = query.query_map([user], |row| row.get::<_, String>(0))?;
-    for channel in chats.collect::<rusqlite::Result<Vec<_>>>()? {
+    for channel in chats.collect::<courier::rusqlite::Result<Vec<_>>>()? {
         // a message's id is its own in all chats, so the chat is in it
         let id = format!("sc-{user}-{channel}-{now}");
         let event = ("securityCode", &[user.to_string()][..], None);

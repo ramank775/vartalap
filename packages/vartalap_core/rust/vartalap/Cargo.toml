@@ -1,0 +1,27 @@
+[package]
+name = "vartalap"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+description = "Vartalap on the core: what is in a message, where it is kept, what a notification says, and the library the phone loads"
+
+[lib]
+name = "vartalap_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+courier = { path = "../core" }
+prost = "0.14"
+serde_json = "1"
+uuid = "1"
+
+# Android's calls; built on Linux too, so that CI checks it.
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+jni = "0.22"
+
+[dev-dependencies]
+base64 = "0.22"
+
+[build-dependencies]
+prost-build = "0.14"

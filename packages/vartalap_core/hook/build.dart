@@ -55,7 +55,7 @@ void main(List<String> args) => build(args, (input, output) async {
       final name = target.replaceAll('-', '_');
       await _run(
         'cargo',
-        ['build', '--locked', '--release', '--lib', '-p', 'vartalap-core']
+        ['build', '--locked', '--release', '--lib', '-p', 'vartalap']
             .followedBy(['--target', target]).toList(),
         workingDirectory: rust.toFilePath(),
         environment: {
@@ -83,7 +83,7 @@ void main(List<String> args) => build(args, (input, output) async {
         rust.resolve('Cargo.lock'),
         rust.resolve('rust-toolchain.toml'),
         for (final folder in [
-          for (final crate in ['core', 'crypto', 'store']) rust.resolve(crate),
+          for (final crate in ['core', 'crypto', 'vartalap']) rust.resolve(crate),
           input.packageRoot.resolve('../../docs/proto'),
         ])
           for (final file

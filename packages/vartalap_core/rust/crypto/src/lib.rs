@@ -12,6 +12,7 @@
 mod curve;
 mod devices;
 mod group;
+mod keys;
 mod proto;
 mod records;
 mod sealed;
@@ -21,10 +22,12 @@ mod signal;
 mod tests;
 
 pub use devices::{accept_devices, devices, sign_devices, Device};
+pub use keys::create_keys;
 pub use records::RecordCipher;
 pub use sealed::{
-    applied, drop_group_key, group_key, open, reset_session, seal_devices, seal_dm, seal_group,
-    session_device, version, Context, Opened, Target, Version,
+    applied, could_move, drop_group_key, group_key, open, reset_session, seal_devices, seal_dm,
+    seal_group, session_device, start_session, takes_quantum, version, Context, Opened, Target,
+    Version,
 };
 pub use session::Bundle;
 pub use signal::{quantum_key, QuantumKey};
