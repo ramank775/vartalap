@@ -24,6 +24,7 @@ export 'src/auth_client.dart'
         AuthClientException,
         ContactMatch,
         OtpSendResult,
+        OtpSms,
         OtpVerifyResult,
         SessionRefreshResult,
         UsernameAvailability;

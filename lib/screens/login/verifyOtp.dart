@@ -20,15 +20,15 @@ class VerifyOtpScreen extends StatefulWidget {
   /// How long the server wants before another send (its `retryAfter`).
   final Duration retryAfter;
 
-  /// What the code text looks like, in the server's words; null = nothing.
-  final String? hint;
+  /// What the code text looks like; null = the server does not say.
+  final OtpSms? sms;
 
   const VerifyOtpScreen({
     super.key,
     required this.authService,
     required this.phone,
     required this.retryAfter,
-    this.hint,
+    this.sms,
   });
 
   @override
@@ -41,7 +41,7 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
   bool _resending = false;
   int _resendIn = 0;
   Timer? _resendTimer;
-  late String? _hint = widget.hint;
+  late OtpSms? _sms = widget.sms;
 
   @override
   void initState() {
@@ -76,7 +76,7 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
       if (!mounted) return;
       _otpController.clear();
       setState(() {
-        _hint = sent.hint;
+        _sms = sent.sms;
         _startResendCountdown(sent.retryAfter);
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -115,6 +115,7 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final gap = _sms == null ? kSpaceLg : kSpaceMd;
 
     return Scaffold(
       appBar: AppBar(
@@ -147,22 +148,17 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
                   color: scheme.onSurfaceVariant,
                 ),
               ),
-              if (_hint case final hint?) ...[
+              if (_sms case final sms?) ...[
                 const SizedBox(height: kSpaceSm),
-                Text(
-                  hint,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
+                _SmsExample(sms),
               ],
-              const SizedBox(height: kSpaceLg),
+              SizedBox(height: gap),
               // OTP input with individual character display
               _OtpInput(
                 controller: _otpController,
                 onCompleted: _onConfirm,
               ),
-              const SizedBox(height: kSpaceLg),
+              SizedBox(height: gap),
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
@@ -223,6 +219,59 @@ class _VerifyOtpScreenState extends State<VerifyOtpScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The code text as a phone shows it: it need not name Vartalap, and then
+/// looks like somebody else's.
+class _SmsExample extends StatelessWidget {
+  final OtpSms sms;
+
+  const _SmsExample(this.sms);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final small = Theme.of(context)
+        .textTheme
+        .bodySmall
+        ?.copyWith(color: scheme.onSurfaceVariant);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Our SMS partner sends it. Look for this message:', style: small),
+        const SizedBox(height: kSpaceSm),
+        Container(
+          padding: const EdgeInsets.symmetric(
+              horizontal: kSpaceMd, vertical: kSpaceSm),
+          decoration: BoxDecoration(
+            // not the grey of the boxes under it: nothing to type here
+            color: scheme.secondaryContainer,
+            // a message that came in, its corner towards the sender
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(kRadiusSm / 2),
+              topRight: Radius.circular(kRadiusMd),
+              bottomLeft: Radius.circular(kRadiusMd),
+              bottomRight: Radius.circular(kRadiusMd),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                sms.from,
+                style: small?.copyWith(
+                    color: scheme.primary, fontWeight: FontWeight.w600),
+              ),
+              Text(
+                sms.text,
+                style: small?.copyWith(color: scheme.onSecondaryContainer),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
