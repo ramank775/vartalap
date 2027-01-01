@@ -99,6 +99,16 @@ object NativeWake {
         null
     }
 
+    /** The app is being opened: what the server has for it is on its way while
+     *  Flutter starts. If this fails the app asks as ever. */
+    fun fetch(context: Context) {
+        try {
+            open(context) { it.add("job", "fetch") }?.run("fetch")
+        } catch (e: Throwable) {
+            Log.w("VartalapPush", "native fetch: ${e.javaClass.name}")
+        }
+    }
+
     /** A chat notification's button: no [reply], the chat was read. False:
      *  nothing was done, so the app has to. Once something is stored it never
      *  is, or a reply would go twice. */

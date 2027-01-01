@@ -1,15 +1,18 @@
-/// A push wake that asks the server itself (packages/vartalap_core/rust/vartalap/
+/// A push wake, and an app, that ask the server themselves (packages/vartalap_core/rust/vartalap/
 /// src/online.rs), over TLS to a server here. That its first packet carries the
 /// question is in rust/net/src/tests.rs: Dart's server takes no early data.
 /// Needs `cargo build --examples` in packages/vartalap_core/rust, and openssl.
 library vartalap.services.rust_online_test;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vartalap_proto/vartalap_proto.dart' as pb;
 import 'package:vartalap_sync/vartalap_sync.dart';
 
+import '../core_process.dart';
 import 'two_phones.dart';
 
 const alice = '0a11ce001', bob = '0b0b00002';
@@ -136,8 +139,9 @@ void main() {
       expect((wake.app, wake.later), (null, null));
       expect(server.asked, hasLength(2));
       expect(came, isEmpty, reason: 'nor is it told who we are');
-      expect(await b.held('https'), isEmpty,
-          reason: 'what was kept may be why');
+      expect(await b.held('https'),
+          strange ? isEmpty : ['https://localhost:$port'],
+          reason: 'what was kept may be why, if someone is there');
     }
     await stranger!.close(force: true);
     expect(await texts(), ['hello', 'hello']);
@@ -158,4 +162,70 @@ void main() {
     }
     await silent.close();
   }, skip: skip);
+
+  group('the app', () {
+    late CoreProcess core;
+    setUp(() async => core = await CoreProcess.open(
+        db: b.path, user: bob, device: b.device, key: b.key));
+    tearDown(() => core.close());
+
+    /// What Android does as the app is opened, before Flutter.
+    Future<void> opening({int? port}) => core.job({
+          ...online(port: port),
+          'job': 'fetch',
+          'db': b.path,
+          'user': bob,
+          'device': b.device,
+          'key': base64Encode(b.key),
+        });
+
+    /// How many ops came, if it was answered, and whether to ask again.
+    Future<(int?, bool)> fetch({int since = 0, int? port}) async {
+      final said = await core.fetch({...online(port: port), 'since': since});
+      final page = said['page'] as String?;
+      final ops = page == null
+          ? null
+          : pb.PendingPage.fromBuffer(base64Decode(page)).envelopes.length;
+      return (ops, said['again'] as bool);
+    }
+
+    test('finds its first fetch answered, and asks on', () async {
+      await a.write(dm, 'one');
+      await a.wakeDart(server);
+      await opening();
+      expect(came, [('/v3.0/sync/pending', 'Bearer a')]);
+      await a.write(dm, 'two');
+      await a.wakeDart(server);
+      expect(await fetch(), (1, true));
+      expect(came, hasLength(1), reason: 'that was from before');
+      expect(await fetch(), (2, false));
+      expect(came, hasLength(2));
+      expect(await b.held('https'), ['https://localhost:${https.port}']);
+    });
+
+    test('a fetch from elsewhere, or for someone else, is not its', () async {
+      await opening();
+      expect((await fetch(since: 5)).$2, isFalse);
+      await opening();
+      final said = await core.fetch({
+        ...online(),
+        'headers': {'Authorization': 'Bearer z'},
+        'since': 0,
+      });
+      expect(said['again'], isFalse);
+      expect(came.last.$2, 'Bearer z');
+    });
+
+    test('nobody there: it says so, and keeps what it had', () async {
+      await fetch();
+      await fetch();
+      final port = https.port;
+      await https.close(force: true);
+      await opening(port: port);
+      expect(await fetch(port: port), (null, false));
+      expect(await b.held('https'), ['https://localhost:$port']);
+      https = await serve(port, 'cert');
+      expect(await fetch(), (0, false));
+    });
+  }, skip: skip ?? skipCore);
 }

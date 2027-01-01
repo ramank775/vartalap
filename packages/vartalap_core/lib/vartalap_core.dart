@@ -14,13 +14,14 @@ import 'package:ffi/ffi.dart';
 /// own, never on the one that draws.
 class Core {
   final Isolate _worker;
+  final String _library;
   final SendPort _asks;
   final ReceivePort _answers;
   final _waiting = Queue<Completer<Map<String, dynamic>>>();
   late final Object _phone;
   bool _closed = false;
 
-  Core._(this._worker, this._asks, this._answers);
+  Core._(this._worker, this._library, this._asks, this._answers);
 
   /// Opens [user]'s database at [db], which must be there; [key] is its
   /// records' wrapping key. Throws if it cannot.
@@ -51,7 +52,7 @@ class Core {
         onError: answers.sendPort,
         onExit: answers.sendPort,
         debugName: 'core');
-    core = Core._(worker, await asks.future, answers);
+    core = Core._(worker, library, await asks.future, answers);
     // Android ends a Flutter in the background without a word, and its threads
     // go on
     Isolate.current.addOnExitListener(core._asks, response: _gone);
@@ -86,6 +87,18 @@ class Core {
     return said;
   }
 
+  /// What the server holds for us, asked with the first packet where it can be
+  /// (`online::fetch`). On a thread of its own: it waits for the network.
+  Future<Map<String, dynamic>> fetch(Map<String, Object?> of) async {
+    if (_closed) throw StateError('the core is closed');
+    final (library, phone) = (_library, _phone);
+    final said = await Isolate.run(
+        () => _call(DynamicLibrary.open(library), {'fetch': of, 'phone': phone}),
+        debugName: 'fetch');
+    if (said['error'] case final String why) throw StateError(why);
+    return said;
+  }
+
   /// After what was asked before.
   Future<void> close() async {
     if (_closed) return;
@@ -112,10 +125,6 @@ class Core {
   static void _work((SendPort, String) start) {
     final (answers, library) = start;
     final core = DynamicLibrary.open(library);
-    final ask = core.lookupFunction<Pointer<Utf8> Function(Pointer<Uint8>, Size),
-        Pointer<Utf8> Function(Pointer<Uint8>, int)>('vartalap_core_ask');
-    final free = core.lookupFunction<Void Function(Pointer<Utf8>),
-        void Function(Pointer<Utf8>)>('vartalap_core_free');
     Object? phone;
     final asks = ReceivePort();
     asks.listen((Object? what) {
@@ -124,18 +133,26 @@ class Core {
         if (phone == null) return;
         what = {'phone': phone, 'close': true};
       }
-      final json = utf8.encode(jsonEncode(what));
-      final given = malloc<Uint8>(json.length);
-      given.asTypedList(json.length).setAll(0, json);
-      final text = ask(given, json.length);
-      malloc.free(given);
-      final answer = text.toDartString();
-      free(text);
-      final said = jsonDecode(answer) as Map<String, dynamic>;
+      final said = _call(core, what);
       phone ??= said['phone'];
       answers.send(said);
     });
     answers.send(asks.sendPort);
+  }
+
+  static Map<String, dynamic> _call(DynamicLibrary core, Object? what) {
+    final ask = core.lookupFunction<Pointer<Utf8> Function(Pointer<Uint8>, Size),
+        Pointer<Utf8> Function(Pointer<Uint8>, int)>('vartalap_core_ask');
+    final free = core.lookupFunction<Void Function(Pointer<Utf8>),
+        void Function(Pointer<Utf8>)>('vartalap_core_free');
+    final json = utf8.encode(jsonEncode(what));
+    final given = malloc<Uint8>(json.length);
+    given.asTypedList(json.length).setAll(0, json);
+    final text = ask(given, json.length);
+    malloc.free(given);
+    final answer = text.toDartString();
+    free(text);
+    return jsonDecode(answer) as Map<String, dynamic>;
   }
 }
 

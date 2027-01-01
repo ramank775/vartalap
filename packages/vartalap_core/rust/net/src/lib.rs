@@ -126,6 +126,7 @@ impl Https {
 
     /// A GET, or a POST of [body], JSON. [harmless]: it does nothing the second
     /// time that it did not the first, so it need not wait for the greetings.
+    /// [`ErrorKind::NotConnected`]: nobody was reached, and this is as good as new.
     pub fn ask(&mut self, path: &str, body: Option<&str>, harmless: bool) -> io::Result<Answer> {
         if path.contains(['\r', '\n', ' ']) {
             return Err(bad("not a path"));
@@ -154,7 +155,11 @@ impl Https {
             }
         }
         for with_ticket in [true, false] {
-            let mut line = self.connect(with_ticket)?;
+            let line = self.dial().map_err(|why| {
+                // nothing that was kept is at fault
+                io::Error::new(ErrorKind::NotConnected, why)
+            })?;
+            let mut line = self.greet(line, with_ticket)?;
             let connected = began.elapsed();
             if !harmless {
                 while line.ssl().in_early_data() {
@@ -178,6 +183,7 @@ impl Https {
             // as if we had never met
             let refused = done.as_ref().map_or(true, |answer| answer.status == 425);
             if early && refused && began.elapsed() < AGAIN {
+                self.left.address = None;
                 continue;
             }
             // a server that fails may not be ours any more
@@ -197,8 +203,7 @@ impl Https {
         Ok(answer)
     }
 
-    fn connect(&mut self, with_ticket: bool) -> io::Result<SslStream<TcpStream>> {
-        let line = self.dial()?;
+    fn greet(&mut self, line: TcpStream, with_ticket: bool) -> io::Result<SslStream<TcpStream>> {
         line.set_nodelay(true)?;
         line.set_read_timeout(Some(ANSWER))?;
         line.set_write_timeout(Some(ANSWER))?;
@@ -215,8 +220,8 @@ impl Https {
         tls.connect(line).map_err(bad)
     }
 
-    fn dial(&mut self) -> io::Result<TcpStream> {
-        if let Some(address) = self.left.address.take() {
+    fn dial(&self) -> io::Result<TcpStream> {
+        if let Some(address) = self.left.address {
             let address = SocketAddr::new(address, self.port);
             if let Ok(line) = TcpStream::connect_timeout(&address, CONNECT_AGAIN) {
                 return Ok(line);
@@ -233,13 +238,14 @@ impl Https {
     }
 
     /// All is asked: what to keep for the next time. The connection stays open
-    /// for a while in case that is soon.
-    pub fn leave(&mut self) -> Left {
+    /// for a while in case that is soon. [patient]: waits a little for tickets;
+    /// else the next answer on this connection brings them.
+    pub fn leave(&mut self, patient: bool) -> Left {
         let arrived = self.arrived.clone();
         let arrived = || arrived.lock().unwrap_or_else(PoisonError::into_inner);
         // the tickets come by themselves, a round trip after the greetings; a
         // read takes them in, and only says so for an answer
-        for _ in 0..TICKET_TRIES {
+        for _ in 0..if patient { TICKET_TRIES } else { 0 } {
             if !arrived().is_empty() || self.left.tickets.len() >= 2 {
                 break;
             }

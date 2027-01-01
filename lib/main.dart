@@ -11,6 +11,7 @@
 library vartalap.main;
 
 import 'dart:async';
+import 'dart:convert' show base64Decode;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' show min;
@@ -349,6 +350,21 @@ class AppServices {
     crypto.tick = scheduler.tickSoon;
     final core = _core = _openCore(path, userId, cryptoRecords!.wrappingKey);
     scheduler.sendBy(core.then((core) => crypto.core = core.ask), authClient.ask);
+    restTransport.quicker = (since, headers) async {
+      final said = await (await core).fetch({
+        'url': authClient.baseUrl.origin,
+        // as NativeWake.kt has them, whose connection it may go on with
+        'headers': {...headers, ...configStore.appBuild.headers},
+        'since': since,
+      });
+      for (final line in said['log'] as List) {
+        debugPrint('$line');
+      }
+      final page = said['page'] as String?;
+      return page == null
+          ? null
+          : (page: base64Decode(page), again: said['again'] == true);
+    };
     LiveLocation.instance = LiveLocation(
         store: store, selfUserId: userId, tick: scheduler.tickSoon);
     // The server keeps an envelope 30 days; so does the re-send log.
@@ -789,12 +805,18 @@ Future<int> pullPendingPages(
       await sub.cancel();
       // A frame that failed keeps the pointer before it, so the next
       // pull from there brings it back.
-      if (handled.length < ids.length) break;
-      final newest = page.envelopes.isEmpty
-          ? since
-          : page.envelopes.last.serverTimestampMs;
-      await receiver.advanceSyncPointer(newest,
-          release: page.more ? null : token);
+      final all = handled.length == ids.length;
+      if (all) {
+        final newest = page.envelopes.isEmpty
+            ? since
+            : page.envelopes.last.serverTimestampMs;
+        await receiver.advanceSyncPointer(newest,
+            release: page.more || page.again ? null : token);
+      }
+      // Asked for before the app was up: a socket that came up since holds
+      // back what came after that, for this to bring.
+      if (page.again) continue;
+      if (!all) break;
       // Never spin on a page that moved nothing. ponytail: more than a
       // page of frames in one millisecond stalls here; that needs an
       // op_id tie-break in the cursor.
@@ -1415,6 +1437,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       services.backUpSoon();
       // not after the backoff the background's cut network built up
       unawaited(services.wsTransport.retryNow());
+      // what came meanwhile need not wait for the socket
+      if (services.wsTransport.currentState != TransportState.connected) {
+        unawaited(services.pullPendingSync());
+      }
       // the socket sends again
       unawaited(Workmanager()
           .cancelByUniqueName(AppServices._sendJob)

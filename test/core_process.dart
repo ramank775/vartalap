@@ -55,6 +55,14 @@ class CoreProcess {
   Future<Map<String, dynamic>> ask(Map<String, Object?> what) =>
       _ask({...what, 'phone': _phone});
 
+  /// [Core.fetch].
+  Future<Map<String, dynamic>> fetch(Map<String, Object?> of) =>
+      ask({'fetch': of});
+
+  /// What Kotlin has the same process do (`NativeWake.fetch`).
+  Future<Map<String, dynamic>> job(Map<String, Object?> account) =>
+      _ask(account);
+
   Future<Map<String, dynamic>> _ask(Map<String, Object?> what) async {
     final answer = Completer<Map<String, dynamic>>();
     _waiting.add(answer);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:vartalap_proto/vartalap_proto.dart' as pb;
@@ -33,6 +34,13 @@ class RestTransport implements Transport {
   /// How long [pullPendingSync] waits with nothing arriving. Not for the
   /// whole page: a full one over 2G takes longer, and would never land.
   final Duration silence;
+
+  /// A way that may be quicker to what [pullPendingSync] asks for, tried first:
+  /// the page, or null. Given up once it let us down three times in a row where
+  /// our own way did not. [again]: what it has is from before it was asked.
+  Future<({Uint8List page, bool again})?> Function(
+      int since, Map<String, String> headers)? quicker;
+  int _letDown = 0;
 
   bool _disposed = false;
   StreamSubscription<bool>? _connectivitySub;
@@ -244,22 +252,36 @@ class RestTransport implements Transport {
   /// for feeding each returned envelope into the inbound apply pipeline
   /// (typically via [WsTransport.injectPush]). Returns null on transport
   /// failure or non-2xx so callers can fail open and retry on next tick
-  /// — and so they never mistake "could not ask" for "nothing new".
-  Future<({List<InboundEnvelope> envelopes, bool more})?> pullPendingSync({
+  /// — and so they never mistake "could not ask" for "nothing new". With
+  /// `again` there may be more by now ([quicker]).
+  Future<({List<InboundEnvelope> envelopes, bool more, bool again})?>
+      pullPendingSync({
     int since = 0,
   }) async {
     if (_disposed) return null;
     final token = auth.currentAccesskey;
     if (token == null) return null;
+    final headers = {
+      'Authorization': 'Bearer $token',
+      ...attestationHeader(auth),
+    };
+    final quicker = _letDown < 3 ? this.quicker : null;
+    if (quicker != null) {
+      try {
+        final quick = await quicker(since, headers);
+        if (quick != null) {
+          _letDown = 0;
+          return _pageOf(quick.page, again: quick.again);
+        }
+      } catch (e) {
+        print('RestTransport: asking myself: $e');
+      }
+    }
     final uri = baseUrl.resolve('/v3.0/sync/pending?since=$since');
     final http.Response resp;
     try {
       final request = http.Request('GET', uri)
-        ..headers.addAll({
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/x-protobuf',
-          ...attestationHeader(auth),
-        });
+        ..headers.addAll({...headers, 'Accept': 'application/x-protobuf'});
       final answer = await _client.send(request).timeout(silence);
       resp = http.Response.bytes(
           await http.ByteStream(answer.stream.timeout(silence)).toBytes(),
@@ -271,9 +293,16 @@ class RestTransport implements Transport {
       print('RestTransport: GET ${uri.path} answered ${resp.statusCode}');
       return null;
     }
+    if (quicker != null) _letDown++;
+    return _pageOf(resp.bodyBytes);
+  }
+
+  ({List<InboundEnvelope> envelopes, bool more, bool again})? _pageOf(
+      Uint8List body,
+      {bool again = false}) {
     final pb.PendingPage page;
     try {
-      page = pb.PendingPage.fromBuffer(resp.bodyBytes);
+      page = pb.PendingPage.fromBuffer(body);
     } catch (_) {
       return null;
     }
@@ -283,6 +312,7 @@ class RestTransport implements Transport {
           if (inboundOrNull(env) case final inbound?) inbound,
       ],
       more: page.more,
+      again: again,
     );
   }
 }

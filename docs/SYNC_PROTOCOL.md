@@ -1222,8 +1222,9 @@ before `t`.
 
 #### `GET /v3.0/sync/pending`
 
-**May come as TLS early data** (decision 435): a phone that was just woken sends
-this request with its first packet, which someone who recorded it can send again.
+**May come as TLS early data** (decisions 435, 436): a phone that was just woken,
+or whose app was just opened, sends this request with its first packet, which
+someone who recorded it can send again.
 So it MUST change nothing at the server that a second one would change again. It
 is the only request a client may send that way; any other waits for the handshake.
 A server or proxy that does not want it answers `425 Too Early`, and the client
@@ -1273,10 +1274,14 @@ logged out still comes. To be revisited with end-to-end encryption.
 **When the client calls it** (client-driven, not server-driven):
 1. App start, when a session restores with a signed-in user
    (`main.dart` ~L87) — picks up anything queued since the last run.
+   On Android the first page is asked for before Flutter starts
+   (`NativeWake.fetch`); the app then asks once more, since a socket
+   that came up meanwhile holds back what came after that page.
 2. Immediately after login, once the inbound receiver is rebuilt for
    the new user (`main.dart` ~L202).
 3. On every WS reconnect (`main.dart` ~L273, ~L287), including the
    ntfy-wake-triggered reconnect (§12.3).
+4. Back on screen with the socket down, without waiting for it.
 
 **Failure handling:** a non-2xx or transport failure ends the loop
 with the pointer where it was. Nothing is lost: the timeline keeps

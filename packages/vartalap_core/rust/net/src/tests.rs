@@ -146,7 +146,7 @@ fn the_second_process_asks_with_its_first_packet() {
             log[0].ends_with(if want_early { "early" } else { "in full" }),
             "{log:?}"
         );
-        left = phone.leave();
+        left = phone.leave(true);
         assert!(!left.tickets.is_empty() && left.tickets.len() <= TICKETS);
         assert!(left.address.is_some_and(|address| address.is_loopback()));
     }
@@ -158,7 +158,7 @@ fn what_does_something_waits_for_the_greetings() {
     let mut phone = server.phone(Left::default());
     phone.ask("/", None, true).unwrap();
     server.seen.recv().unwrap();
-    let mut phone = server.phone(phone.leave());
+    let mut phone = server.phone(phone.leave(true));
     phone.ask("/wss/ops", Some("{\"a\":1}"), false).unwrap();
     let (question, early) = server.seen.recv().unwrap();
     assert!(
@@ -178,7 +178,7 @@ fn a_server_that_does_not_know_the_ticket_is_asked_again() {
     let mut phone = server.phone(Left::default());
     phone.ask("/", None, true).unwrap();
     server.seen.recv().unwrap();
-    let left = phone.leave();
+    let left = phone.leave(true);
     drop(phone);
     server.forget.send(()).unwrap();
     let mut phone = server.phone(left);
@@ -194,7 +194,7 @@ fn too_early_says_the_server_and_gets_it_once_more() {
     let server = server("425", "localhost", &[OK, late, OK]);
     let mut phone = server.phone(Left::default());
     phone.ask("/", None, true).unwrap();
-    let mut phone = server.phone(phone.leave());
+    let mut phone = server.phone(phone.leave(true));
     assert_eq!(phone.ask("/", None, true).unwrap().status, 200);
     let early: Vec<_> = server.seen.iter().take(3).map(|seen| seen.1).collect();
     assert_eq!(early, [false, true, false]);
@@ -247,7 +247,24 @@ fn a_server_that_moved_is_looked_up() {
     let mut phone = server.phone(left);
     // the server listens on 127.0.0.1 only
     assert_eq!(phone.ask("/", None, true).unwrap().status, 200);
-    assert_eq!(phone.leave().address, Some("127.0.0.1".parse().unwrap()));
+    assert_eq!(
+        phone.leave(true).address,
+        Some("127.0.0.1".parse().unwrap())
+    );
+}
+
+#[test]
+fn with_no_network_the_tickets_stay() {
+    let server = server("offline", "localhost", &[OK; 2]);
+    let mut phone = server.phone(Left::default());
+    phone.ask("/", None, true).unwrap();
+    let left = phone.leave(true);
+    let mut gone = Https::new("https://localhost:1", &[], &server.roots, left.clone())
+        .unwrap()
+        .unwrap();
+    let why = gone.ask("/", None, true).err().unwrap();
+    assert_eq!(why.kind(), ErrorKind::NotConnected);
+    assert_eq!(gone.leave(false), left);
 }
 
 #[test]

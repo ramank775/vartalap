@@ -3,7 +3,7 @@
 use courier::wake::{self, End, Host};
 use serde_json::{json, Value};
 
-use crate::online::Online;
+use crate::online::{self, Online};
 use crate::{act, Act, Shown, Store, Vartalap};
 
 /// [account]: `db`, `user`, `device`, `readReceipts`, `shown`, `assets`, and the
@@ -11,6 +11,7 @@ use crate::{act, Act, Shown, Store, Vartalap};
 /// - `wake`: a push came ([`wake::run`]);
 /// - `check`: the same, now and then, in case a push did not;
 /// - `send`: what is still to be sent;
+/// - `fetch`: the app is being opened, and will ask for this ([`online::first`]);
 /// - `act`: a button of `channel`'s notification, Mark as read or its `reply`.
 ///
 /// With a `url` and the `headers` of a request to it, the core asks the server
@@ -27,7 +28,8 @@ pub fn run(account: &Value, key: &[u8], host: &mut impl Host<Shown>) -> Value {
     let end = match Online::new(account, store, host) {
         Some(mut online) => {
             let end = work(account, store, &mut online);
-            online.over(store);
+            // the app goes on from there at once
+            online.over(store, account["job"] != "fetch");
             end
         }
         None => work(account, store, host),
@@ -46,6 +48,10 @@ fn work(account: &Value, store: &mut Store, host: &mut impl Host<Shown>) -> End 
             Ok(Some(why)) => End::Later(why),
             Err(why) => End::App(why.0),
         },
+        Some("fetch") => {
+            online::first(account, store, host);
+            End::Done
+        }
         Some("act") => {
             let what = account["reply"].as_str().map_or(Act::Read, Act::Reply);
             act(store, host, account["channel"].as_str().unwrap_or(""), what)

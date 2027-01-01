@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use base64::{prelude::BASE64_STANDARD, Engine};
 use serde_json::{json, Value};
 
-use crate::{job, running, Store};
+use crate::{job, online, running, Store};
 
 /// The accounts that are open, by number: the app's, and that of a Flutter that
 /// runs in the background beside it.
@@ -24,7 +24,8 @@ fn open_ones() -> MutexGuard<'static, BTreeMap<u64, Arc<Mutex<Store>>>> {
 
 /// Does what the JSON at [ask], [len] bytes, says, and waits for the database:
 /// not for the thread that draws. `open`, an account, answers with its `phone`;
-/// `close` ends that; the rest, with a `phone`, is [`running::ask`]'s. The answer
+/// `close` ends that; `fetch` is [`online::fetch`]'s, which waits for the network
+/// beside the others; the rest, with a `phone`, is [`running::ask`]'s. The answer
 /// is JSON too, `{"error": why}` if it went wrong, and goes to
 /// [`vartalap_core_free`].
 ///
@@ -66,6 +67,9 @@ fn answer(ask: &[u8]) -> Result<Value, String> {
         return Ok(json!({}));
     }
     let store = open_ones().get(&phone).cloned().ok_or("not open")?;
+    if let Some(of) = ask.get("fetch") {
+        return online::fetch(&store, of);
+    }
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
     running::ask(&mut store, &ask)
 }
