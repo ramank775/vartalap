@@ -1,5 +1,7 @@
+import 'dart:typed_data';
+
 import 'ack.dart';
-import 'wire.dart' show FrameClass, kEnvelopeFlagSilent;
+import 'wire.dart' show FrameClass, kEnvelopeFlagAgain, kEnvelopeFlagSilent;
 
 /// Transport state per SPIKE_B_SYNC.md §7.
 enum TransportState { connected, connecting, disconnected }
@@ -20,12 +22,22 @@ class OutboundFrame {
   /// peer)` from it instead of reading a channel row.
   final String? peer;
 
+  /// The whole `WS_OP`, from the Rust core, which sealed it: [ops] then only
+  /// says whose acks to expect.
+  final Uint8List? whole;
+
   const OutboundFrame({
     required this.kind,
     required this.resourceId,
     required this.ops,
     this.peer,
-  });
+  }) : whole = null;
+
+  OutboundFrame.whole(Uint8List this.whole, List<String> ops)
+      : kind = '',
+        resourceId = '',
+        peer = null,
+        ops = [for (final id in ops) FramedOp(opId: id, payload: const [])];
 }
 
 class FramedOp {
@@ -53,6 +65,9 @@ class FramedOp {
   /// message's timer (decision 222), a live-location op's keep time.
   final int ttlSec;
 
+  /// [kEnvelopeFlagAgain].
+  final bool again;
+
   const FramedOp({
     required this.opId,
     required this.payload,
@@ -61,12 +76,15 @@ class FramedOp {
     this.frameClass = FrameClass.message,
     this.wakes,
     this.ttlSec = 0,
+    this.again = false,
   });
 
   /// `Envelope.flags`: the class, and SILENT unless the op wakes.
-  int get flags => wakes == null
-      ? frameClass.flags
-      : (frameClass.index << 1) | (wakes! ? 0 : kEnvelopeFlagSilent);
+  int get flags =>
+      (wakes == null
+          ? frameClass.flags
+          : (frameClass.index << 1) | (wakes! ? 0 : kEnvelopeFlagSilent)) |
+      (again ? kEnvelopeFlagAgain : 0);
 }
 
 /// Transport contract per SPIKE_B_SYNC.md §7.

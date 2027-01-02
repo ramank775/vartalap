@@ -4,15 +4,22 @@
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub mod android;
 mod channels;
+pub mod dart;
+mod files;
 mod live;
 #[macro_use]
 mod messages;
+mod act;
+pub mod job;
 mod notify;
+mod online;
 mod receive;
+mod running;
 mod sending;
 
+pub use act::{run as act, Act, Acted};
 pub use channels::{Group, Roster};
-pub use notify::{to_json, Chat, Line, Unread};
+pub use notify::{Chat, Line, Unread};
 pub use receive::{adopt_group, Effect};
 pub use sending::queue_receipts;
 
@@ -24,7 +31,7 @@ use courier::wake::{Answer, Wakes, Why};
 use courier::{App, Cx, Envelope, Error, Marks, Result};
 use prost::Message;
 use receive::Receiving;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The payloads, from docs/proto.
 #[allow(clippy::all)]
@@ -50,6 +57,8 @@ pub struct Vartalap {
     /// No app is running to do what an [`Effect`] asks, as for a push that
     /// finds it closed: see [`Error::NeedsApp`].
     pub alone: bool,
+    /// A push says something came: to find nothing is worth a word.
+    pub pushed: bool,
     /// §28: what we asked whom for, by channel and peer: the times between
     /// which a returned copy of our own message is kept.
     pub asked: HashMap<(String, String), (i64, i64)>,
@@ -73,6 +82,7 @@ impl Default for Vartalap {
         Vartalap {
             read_receipts: true,
             alone: false,
+            pushed: false,
             asked: HashMap::new(),
             groups: HashMap::new(),
             shown: "{}".into(),
@@ -122,15 +132,9 @@ impl App for Vartalap {
         Receiving { cx, app: self }.fetch_group(&channel)
     }
 
-    fn noticed(&mut self, cx: &mut Cx<Effect>, new_identity: bool, can_move: bool) -> Result<()> {
+    fn noticed(&mut self, cx: &mut Cx<Effect>) -> Result<()> {
         let user = cx.env.sender_user.clone();
-        if new_identity {
-            cx.effects.push(Effect::NewIdentity { user: user.clone() });
-        }
-        if can_move {
-            let device = cx.env.sender_device.clone();
-            cx.effects.push(Effect::CanMove { user, device });
-        }
+        cx.effects.push(Effect::NewIdentity { user });
         Ok(())
     }
 
@@ -172,6 +176,26 @@ impl App for Vartalap {
         sending::sent(db, kind, message, at, now)
     }
 
+    fn failed(
+        &self,
+        db: &Connection,
+        op_id: &str,
+        kind: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<()> {
+        sending::undo(db, op_id, kind, message, now)
+    }
+
+    fn kept(&self, db: &Connection, message: &str, now: i64) -> Result<()> {
+        db.prepare_cached(
+            "UPDATE messages SET message_state = 'read', state_updated_at = ?
+              WHERE message_id = ? AND message_state IN ('pending', 'sending', 'sent', 'delivered')",
+        )?
+        .execute(params![now, message])?;
+        Ok(())
+    }
+
     fn new_identity(&self, db: &Connection, user: &str, now: i64) -> Result<()> {
         channels::note_new_identity(db, user, now)
     }
@@ -188,11 +212,26 @@ impl App for Vartalap {
     }
 }
 
-/// What a wake shows; unexplained: we were woken and found nothing, so all it
-/// can say is "New activity".
-pub struct Shown {
-    pub unread: Unread,
-    pub unexplained: bool,
+/// What a phone is told to show.
+pub enum Shown {
+    /// After a wake. [unexplained]: a push came and we found nothing, so all it
+    /// can say is "New activity".
+    Woken { unread: Unread, unexplained: bool },
+    /// After a notification's button.
+    Acted(Acted),
+}
+
+impl Shown {
+    /// For the platform to draw.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Shown::Woken {
+                unread,
+                unexplained,
+            } => json!({ "unread": notify::to_json(unread), "unexplained": unexplained }),
+            Shown::Acted(acted) => json!({ "acted": act::to_json(acted) }),
+        }
+    }
 }
 
 impl Wakes for Vartalap {
@@ -276,8 +315,8 @@ impl Wakes for Vartalap {
 
     fn show(&mut self, db: &mut Connection, me: &str, pulled: usize, now: i64) -> Result<Shown> {
         let unread = notify::unread(db, me, &self.shown, &self.assets, now)?;
-        Ok(Shown {
-            unexplained: pulled == 0 && unread.in_chats == 0,
+        Ok(Shown::Woken {
+            unexplained: self.pushed && pulled == 0 && unread.in_chats == 0,
             unread,
         })
     }

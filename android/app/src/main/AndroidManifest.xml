@@ -59,6 +59,8 @@
     </queries>
     <application
         android:name=".Application"
+        android:appComponentFactory="com.one9x.vartalap.Parts"
+        tools:replace="android:appComponentFactory"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -119,6 +121,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/open_paths" />
         </provider>
+        <!-- WorkManager is set up by Application, with its own workers (Jobs.kt). -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                tools:node="remove" />
+        </provider>
         <!-- UnifiedPush events go through WakePushService (PushInbox.kt),
              which keeps them off a destroyed engine's inbox. -->
         <service
@@ -131,8 +143,8 @@
                 <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
             </intent-filter>
         </service>
-        <!-- A chat notification's Mark as read and Reply
-             (flutter_local_notifications runs them in an engine of its own). -->
+        <!-- A chat notification's Mark as read and Reply. ChatActions stands in
+             for it (Parts); on its own it starts Flutter for each. -->
         <receiver
             android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
             android:exported="false" />

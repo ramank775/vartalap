@@ -12,6 +12,7 @@ library vartalap_sync;
 export 'src/backoff.dart'
     show BackoffPolicy, ExponentialJitterBackoff, FixedBackoff;
 export 'src/clock.dart' show Clock, FakeClock;
+export 'src/core_sender.dart' show AskCore, AskServer;
 // Trim 4's DM id moved to the transport, which derives it on every
 // inbound DM (decision 218).
 export 'package:vartalap_transport/vartalap_transport.dart'

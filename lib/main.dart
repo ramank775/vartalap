@@ -11,6 +11,7 @@
 library vartalap.main;
 
 import 'dart:async';
+import 'dart:convert' show base64Decode;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' show min;
@@ -55,6 +56,7 @@ import 'package:vartalap/services/crash_reports.dart';
 import 'package:vartalap/services/tester_log.dart';
 import 'package:vartalap/services/device_contacts.dart';
 import 'package:vartalap/services/live_location.dart';
+import 'package:vartalap_core/vartalap_core.dart';
 import 'package:vartalap_crypto/vartalap_crypto.dart';
 import 'package:vartalap/services/message_crypto.dart';
 import 'package:vartalap/services/native_wake.dart';
@@ -346,11 +348,38 @@ class AppServices {
       ..selfUserId = userId
       ..seal = crypto.seal;
     crypto.tick = scheduler.tickSoon;
+    final core = _core = _openCore(path, userId, cryptoRecords!.wrappingKey);
+    scheduler.sendBy(core.then((core) => crypto.core = core.ask), authClient.ask);
+    restTransport.quicker = (since, headers) async {
+      final said = await (await core).fetch({
+        'url': authClient.baseUrl.origin,
+        // as NativeWake.kt has them, whose connection it may go on with
+        'headers': {...headers, ...configStore.appBuild.headers},
+        'since': since,
+      });
+      for (final line in said['log'] as List) {
+        debugPrint('$line');
+      }
+      final page = said['page'] as String?;
+      return page == null
+          ? null
+          : (page: base64Decode(page), again: said['again'] == true);
+    };
     LiveLocation.instance = LiveLocation(
         store: store, selfUserId: userId, tick: scheduler.tickSoon);
     // The server keeps an envelope 30 days; so does the re-send log.
-    unawaited(crypto.crypto.forgetSentBefore(
-        DateTime.now().subtract(const Duration(days: 30)).millisecondsSinceEpoch));
+    final now = DateTime.now();
+    final monthAgo =
+        now.subtract(const Duration(days: 30)).millisecondsSinceEpoch;
+    unawaited(core
+        .then((core) => core.ask({
+              'forgetSent': {
+                'before': monthAgo,
+                'now': now.millisecondsSinceEpoch,
+              }
+            }))
+        .then((_) {},
+            onError: (Object _) => crypto.crypto.forgetSentBefore(monthAgo)));
     scheduler.authFailures.listen(_authFailures.add);
     await scheduler.start();
     _userId = userId;
@@ -380,7 +409,6 @@ class AppServices {
         dbPath: path,
         assets: '$dbDir/assets',
         api: authClient.baseUrl,
-        ws: wsTransport.endpoint,
         build: configStore.appBuild.build,
       ).catchError(
           (Object e) => debugPrint('Native wake not set up: $e')));
@@ -398,6 +426,19 @@ class AppServices {
     openFailed.value = null;
   }
 
+  Future<Core>? _core;
+
+  /// The Rust core over the same database. It throws where there is none
+  /// (only Android has it) and where it is switched off: Dart sends then.
+  Future<Core> _openCore(String db, String userId, Uint8List key) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(kNativeWakeOffKey) ?? false) {
+      throw StateError('switched off in Tester mode');
+    }
+    return Core.open(
+        db: db, user: userId, device: authClient.deviceId!, key: key);
+  }
+
   /// [ensureKeysPublished] for the open account. Best effort: the next
   /// open or username change tries again.
   Future<void> publishKeys() async {
@@ -407,9 +448,21 @@ class AppServices {
       return;
     }
     try {
-      await ensureKeysPublished(store.db, records, authClient);
+      await ensureKeysPublished(store.db, records, authClient, core: _ownKeys);
     } catch (e) {
       debugPrint('Key publish failed: $e');
+    }
+  }
+
+  Future<E2eeKeyUpload?> _ownKeys({required bool more}) async {
+    try {
+      final said = await (await _core!).ask({
+        'keys': {'now': DateTime.now().millisecondsSinceEpoch, 'more': more}
+      });
+      return E2eeKeyUpload.fromJson(said['upload'] as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('Keys without the core: $e');
+      return null;
     }
   }
 
@@ -457,6 +510,8 @@ class AppServices {
     await receiver?.stop();
     await scheduler?.stop();
     scheduler = null;
+    await _core?.then((core) => core.close()).catchError((Object _) {});
+    _core = null;
     _backupTimer?.cancel();
     final backup = this.backup;
     this.backup = null;
@@ -677,6 +732,9 @@ class AppServices {
           ? (_) => unawaited(
               syncDeviceContacts(chatService).catchError((Object _) {}))
           : null,
+      core: _core?.then((core) => core.ask),
+      server: authClient.ask,
+      queued: scheduler?.tickSoon,
     );
     await next.start();
     inboundReceiver = next;
@@ -769,12 +827,18 @@ Future<int> pullPendingPages(
       await sub.cancel();
       // A frame that failed keeps the pointer before it, so the next
       // pull from there brings it back.
-      if (handled.length < ids.length) break;
-      final newest = page.envelopes.isEmpty
-          ? since
-          : page.envelopes.last.serverTimestampMs;
-      await receiver.advanceSyncPointer(newest,
-          release: page.more ? null : token);
+      final all = handled.length == ids.length;
+      if (all) {
+        final newest = page.envelopes.isEmpty
+            ? since
+            : page.envelopes.last.serverTimestampMs;
+        await receiver.advanceSyncPointer(newest,
+            release: page.more || page.again ? null : token);
+      }
+      // Asked for before the app was up: a socket that came up since holds
+      // back what came after that, for this to bring.
+      if (page.again) continue;
+      if (!all) break;
       // Never spin on a page that moved nothing. ponytail: more than a
       // page of frames in one millisecond stalls here; that needs an
       // op_id tie-break in the cursor.
@@ -948,7 +1012,7 @@ Future<AppServices> initializeApp({
   };
   // AUTH_CONTRACT §5.1 — deregister while the accesskey still works.
   authService.onBeforeLogout = () async {
-    await forbidNativeWake();
+    await forbidNativeWake(services.store);
     await notifications.cancelAll();
     await pushService.deregister();
     // the message check and any queued send were this account's
@@ -971,10 +1035,19 @@ Future<AppServices> initializeApp({
     debugPrint('Push init failed: $e');
   }
   if (!background) {
-    onNativeWake(() => services.store?.notifyChanged(const {
-          'channels', 'channel_members', 'contacts', 'invites', //
-          'messages', 'reactions', 'event_rsvps', 'outbound_ops',
-        }));
+    onNativeWake(
+      stored: () => services.store?.notifyChanged(const {
+        'channels', 'channel_members', 'contacts', 'invites', //
+        'messages', 'reactions', 'event_rsvps', 'outbound_ops',
+      }),
+      act: (action, channelId, input) {
+        if (services.store == null) return false;
+        // not waited for: it has been taken
+        unawaited(services.notifications.act(services.chatService,
+            action: action, channelId: channelId, input: input));
+        return true;
+      },
+    );
     handleLiveLocationCalls();
     unawaited(refreshBackgroundAccess());
     // Decision 201: the message check keeps pace with push.
@@ -1007,7 +1080,11 @@ Future<AppServices> initializeApp({
       TesterLog.instance?.add('start', 'account opened $steps');
       // Shares still running get their service back (a restart, or
       // Android stopped it).
-      if (!background) unawaited(LiveLocation.instance?.resume());
+      if (!background) {
+        unawaited(LiveLocation.instance?.resume().catchError(
+            // signed out meanwhile; the next start looks again
+            (Object e) => debugPrint('Live location not resumed: $e')));
+      }
       // Decision 208: new joiners in the address book show on start.
       if (!background && authService.username != null) {
         unawaited(syncDeviceContacts(services.chatService)
@@ -1382,6 +1459,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       services.backUpSoon();
       // not after the backoff the background's cut network built up
       unawaited(services.wsTransport.retryNow());
+      // what came meanwhile need not wait for the socket
+      if (services.wsTransport.currentState != TransportState.connected) {
+        unawaited(services.pullPendingSync());
+      }
       // the socket sends again
       unawaited(Workmanager()
           .cancelByUniqueName(AppServices._sendJob)

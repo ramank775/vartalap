@@ -27,6 +27,8 @@ import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
+import '../core_process.dart';
+
 final kReceive = Platform.environment['RUST_RECEIVE'] ??
     'packages/vartalap_core/rust/target/debug/examples/receive';
 const kGroup = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001';
@@ -90,7 +92,8 @@ class Phone {
     final key =
         Uint8List.fromList(List.generate(32, (_) => random.nextInt(256)));
     final path = '${dir.path}/$user.db';
-    final store = await ChatStore.open(path: path, selfUserId: user);
+    final store =
+        await patient(await ChatStore.open(path: path, selfUserId: user));
     await E2eeRecordStore.createSchema(store.db);
     final records =
         E2eeRecordStore(store.db, accountId: user, wrappingKey: key);
@@ -105,7 +108,8 @@ class Phone {
       records: records,
       selfUserId: user,
       selfDeviceId: device,
-      directory: (u) async => [claimOf(u, take: false).bundle],
+      directory: (u) async =>
+          [if (published.containsKey(u)) claimOf(u, take: false).bundle],
       claim: (u, _, __) async => claimOf(u),
     );
     final wire = Wire();
@@ -125,6 +129,13 @@ class Phone {
     await phone.receiver.start();
     return phone;
   }
+
+  /// What it publishes of its keys.
+  Future<Map<String, dynamic>> upload() async =>
+      (await SignalStores(E2eeRecordStore(store.db,
+                  accountId: user, wrappingKey: key))
+              .upload())
+          .toJson();
 
   /// [other]'s phone with another key to its records.
   static Phone withKey(Phone other, List<int> key) => Phone._(
@@ -494,6 +505,9 @@ class Server {
   /// The most ops in one page, as the server's 500.
   int page = 500;
 
+  /// From before it took a claim of all a person's phones (decision 401).
+  bool old = false;
+
   /// How long each request takes, on [clock].
   Duration latency = Duration.zero;
 
@@ -523,7 +537,15 @@ class Server {
         people = {...other.people},
         devices = {...other.devices},
         page = other.page,
-        _last = other._last;
+        old = other.old,
+        _last = other._last {
+    faults.addAll(other.faults);
+  }
+
+  /// [handle], or a real server's (test/integration/real_keys_test.dart).
+  Future<(int, List<int>)?> answer(
+          String user, String method, String path, List<int> body) async =>
+      handle(user, method, path, body);
 
   /// Null: no answer.
   (int, List<int>)? handle(
@@ -543,6 +565,11 @@ class Server {
       asked.add('GET $path');
       final answer = _get(user, Uri.parse(path));
       return fault == Fault.cut ? null : answer;
+    }
+    if (path != '/wss/ops') {
+      asked.add('POST $path');
+      final claim = _claim(path, jsonDecode(utf8.decode(body)) as Map);
+      return fault == Fault.cut ? null : claim;
     }
     final frame =
         base64Decode((jsonDecode(utf8.decode(body)) as Map)['frame'] as String);
@@ -591,10 +618,60 @@ class Server {
       );
     }
     final [_, kind, id] = uri.pathSegments;
-    final found = kind == 'channels' ? groups[id] : people[id];
+    final found = switch (kind) {
+      'channels' => groups[id],
+      'keys' => {
+          'devices': [
+            if (devices.containsKey(id)) _bundle(id, uri.queryParameters),
+          ]
+        },
+      _ => people[id],
+    };
     return found == null
         ? (404, utf8.encode('{}'))
         : (200, utf8.encode(jsonEncode(found)));
+  }
+
+  static const _generation = '7f1c2b3a-0000-4000-8000-000000000001';
+
+  /// §17: a phone's published keys, without the one-time ones.
+  /// The quantum-safe one is for who asks.
+  static Map<String, Object?> _bundle(String user, Map<dynamic, dynamic> ask) {
+    final (device, keys) = published[user]!;
+    return {
+      for (final k in [
+        ...['identityKey', 'registrationId', 'signedPreKey'],
+        if ('${ask['quantum']}' == 'true') 'quantumPreKey',
+      ])
+        k: keys[k],
+      'deviceId': device,
+      'generation': _generation,
+    };
+  }
+
+  (int, List<int>) _claim(String path, Map<dynamic, dynamic> which) {
+    final user = Uri.parse(path).pathSegments[2];
+    final all = which['deviceId'] == null;
+    if (all && old) return (400, utf8.encode('{}'));
+    if (all && !devices.containsKey(user)) {
+      return (200, utf8.encode('{"devices":[]}'));
+    }
+    final bundle = _bundle(user, which);
+    if (!all &&
+        (which['deviceId'] != bundle['deviceId'] ||
+            which['generation'] != _generation)) {
+      return (409, utf8.encode('{}'));
+    }
+    final preKeys = published[user]!.$2['preKeys'] as List;
+    bundle['preKey'] = preKeys.isEmpty ? null : preKeys.removeAt(0);
+    return (
+      200,
+      utf8.encode(jsonEncode(all
+          ? {
+              'devices': [bundle]
+            }
+          : bundle))
+    );
   }
 
   pb.Ack _take(String user, pb.Envelope env) {
@@ -631,13 +708,21 @@ class Server {
       ].join().substring(1);
 }
 
-/// What a wake put up: a chat's notification as the Rust code words it.
-typedef Shown = ({List<Object?> chats, Object? invites, bool unexplained});
+/// What a wake put up: a chat's notification as the Rust code words it. After a
+/// notification's button, [acted]: what became of it.
+typedef Shown = ({
+  List<Object?> chats,
+  Object? invites,
+  bool unexplained,
+  List<Object?> acted,
+});
 
-/// How a wake ended: null when all was done, else why the app must go on.
+/// How a wake ended: null when all was done, else why the app must go on
+/// ([app]) or something is still to be sent ([later]).
 typedef Wake = ({
   Shown shown,
   String? app,
+  String? later,
   List<Object?> media,
   List<String> log
 });
@@ -647,12 +732,19 @@ final kWake = Platform.environment['RUST_WAKE'] ??
 
 extension Wakes on Phone {
   /// A push wake by the Rust core (`vartalap_core::wake`), against [server].
-  /// [killedAt]: at its [killedAt]th request or show, the process is gone.
+  /// [killedAt]: at its [killedAt]th request or show, the process is gone. With
+  /// a [channel], not a wake but a button of its notification: Mark as read, or
+  /// [reply]. Other [job]s: `check` and `send`, the background's. [online]: how
+  /// Rust asks a server itself (job.rs), in place of [server] by way of the phone.
   Future<Wake> wakeRust(Server server,
       {String? path,
       String shown = '{}',
       String assets = '/nowhere',
       bool readReceipts = true,
+      String job = 'wake',
+      String? channel,
+      String? reply,
+      Map<String, Object?> online = const {},
       int? killedAt}) async {
     final process = await Process.start(kWake, []);
     final errors = process.stderr.transform(utf8.decoder).join();
@@ -663,23 +755,35 @@ extension Wakes on Phone {
       'user': user,
       'device': device,
       'key': base64Encode(key),
-      'read_receipts': readReceipts,
+      'readReceipts': readReceipts,
       'shown': shown,
       'assets': assets,
+      'job': channel == null ? job : 'act',
+      'channel': channel,
+      'reply': reply,
+      ...online,
     });
     var chats = <Object?>[], unexplained = false;
+    final acted = <Object?>[];
     Object? invites;
+    Shown up() => (
+          chats: chats,
+          invites: invites,
+          unexplained: unexplained,
+          acted: acted
+        );
     var steps = 0;
     final log = <String>[];
     await for (final line in process.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())) {
       final m = jsonDecode(line) as Map<String, dynamic>;
-      if (m.containsKey('done') || m.containsKey('app')) {
+      if (['done', 'app', 'later'].any(m.containsKey)) {
         expect(await process.exitCode, 0, reason: await errors);
         return (
-          shown: (chats: chats, invites: invites, unexplained: unexplained),
+          shown: up(),
           app: m['app'] as String?,
+          later: m['later'] as String?,
           media: (m['done'] as List?) ?? [],
           log: log,
         );
@@ -688,8 +792,9 @@ extension Wakes on Phone {
         process.kill(ProcessSignal.sigkill);
         await process.exitCode;
         return (
-          shown: (chats: chats, invites: invites, unexplained: unexplained),
+          shown: up(),
           app: 'killed',
+          later: null,
           media: const [],
           log: log,
         );
@@ -700,15 +805,19 @@ extension Wakes on Phone {
       } else if (m['wait'] case final int ms) {
         clock.advance(Duration(milliseconds: ms));
         say({});
+      } else if (m['show'] case {'acted': final Object it}) {
+        acted.add(it);
+        say({});
       } else if (m['show'] case final Map<String, dynamic> it) {
-        chats = it['chats'] as List;
-        invites = it['invites'];
-        unexplained = m['unexplained'] as bool;
+        final unread = it['unread'] as Map;
+        chats = unread['chats'] as List;
+        invites = unread['invites'];
+        unexplained = it['unexplained'] as bool;
         say({});
       } else {
         final get = m['get'] as String?;
-        final answer = server.handle(user, get == null ? 'POST' : 'GET',
-            get ?? '/wss/ops', utf8.encode((m['ops'] as String?) ?? ''));
+        final answer = await server.answer(user, get == null ? 'POST' : 'GET',
+            get ?? m['post'] as String, utf8.encode((m['body'] as String?) ?? ''));
         say(answer == null
             ? {}
             : {'status': answer.$1, 'body': base64Encode(answer.$2)});
@@ -718,10 +827,14 @@ extension Wakes on Phone {
   }
 
   /// The same by the app's own parts: what `initializeApp(background: true)`
-  /// puts together for a push.
+  /// puts together for a push. With a [channel], a button of its notification
+  /// (`_notificationAction`). Other [job]s: `_backgroundTask`'s.
   Future<Shown> wakeDart(Server server,
       {String shown = '{}',
       String assets = '/nowhere',
+      String job = 'wake',
+      String? channel,
+      String? reply,
       bool readReceipts = true}) async {
     AssetCache.dirProvider = () async => Directory(assets);
     final client = MockClient((request) async {
@@ -789,6 +902,40 @@ extension Wakes on Phone {
               store: store, selfUserId: user, tick: () {}, clock: clock)
           .apply,
     );
+    SharedPreferences.setMockInitialValues(
+        {MessageNotifications.keyNotified: shown});
+    final shade = Shade();
+    final notifications = MessageNotifications(
+      store: () => store,
+      selfUserId: () => user,
+      plugin: shade,
+      onScreen: () => false,
+    );
+    if (channel != null) {
+      service.readReceipts.value = readReceipts;
+      service.onRead = notifications.cancelChat;
+      await scheduler.start();
+      await notifications.act(service,
+          action: reply == null ? kReadAction : kReplyAction,
+          channelId: channel,
+          input: reply);
+      scheduler.tickSoon();
+      while (await store.hasUnsentOps()) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      await scheduler.stop();
+      wire.to = null;
+      return shade.shown;
+    }
+    if (job == 'send') {
+      await scheduler.start();
+      while (await store.hasUnsentOps()) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      await scheduler.stop();
+      wire.to = null;
+      return shade.shown;
+    }
     await receiver.start();
     // told after the pull: on a busy machine the service's 100 ms are over
     // before it is, and it makes two receipts of one
@@ -809,15 +956,9 @@ extension Wakes on Phone {
     }
     // names asked for on the side
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    SharedPreferences.setMockInitialValues(
-        {MessageNotifications.keyNotified: shown});
-    final shade = Shade();
-    await MessageNotifications(
-      store: () => store,
-      selfUserId: () => user,
-      plugin: shade,
-      onScreen: () => false,
-    ).afterWake(pulled);
+    job == 'check'
+        ? await notifications.showUnread()
+        : await notifications.afterWake(pulled);
     await receiver.stop();
     await scheduler.stop();
     wire.to = null;
@@ -830,8 +971,21 @@ class Shade implements FlutterLocalNotificationsPlugin {
   final _chats = <Object?>[];
   Object? _invites;
   var _unexplained = false;
-  Shown get shown =>
-      (chats: _chats, invites: _invites, unexplained: _unexplained);
+  final _acted = <Object?>[];
+  Shown get shown => (
+        chats: _chats,
+        invites: _invites,
+        unexplained: _unexplained,
+        acted: _acted
+      );
+
+  @override
+  Future<void> cancel({required int id, String? tag}) async {
+    if (id == 3) _acted.add({'read': tag});
+  }
+
+  @override
+  Future<List<ActiveNotification>> getActiveNotifications() async => const [];
 
   @override
   Future<void> show({
@@ -846,16 +1000,30 @@ class Shade implements FlutterLocalNotificationsPlugin {
         _unexplained = true;
       case 3:
         final android = notificationDetails!.android!;
-        final style = android.styleInformation as MessagingStyleInformation;
+        final info = android.styleInformation;
+        if (info is BigTextStyleInformation) {
+          expect(info.bigText, body);
+          _acted.add({'refused': payload, 'title': title, 'why': body});
+          return;
+        }
+        final style = info as MessagingStyleInformation;
         final photo = android.largeIcon;
-        _chats.add({
+        final lines = [...style.messages!];
+        final reply = lines.lastOrNull?.person == null && lines.isNotEmpty
+            ? lines.removeLast().text
+            : null;
+        if (reply != null) {
+          expect((android.silent, android.actions, body), (true, null, reply));
+          expect(android.timeoutAfter, lessThanOrEqualTo(3000));
+        }
+        final chat = {
           'channel': payload,
           'title': title,
           'group': style.groupConversation,
           'photo': photo is FilePathAndroidBitmap ? photo.data : null,
           'timed': android.timeoutAfter != null,
           'lines': [
-            for (final m in style.messages!)
+            for (final m in lines)
               [
                 m.text,
                 m.timestamp.millisecondsSinceEpoch,
@@ -863,7 +1031,8 @@ class Shade implements FlutterLocalNotificationsPlugin {
                 m.person!.name,
               ]
           ],
-        });
+        };
+        reply == null ? _chats.add(chat) : _acted.add({'chat': chat, 'reply': reply});
       case 4:
         _invites = [title, body];
     }
@@ -873,9 +1042,14 @@ class Shade implements FlutterLocalNotificationsPlugin {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// Both wake [phone], Rust on a copy of its database and of the server.
+/// Both wake [phone], Rust on a copy of its database and of the server; with a
+/// [channel], both press a button of its notification.
 Future<Wake> sameWake(Phone phone, Server server,
-    {String shown = '{}', bool readReceipts = true}) async {
+    {String shown = '{}',
+    String job = 'wake',
+    String? channel,
+    String? reply,
+    bool readReceipts = true}) async {
   final clock = phone.clock;
   final copy = '${phone.path}.wake';
   if (File(copy).existsSync()) File(copy).deleteSync();
@@ -883,19 +1057,43 @@ Future<Wake> sameWake(Phone phone, Server server,
   final other = Server.copy(server);
   final now = clock.nowMs();
   final wake = await phone.wakeRust(other,
-      path: copy, shown: shown, readReceipts: readReceipts);
+      path: copy,
+      shown: shown,
+      job: job,
+      channel: channel,
+      reply: reply,
+      readReceipts: readReceipts);
   clock.advance(Duration(milliseconds: now - clock.nowMs()));
-  final app =
-      await phone.wakeDart(server, shown: shown, readReceipts: readReceipts);
-  if (wake.app != null) {
+  final app = await phone.wakeDart(server,
+      shown: shown,
+      job: job,
+      channel: channel,
+      reply: reply,
+      readReceipts: readReceipts);
+  if (wake.app != null || wake.later != null) {
     // it left the rest to the app: nothing to compare yet
     return wake;
   }
   final db = await databaseFactoryFfi.openDatabase(copy,
       options: OpenDatabaseOptions(singleInstance: false));
-  final got = await Phone.tables(db);
+  // a reply's id is chance
+  Future<Map<String, List<String>>> tables(Database db) async {
+    final all = await Phone.tables(db);
+    final own = await db.query('messages',
+        where: 'author_user_id = ?',
+        whereArgs: [phone.user],
+        orderBy: 'rowid DESC');
+    if (reply == null || own.isEmpty) return all;
+    final id = own.first['message_id'] as String;
+    return {
+      for (final e in all.entries)
+        e.key: [for (final row in e.value) row.replaceAll(id, 'the reply')]
+    };
+  }
+
+  final got = await tables(db);
   await db.close();
-  expect(rowsApart(got, await Phone.tables(phone.store.db), now), isEmpty,
+  expect(rowsApart(got, await tables(phone.store.db), now), isEmpty,
       reason: 'the database');
   expect(rowsApart(sentOf(other), sentOf(server), now), isEmpty,
       reason: 'what the server has');
@@ -916,23 +1114,30 @@ Map<String, List<String>> sentOf(Server server) => {
 /// A notification without what one of the two words otherwise: Rust says when
 /// a timed line goes, the app how long that is.
 Object wordsOf(Shown shown) => jsonDecode(jsonEncode({
-      'chats': [
-        for (final chat in shown.chats.cast<Map<String, dynamic>>())
-          {
-            'channel': chat['channel'],
-            'title': chat['title'],
-            'group': chat['group'],
-            'photo': chat['photo'],
-            'timed': chat['timed'] ?? chat['until'] != null,
-            'lines': [
-              for (final line in chat['lines'] as List)
-                (line as List).take(4).toList()
-            ],
-          }
+      'chats': [for (final chat in shown.chats) _wordsOfChat(chat as Map)],
+      'acted': [
+        for (final it in shown.acted.cast<Map<String, dynamic>>())
+          // a reply's goes in seconds, timed lines or not
+          if (it['chat'] case final Map<dynamic, dynamic> chat)
+            {...it, 'chat': _wordsOfChat(chat)..remove('timed')}
+          else
+            it
       ],
       'invites': shown.invites,
       'unexplained': shown.unexplained,
     })) as Object;
+
+Map<String, Object?> _wordsOfChat(Map<dynamic, dynamic> chat) => {
+      'channel': chat['channel'],
+      'title': chat['title'],
+      'group': chat['group'],
+      'photo': chat['photo'],
+      'timed': chat['timed'] ?? chat['until'] != null,
+      'lines': [
+        for (final line in chat['lines'] as List)
+          (line as List).take(4).toList()
+      ],
+    };
 
 /// The same chats on both phones, everything delivered, nothing waiting.
 Future<void> expectSameChats(Phone a, Phone b) async {

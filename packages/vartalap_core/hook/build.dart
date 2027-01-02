@@ -1,6 +1,7 @@
 /// Builds rust/ into the Android app as `libvartalap_core.so`, one for each
-/// kind of phone. Needs cargo (rustup brings what rust-toolchain.toml names)
-/// and protoc. For any other target there is none: the tests build their own.
+/// kind of phone. Needs cargo (rustup brings what rust-toolchain.toml names),
+/// protoc, and for the TLS library cmake and libclang. For any other target there
+/// is none: the tests build their own.
 library;
 
 import 'dart:io';
@@ -53,6 +54,11 @@ void main(List<String> args) => build(args, (input, output) async {
       final home = Platform.environment['CARGO_HOME'] ??
           '${Platform.environment['HOME']}/.cargo';
       final name = target.replaceAll('-', '_');
+      // no one's folders in the app, and the same file from any of them
+      final paths = '-ffile-prefix-map=$home=/cargo '
+          '-ffile-prefix-map=${input.packageRoot.toFilePath()}=/core/';
+      // <ndk>/toolchains/llvm/prebuilt/<host>/bin/clang
+      final ndk = tools.compiler.resolve('../../../../..').toFilePath();
       await _run(
         'cargo',
         ['build', '--locked', '--release', '--lib', '-p', 'vartalap']
@@ -60,12 +66,20 @@ void main(List<String> args) => build(args, (input, output) async {
         workingDirectory: rust.toFilePath(),
         environment: {
           'CARGO_TARGET_${name.toUpperCase()}_LINKER': cc,
-          'CC_$name': cc,
+          // not CC_$name: the TLS library's cmake would take it, and it has to
+          // find the NDK's own
+          'CC': cc,
           'AR_$name': tools.archiver.toFilePath(),
           'SQLITE3_LIB_DIR': stub.path,
+          // the TLS library (boring-sys) is C and C++, built by cmake; what it
+          // uses of the C++ library goes into ours
+          'ANDROID_NDK_HOME': ndk,
+          'CFLAGS_$name': paths,
+          'CXXFLAGS_$name': paths,
+          'BORING_BSSL_RUST_CPPLIB': 'c++_static',
           'CARGO_ENCODED_RUSTFLAGS': [
             '-Clink-arg=-Wl,-z,defs',
-            // no one's folders in the app, and the same file from any of them
+            '-Clink-arg=-lc++abi',
             '--remap-path-prefix=$home=/cargo',
             '--remap-path-prefix=${input.packageRoot.toFilePath()}=/core/',
           ].join('\x1f'),
@@ -83,7 +97,8 @@ void main(List<String> args) => build(args, (input, output) async {
         rust.resolve('Cargo.lock'),
         rust.resolve('rust-toolchain.toml'),
         for (final folder in [
-          for (final crate in ['core', 'crypto', 'vartalap']) rust.resolve(crate),
+          for (final crate in ['core', 'crypto', 'net', 'vartalap'])
+            rust.resolve(crate),
           input.packageRoot.resolve('../../docs/proto'),
         ])
           for (final file

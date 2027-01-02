@@ -23,13 +23,25 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.location.LocationManagerCompat
 import java.io.File
+import kotlin.concurrent.thread
 
 class MainActivity: FlutterActivity() {
     private var share: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        thread { NativeWake.fetch(applicationContext) }
         super.onCreate(savedInstanceState)
         SharedFiles.start(this, if (savedInstanceState == null) intent else null)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        PushInbox.onScreen = true
+    }
+
+    override fun onStop() {
+        PushInbox.onScreen = false
+        super.onStop()
     }
 
     // A share while we run (ShareActivity): Dart comes to take it.

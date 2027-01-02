@@ -60,7 +60,7 @@ SDK 36.
 Needs Flutter (CI uses 3.47.9, stable channel), the Android SDK with an NDK
 and Java 17, and for the core in Rust (`packages/vartalap_core`)
 [rustup](https://rustup.rs), which fetches the right compiler by itself, and
-`protoc`. Debug and release builds both sign with the keystore named in
+`protoc`, `cmake` and `libclang`. Debug and release builds both sign with the keystore named in
 `android/key.properties` (`storePassword`, `keyPassword`, `keyAlias`,
 `storeFile`; not in git), so create one for your own key.
 
@@ -123,6 +123,9 @@ flutter test test/integration/real_server_test.dart \
   --dart-define=REAL_SERVER_URL=http://localhost:8085
 ```
 
+`test/integration/real_keys_test.dart` does the same with two phones on the Rust
+core (`REAL_SERVER_URL` in the environment).
+
 `integration_test/smoke_test.dart` drives the real UI on an emulator; the
 command is in its header.
 
@@ -130,13 +133,16 @@ command is in its header.
 
 - `lib/`: the app. `packages/`: `vartalap_store` (the SQLite local store),
   `vartalap_sync` (outbound op scheduler), `vartalap_transport` (WebSocket
-  and REST, auth), `vartalap_proto` (generated protobuf wire schema),
-  `vartalap_crypto` (encryption) and `libsignal_protocol_dart` (our patched
-  copy of the pure Dart Signal library). `tools/`: the mock server.
+  and REST, auth), `vartalap_proto` (generated protobuf wire schema) and
+  `vartalap_core`, the core in Rust: on Android it encrypts, stores, sends and
+  receives, and answers a push without starting Flutter. `vartalap_crypto` and
+  `libsignal_protocol_dart` (our patched copy of the pure Dart Signal library)
+  do that where the core cannot. `tools/`: the mock server.
   `docs/`: architecture and sync protocol notes.
 - Chat history lives on the phone. The server keeps each message for up to
   30 days so the recipient's phone can collect it, then deletes it.
-- One-to-one chats use Signal protocol sessions; groups use Sender Keys.
+- One-to-one chats use Signal protocol sessions, with quantum-safe keys between
+  phones that both have them; groups use Sender Keys.
   Photos, voice notes and files are encrypted on the phone before upload,
   and their key travels inside the message. The server relays ciphertext.
   Timeline posts, album photos, profiles and group names are not end-to-end

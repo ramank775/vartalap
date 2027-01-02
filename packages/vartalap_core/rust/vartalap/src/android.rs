@@ -2,19 +2,16 @@
 
 use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::{errors, jni_sig, jni_str, Env, EnvUnowned, JValue};
-use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use courier::wake::{self, Answer, End, Host};
+use courier::wake::{Answer, Host};
 
-use crate::{to_json, Shown, Store, Vartalap};
+use crate::{job, Shown};
 
-/// `Core.wake(account, key, host)`: a push wake ([`wake::run`]). [account] is
-/// JSON: `db`, `user`, `device`, `readReceipts`, `shown`, `assets`. Its answer
-/// too: `done`, the photos and videos that came, or `app`, why the app has to go
-/// on. A panic here is a RuntimeException there.
+/// `Core.run(account, key, host)`: [`job::run`]. A panic here is a
+/// RuntimeException there.
 #[no_mangle]
-pub extern "system" fn Java_com_one9x_vartalap_Core_wake<'a>(
+pub extern "system" fn Java_com_one9x_vartalap_Core_run<'a>(
     mut env: EnvUnowned<'a>,
     _class: JClass<'a>,
     account: JString<'a>,
@@ -22,41 +19,12 @@ pub extern "system" fn Java_com_one9x_vartalap_Core_wake<'a>(
     host: JObject<'a>,
 ) -> JString<'a> {
     env.with_env(|env| -> errors::Result<_> {
-        let account = account.to_string();
+        let account = serde_json::from_str(&account.to_string()).unwrap_or_default();
         let key = env.convert_byte_array(&key)?;
-        let end = match open(&account, &key) {
-            Ok(mut store) => {
-                let mut host = Phone { env, host: &host };
-                match wake::run(&mut store, &mut host) {
-                    End::Done => json!({ "done": store.app.media }),
-                    End::App(why) => json!({ "app": why }),
-                }
-            }
-            Err(why) => json!({ "app": why }),
-        };
+        let end = job::run(&account, &key, &mut Phone { env, host: &host });
         JString::from_str(env, end.to_string())
     })
     .resolve::<errors::ThrowRuntimeExAndDefault>()
-}
-
-fn open(account: &str, key: &[u8]) -> Result<Store, String> {
-    let account: Value = serde_json::from_str(account).map_err(|why| why.to_string())?;
-    let text = |name: &str| account[name].as_str().ok_or(format!("no {name}"));
-    let key = key.try_into().map_err(|_| "not a key")?;
-    let app = Vartalap {
-        read_receipts: account["readReceipts"] != false,
-        shown: text("shown")?.into(),
-        assets: text("assets")?.into(),
-        ..Default::default()
-    };
-    let store = Store::open(
-        text("db")?.as_ref(),
-        text("user")?,
-        text("device")?,
-        key,
-        app,
-    );
-    store.map_err(|why| why.to_string())
 }
 
 /// Kotlin's `Core.Host`.
@@ -117,20 +85,21 @@ impl Host<Shown> for Phone<'_, '_> {
         })
     }
 
-    fn post_ops(&mut self, body: &str) -> Option<Answer> {
+    fn post(&mut self, path: &str, body: &str) -> Option<Answer> {
         self.fetch(|env, host| {
+            let path = JString::from_str(env, path)?;
             let body = JString::from_str(env, body)?;
-            let (name, sig) = (jni_str!("postOps"), jni_sig!("(Ljava/lang/String;)[B"));
-            let answer = env.call_method(host, name, sig, &[JValue::Object(&body)])?;
+            let name = jni_str!("post");
+            let sig = jni_sig!("(Ljava/lang/String;Ljava/lang/String;)[B");
+            let given = [JValue::Object(&path), JValue::Object(&body)];
+            let answer = env.call_method(host, name, sig, &given)?;
             bytes(env, answer.l()?)
         })
     }
 
     fn show(&mut self, shown: &Shown) {
-        let unread = to_json(&shown.unread);
-        let shown = json!({ "unread": unread, "unexplained": shown.unexplained });
         self.call(|env, host| {
-            let shown = JString::from_str(env, shown.to_string())?;
+            let shown = JString::from_str(env, shown.to_json().to_string())?;
             let (name, sig) = (jni_str!("show"), jni_sig!("(Ljava/lang/String;)V"));
             env.call_method(host, name, sig, &[JValue::Object(&shown)])?;
             Ok(())

@@ -12,13 +12,10 @@ use prost::Message;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
+pub use crate::turn::Answer;
+use crate::turn::{self, Said};
 use crate::wire::PendingPage;
 use crate::{App, Envelope, Error, Store};
-
-pub struct Answer {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
 
 /// What an [`App`] does of a wake.
 pub trait Wakes: App {
@@ -67,8 +64,8 @@ pub trait Host<S> {
     fn now(&self) -> i64;
     /// Asks our server's API. None: no answer.
     fn get(&mut self, path: &str) -> Option<Answer>;
-    /// The socket's frames over https (§5.11), as JSON.
-    fn post_ops(&mut self, body: &str) -> Option<Answer>;
+    /// The same, with JSON.
+    fn post(&mut self, path: &str, body: &str) -> Option<Answer>;
     /// Posts the notifications, without waiting for them.
     fn show(&mut self, shown: &S);
     /// A line for the tester log, worded as the app's: scripts/tick_times.py
@@ -82,7 +79,12 @@ pub enum End {
     Done,
     /// The app has to go on from here, and why.
     App(String),
+    /// All is stored, but not all sent, and why: try again later.
+    Later(String),
 }
+
+/// The socket's frames over https (§5.11).
+const OPS: &str = "/wss/ops";
 
 /// How long to keep trying to send. Google gives a wake about 10 s, and the
 /// app may need the rest of it.
@@ -103,17 +105,18 @@ pub fn run<A: Wakes>(store: &mut Store<A>, host: &mut impl Host<A::Shown>) -> En
         let wants = wake.store.app.wants();
         if wants.is_empty() {
             wake.show(pulled)?;
-            wake.send()
+            send(wake.store, wake.host)
         } else {
             // the senders do not wait for it
-            let sent = wake.send();
+            let sent = send(wake.store, wake.host);
             wake.ask(wants)?;
             wake.show(pulled)?;
             sent
         }
     });
     match ended {
-        Ok(()) => End::Done,
+        Ok(None) => End::Done,
+        Ok(Some(why)) => End::Later(why),
         Err(why) => End::App(why.0),
     }
 }
@@ -229,48 +232,80 @@ impl<A: Wakes, H: Host<A::Shown>> Wake<'_, A, H> {
         self.host.show(&shown);
         Ok(())
     }
+}
 
-    /// Everything that is due, the receipts and what else waits. An error if
-    /// something stays behind: the app sends it, or has Android try later.
-    fn send(&mut self) -> Result<()> {
-        let until = self.host.now() + SEND_MS;
-        loop {
-            while let Some(batch) = self.store.next_batch(self.host.now())? {
-                // a long queue, or a server that says "later" at once
-                if self.host.now() >= until {
-                    self.store.unanswered(&batch, self.host.now())?;
-                    return Err(Why("no time for all of it".into()));
-                }
-                for op in &batch.ops {
-                    self.host.log(&format!("SyncScheduler: sent op={op}"));
-                }
-                let body = json!({ "frame": BASE64_STANDARD.encode(&batch.frame) });
-                let answer = self.host.post_ops(&body.to_string());
-                let now = self.host.now();
-                let status = answer.as_ref().map(|answer| answer.status);
-                let reply = answer.filter(|answer| answer.status == 200);
-                let reply = reply.and_then(|answer| frame_of(&answer.body));
-                if let Some(reply) = reply {
-                    for (op, at) in self.store.answered(&batch, &reply, now)? {
-                        self.host
-                            .log(&format!("SyncScheduler: ack op={op} ok at {at}"));
-                    }
-                    continue;
-                }
-                self.store.unanswered(&batch, now)?;
-                if let Some(status @ 400..=499) = status {
-                    // signed out, or this build is refused: not for us to say
-                    return Err(Why(format!("sending answered {status}")));
-                }
+/// Everything that is due, the receipts and what else waits. Some: why part of
+/// it has to go later. An error: part of it only the app can send.
+pub fn send<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) -> Result<Option<String>> {
+    let until = host.now() + SEND_MS;
+    store.begin_sending();
+    loop {
+        while let Some(batch) = store.next_batch(host.now())? {
+            // a long queue, or a server that says "later" at once
+            if host.now() >= until {
+                store.unanswered(&batch, host.now())?;
+                return Ok(Some("no time for all of it".into()));
             }
-            let now = self.host.now();
-            match self.store.unsent()? {
-                None => return Ok(()),
-                Some(at) if at > now && at <= now + SOON_MS && at < until => {
-                    self.host.wait(at - now);
-                }
-                Some(_) => return Err(Why("something is still to be sent".into())),
+            tell(store, host);
+            let body = json!({ "frame": BASE64_STANDARD.encode(&batch.frame) });
+            let answer = host.post(OPS, &body.to_string());
+            let now = host.now();
+            let status = answer.as_ref().map(|answer| answer.status);
+            let reply = answer.filter(|answer| answer.status == 200);
+            let reply = reply.and_then(|answer| frame_of(&answer.body));
+            if let Some(reply) = reply {
+                store.answered(&batch, &reply, now)?;
+                tell(store, host);
+                continue;
             }
+            store.unanswered(&batch, now)?;
+            if let Some(status @ 400..=499) = status {
+                // signed out, or this build is refused: not for us to say
+                return Err(Why(format!("sending answered {status}")));
+            }
+        }
+        tell(store, host);
+        let wanted = store.wanted();
+        if !wanted.is_empty() {
+            for user in wanted {
+                if host.now() >= until {
+                    return Ok(Some("no time for all the keys".into()));
+                }
+                keys_of(store, host, &user)?;
+            }
+            continue;
+        }
+        let now = host.now();
+        match store.unsent()? {
+            None => return Ok(None),
+            Some(at) if at > now && at <= now + SOON_MS && at < until => {
+                host.wait(at - now);
+            }
+            Some(at) if at > now => return Ok(Some("something goes later".into())),
+            // due, and not in a batch
+            Some(_) => return Err(Why("something is still to be sent".into())),
+        }
+    }
+}
+
+fn tell<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>) {
+    for line in store.take_log() {
+        host.log(&line);
+    }
+}
+
+/// Has the server give [user]'s keys, to start a session with their phone.
+fn keys_of<A: App, S>(store: &mut Store<A>, host: &mut impl Host<S>, user: &str) -> Result<()> {
+    let mut question = turn::ask_keys(user);
+    loop {
+        let answer = match &question.body {
+            None => host.get(&question.path),
+            Some(body) => host.post(&question.path, body),
+        };
+        match store.keys_answered(&question, answer, host.now())? {
+            Said::Ask(next) => question = next,
+            Said::Known => return Ok(()),
+            Said::SignedOut(status) => return Err(Why(format!("the keys answered {status}"))),
         }
     }
 }

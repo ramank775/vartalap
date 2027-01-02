@@ -54,12 +54,10 @@ void main() {
         dbPath: '/d/a.db',
         assets: '/d/assets',
         api: Uri.parse('https://chat.example.org'),
-        ws: Uri.parse('wss://chat.example.org/wss'),
         build: 109);
     final prefs = await SharedPreferences.getInstance();
     final told = jsonDecode(prefs.getString(kNativeWakeKey)!) as Map;
     expect(told['url'], 'https://chat.example.org');
-    expect(told['ops'], 'https://chat.example.org/wss/ops');
     // the plugin converts everything it holds if these ever differ
     expect(told['storage'], const AndroidOptions(resetOnError: false).toMap());
     for (final key in told.keys) {

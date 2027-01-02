@@ -54,11 +54,16 @@ class E2eeKeyUpload {
   final E2eeSignedPreKey signedPreKey;
   final List<E2eePreKey> preKeys;
 
+  /// For the new encryption (§17.6), which only the Rust core speaks: as it
+  /// made it. An upload without one says this phone does not.
+  final Map<String, dynamic>? quantumPreKey;
+
   E2eeKeyUpload({
     required this.identityKey,
     required this.registrationId,
     required this.signedPreKey,
     required List<E2eePreKey> preKeys,
+    this.quantumPreKey,
   }) : preKeys = List.unmodifiable(preKeys) {
     _keyBytes(identityKey, 'identityKey', 33, signalPublic: true);
     _keyInt(registrationId, 'registrationId', 1, 16383);
@@ -74,11 +79,22 @@ class E2eeKeyUpload {
     }
   }
 
+  factory E2eeKeyUpload.fromJson(Map<String, dynamic> json) => E2eeKeyUpload(
+        identityKey: json['identityKey'] as String,
+        registrationId: json['registrationId'] as int,
+        signedPreKey: E2eeSignedPreKey.fromJson(json['signedPreKey']),
+        preKeys: [
+          for (final key in json['preKeys'] as List) E2eePreKey.fromJson(key)
+        ],
+        quantumPreKey: json['quantumPreKey'] as Map<String, dynamic>?,
+      );
+
   Map<String, dynamic> toJson() => {
         'identityKey': identityKey,
         'registrationId': registrationId,
         'signedPreKey': signedPreKey.toJson(),
         'preKeys': preKeys.map((key) => key.toJson()).toList(),
+        if (quantumPreKey != null) 'quantumPreKey': quantumPreKey,
       };
 }
 
@@ -117,7 +133,12 @@ class E2eeKeyPublication {
   E2eeKeyPublication._(this.bundle, this.preKeyCount);
 
   factory E2eeKeyPublication.fromJson(Object? value) {
-    final json = _keyObject(value, [..._bundleFields, 'preKeyCount']);
+    final json = _keyObject(value, [
+      ..._bundleFields,
+      'preKeyCount',
+      // the answer to an upload that had one
+      if (value is Map && value.containsKey('quantumPreKey')) 'quantumPreKey',
+    ]);
     return E2eeKeyPublication._(E2eeDeviceBundle._fromJson(json),
         _keyInt(json['preKeyCount'], 'preKeyCount', 0, 200));
   }

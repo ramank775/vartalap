@@ -409,18 +409,35 @@ class E2eeCrypto {
       _records.forTransaction(txn).write('sent', opId,
           utf8.encode(jsonEncode({...op, 'at': DateTime.now().millisecondsSinceEpoch})));
 
-  /// The logged op to re-send for [opId], at most once: null when unknown
-  /// (never logged, or trimmed) or re-sent before.
-  Future<Map<String, dynamic>?> takeForResend(String opId) =>
+  /// How often an op is sent again at most, each time for the one before it.
+  static const _times = 4;
+
+  /// The op to send again for [opId], at most once for each: null when unknown
+  /// (never logged, or trimmed), or sent again before. [opId] may be one that
+  /// was sent again itself: what comes back is the first one, with its id and
+  /// [at] when the one asked for went out.
+  Future<({String opId, int? at, Map<String, dynamic> op})?> takeForResend(
+          String opId) =>
       _serial(() => _db.transaction((txn) async {
             final records = _records.forTransaction(txn);
-            final bytes = await records.read('sent', opId);
-            if (bytes == null) return null;
-            final op = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-            if (op['resent'] == true || _expired(op)) return null;
-            await records.write(
-                'sent', opId, utf8.encode(jsonEncode({...op, 'resent': true})));
-            return op;
+            Future<Map<String, dynamic>?> read(String id) async {
+              final bytes = await records.read('sent', id);
+              return bytes == null
+                  ? null
+                  : jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+            }
+
+            Future<void> write(String id, Map<String, dynamic> op) =>
+                records.write('sent', id, utf8.encode(jsonEncode(op)));
+            final asked = await read(opId);
+            if (asked == null || asked['resent'] == true) return null;
+            await write(opId, {...asked, 'resent': true});
+            final first = asked['of'] as String? ?? opId;
+            final op = await read(first);
+            final times = (op?['times'] as int? ?? 0) + 1;
+            if (op == null || _expired(op) || times > _times) return null;
+            await write(first, {...op, 'times': times});
+            return (opId: first, at: asked['at'] as int?, op: op);
           }));
 
   /// A timed message's (decision 222) whose time is up.
@@ -472,12 +489,23 @@ class E2eeCrypto {
   /// [userId]'s phone could not open what this one sent: start a fresh
   /// session with [deviceId] (its current phone) on the next send. The
   /// old one is archived, not deleted (decision 261), so what that phone
-  /// already sent on it still opens here.
-  Future<void> resetSession(String userId, String deviceId) =>
+  /// already sent on it still opens here. Once is enough for all that went
+  /// before, [sentAt] or earlier: they may ask for hundreds, and with a session
+  /// for each they would lose the good ones (decision 439).
+  Future<void> resetSession(String userId, String deviceId, {int? sentAt}) =>
       _serial(() => _db.transaction((txn) async {
             final records = _records.forTransaction(txn);
-            await SignalStores(records)
-                .archiveSession(signalAddress(userId, deviceId));
+            final address = signalAddress(userId, deviceId);
+            final now = DateTime.now().millisecondsSinceEpoch;
+            final at = await records.read('session_reset', '$address');
+            final last = at == null ? null : int.tryParse(utf8.decode(at));
+            // one from the future: the clock was set back
+            if (last != null && sentAt != null && sentAt < last && last <= now) {
+              return;
+            }
+            await SignalStores(records).archiveSession(address);
+            await records.write(
+                'session_reset', '$address', utf8.encode('$now'));
             await records.write('peer_device', userId, utf8.encode(deviceId));
           }));
 

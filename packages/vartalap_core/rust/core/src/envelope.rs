@@ -26,6 +26,10 @@ pub struct Envelope {
     pub server_ms: i64,
 }
 
+/// [`Envelope::flags`]: one that is sent again. If it does not open either, it is
+/// asked for once more and not shown as missing: what it is for is there already.
+pub const AGAIN: u32 = 1 << 5;
+
 /// First byte of the server's own events; a phone's payloads never start so.
 pub const SERVER_EVENT: u8 = 0x53;
 

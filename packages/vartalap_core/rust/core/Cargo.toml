@@ -12,7 +12,7 @@ getrandom = "0.4"
 prost = "0.14"
 # Never `bundled`: the app has its own libsqlite3.so, and two copies of SQLite
 # in one process break each other's file locks.
-rusqlite = "0.44"
+rusqlite = { version = "0.44", features = ["hooks"] }
 serde_json = "1"
 sha2 = "0.11"
 uuid = "1"

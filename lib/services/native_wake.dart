@@ -27,7 +27,6 @@ Future<void> allowNativeWake({
   required String dbPath,
   required String assets,
   required Uri api,
-  required Uri ws,
   required int build,
 }) async {
   final prefs = await SharedPreferences.getInstance();
@@ -38,22 +37,31 @@ Future<void> allowNativeWake({
         'db': dbPath,
         'assets': assets,
         'url': api.origin,
-        // beside the socket, as OpsTransport has it
-        'ops': '${api.origin}${ws.path}/ops',
         'build': '$build',
         'storage': const AndroidOptions(resetOnError: false).toMap(),
       }));
 }
 
-/// Signed out.
-Future<void> forbidNativeWake() async =>
-    (await SharedPreferences.getInstance()).remove(kNativeWakeKey);
+/// Signed out. What its last connection to the server left behind goes too
+/// (rust/vartalap/src/online.rs), if [store] is still open.
+Future<void> forbidNativeWake([ChatStore? store]) async {
+  await (await SharedPreferences.getInstance()).remove(kNativeWakeKey);
+  await store?.db.delete('e2ee_records', where: "namespace = 'https'");
+}
 
-/// [stored] runs when a wake has stored something while the app was opening:
-/// its screens have read the database already.
-void onNativeWake(void Function() stored) =>
+/// [stored] runs when a wake or a notification's button has stored something
+/// beside the running app: its screens have read the database already. [act]: a
+/// notification's button while the app is on screen; false if it cannot.
+void onNativeWake({
+  required void Function() stored,
+  required bool Function(String action, String channelId, String? input) act,
+}) =>
     const MethodChannel('vartalap/wake').setMethodCallHandler((call) async {
       if (call.method == 'stored') stored();
+      if (call.method != 'act') return null;
+      final [action as String, channelId as String, input as String?] =
+          call.arguments as List;
+      return act(action, channelId, input);
     });
 
 /// The photos and videos a wake brought, `--gallery=[[chat, message], …]` among

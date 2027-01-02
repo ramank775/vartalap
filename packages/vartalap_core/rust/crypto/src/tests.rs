@@ -50,7 +50,7 @@ fn phone(user: &'static str, number: u8) -> Phone {
         quantum: None,
         broken: false,
     };
-    create_keys(&mut phone).unwrap();
+    own_keys(&mut phone, 0, false).unwrap();
     phone
 }
 
@@ -416,20 +416,28 @@ fn a_message_says_its_phone_takes_the_new_version() {
     assert_eq!(send(&mut a, &mut b, None), (8, false));
 }
 
+/// Each one's messages come in the order they were sent, as the server has them,
+/// some late and some never. In any order, one in a hundred such talks has a
+/// message that does not open when both started at once, and so has one that is
+/// more than five answers late: the library keeps no more. The app asks for those
+/// again.
 #[test]
 fn a_talk_in_the_new_version_late_lost_and_both_at_once() {
     let (mut a, mut b) = (new_phone("alice", 1), new_phone("bob", 2));
-    let mut waiting = vec![];
+    let mut waiting = [vec![], vec![]];
     for op in 0..120u8 {
         // both write before either has read: two sessions are started
         let from_a = op == 0 || op > 1 && curve::random::<1>()[0] < 128;
         let (from, to) = if from_a { (&mut a, &b) } else { (&mut b, &a) };
         let context = from.context(op, to.user);
         let sealed = from.seal(&context, &[b'x'; 90], &[to]);
-        waiting.push((from_a, context, sealed));
-        while waiting.len() > 6 {
-            let at = curve::random::<1>()[0] as usize % waiting.len();
-            let (from_a, context, sealed) = waiting.remove(at);
+        waiting[from_a as usize].push((context, sealed));
+        while waiting[0].len() + waiting[1].len() > 6 {
+            let from_a = curve::random::<1>()[0] < 128;
+            if waiting[from_a as usize].is_empty() {
+                continue;
+            }
+            let (context, sealed) = waiting[from_a as usize].remove(0);
             if op % 9 == 0 {
                 continue; // lost
             }
@@ -505,4 +513,52 @@ fn a_record_opens_only_under_its_own_name_and_account() {
     assert!(RecordCipher::new("bob", [7; 32])
         .open("session", "bob.x:1", &sealed)
         .is_err());
+}
+
+#[test]
+fn one_new_session_is_enough_for_all_that_went_before() {
+    let (mut a, b) = (phone("alice", 1), phone("bob", 2));
+    let to = crate::session::address(b.user, &b.id);
+    start_session(&mut a, b.user, &b.id, &b.bundle()).unwrap();
+    let on = |a: &Phone| version(a, b.user, &b.id).unwrap().is_some();
+    let reset = |a: &mut Phone, sent, now, want_new: bool| {
+        start_session(a, b.user, &b.id, &b.bundle()).unwrap();
+        let old = a.read("session", &to).unwrap();
+        reset_session(a, b.user, &b.id, sent, now).unwrap();
+        assert_eq!(on(a), !want_new, "sent at {sent}, at {now}");
+        assert_eq!(a.read("session", &to).unwrap() != old, want_new);
+    };
+    reset(&mut a, 90, 100, true);
+    reset(&mut a, 90, 105, false);
+    reset(&mut a, 99, 110, false);
+    // one that went on the new session did not open either
+    reset(&mut a, 100, 120, true);
+    reset(&mut a, 119, 130, false);
+    // the clock was set back: to do it once too often does no harm
+    reset(&mut a, 40, 50, true);
+    // and another phone of theirs is another matter
+    reset_session(&mut a, b.user, "another", 10, 60).unwrap();
+    assert_eq!(session_device(&a, b.user).unwrap(), None);
+}
+
+#[test]
+fn a_reset_takes_no_place_among_the_old_sessions() {
+    let (mut a, mut b) = (phone("alice", 1), phone("bob", 2));
+    let first = a.context(1, b.user);
+    let sealed = a.seal(&first, b"on the old one", &[&b]);
+    for n in 0..100 {
+        reset_session(&mut b, a.user, &a.id, n, n).unwrap();
+    }
+    // b wrote too, and was asked for it a hundred times over
+    let bob = b.context(2, a.user);
+    let theirs = b.seal(&bob, b"hi", &[&a]);
+    for n in 0..100 {
+        reset_session(&mut b, a.user, &a.id, n, n).unwrap();
+    }
+    a.open(&bob, &theirs).unwrap();
+    let again = a.context(3, b.user);
+    let answer = a.seal(&again, b"on yours", &[&b]);
+    for (context, sealed) in [(again, answer), (first, sealed)] {
+        b.open(&context, &sealed).unwrap();
+    }
 }

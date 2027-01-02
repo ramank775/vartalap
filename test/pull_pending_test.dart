@@ -108,6 +108,26 @@ void main() {
     expect(unanswered, isFalse);
   });
 
+  test('a page from before the app was up is asked after once more, and only '
+      'then the socket lets go', () async {
+    // what came between that page and the socket is in neither
+    final asked = Completer<HttpRequest>();
+    onPending = asked.complete;
+    var quick = 0;
+    rest.quicker = (_, __) async => quick++ > 0
+        ? null
+        : (page: pb.PendingPage().writeToBuffer(), again: true);
+    await ws.start();
+    final pull = pullPendingPages(rest, ws, receiver);
+    final request = await asked.future;
+    await sendLive();
+    expect(live, 0);
+    await request.response.close();
+    await pull;
+    await pumpEventQueue();
+    expect((live, quick), (1, 2));
+  });
+
   test('a pull from before the socket leaves its frames to the next', () async {
     final asked = Completer<HttpRequest>();
     onPending = asked.complete;

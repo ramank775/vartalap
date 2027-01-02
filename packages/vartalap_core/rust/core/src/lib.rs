@@ -14,20 +14,25 @@ mod envelope;
 mod outbox;
 mod receive;
 mod resend;
+mod turn;
 pub mod wake;
 
-pub use envelope::{dm_channel, id_text, is_dm, made_ms, new_id, user_of, Envelope, SERVER_EVENT};
+pub use envelope::{
+    dm_channel, id_text, is_dm, made_ms, new_id, user_of, Envelope, AGAIN, SERVER_EVENT,
+};
 pub use outbox::{queue, Batch, Op};
 pub use receive::{Cx, Opening};
+pub use turn::{Answer, Given, Question, Turn};
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
 
 pub use rusqlite;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub use vartalap_crypto as crypto;
-use vartalap_crypto::{RecordCipher, Records};
+use vartalap_crypto::{Bundle, OnceKey, RecordCipher, Records};
 
 /// The envelope, from docs/proto.
 #[allow(clippy::all)]
@@ -107,13 +112,8 @@ pub trait App {
     /// [`Error::Ask`] to hear from the server first.
     fn knows_group(&mut self, cx: &mut Cx<Self::Effect>) -> Result<bool>;
 
-    /// The sender's phone has new keys, or takes the new encryption (§6a.9).
-    fn noticed(
-        &mut self,
-        _cx: &mut Cx<Self::Effect>,
-        _new_identity: bool,
-        _can_move: bool,
-    ) -> Result<()> {
+    /// The sender's phone has new keys.
+    fn noticed(&mut self, _cx: &mut Cx<Self::Effect>) -> Result<()> {
         Ok(())
     }
 
@@ -148,6 +148,23 @@ pub trait App {
         Ok(())
     }
 
+    /// The op of [kind] for [message] will never get there: undo it.
+    fn failed(
+        &self,
+        _db: &Connection,
+        _op_id: &str,
+        _kind: &str,
+        _message: &str,
+        _now: i64,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// [message] was to ourselves: sent, and read too.
+    fn kept(&self, _db: &Connection, _message: &str, _now: i64) -> Result<()> {
+        Ok(())
+    }
+
     /// [user]'s keys turned out to be new as we wrote to them.
     fn new_identity(&self, _db: &Connection, _user: &str, _now: i64) -> Result<()> {
         Ok(())
@@ -173,8 +190,19 @@ pub struct Store<A: App> {
     db: Connection,
     me: Arc<Me>,
     pub app: A,
-    /// Ops the server turned down: due, but for the app ([`Store::answered`]).
-    refused: HashSet<String>,
+    /// Ops the server wants us signed in again for: due, but for the app.
+    for_app: HashSet<String>,
+    sending: outbox::Sending,
+    /// Whose keys the app is asking the server for.
+    asking: BTreeSet<String>,
+    /// Who takes the new encryption, and is still written to in the old one
+    /// (§6a.9): their keys are worth a question.
+    moving: BTreeSet<String>,
+    /// Whose keys did not bear that out. Not asked again while this runs.
+    staying: HashSet<String>,
+    log: Vec<String>,
+    /// The tables written to, as SQLite says.
+    changed: Arc<Mutex<BTreeSet<String>>>,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -227,7 +255,7 @@ impl<A: App> Store<A> {
     /// storage.
     pub fn open(path: &Path, user: &str, device: &str, key: [u8; 32], app: A) -> Result<Self> {
         // no CREATE: a missing file is the app's to make
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
@@ -246,6 +274,14 @@ impl<A: App> Store<A> {
                 known: A::SCHEMA,
             });
         }
+        let changed = Arc::new(Mutex::new(BTreeSet::new()));
+        let tables = changed.clone();
+        db.update_hook(Some(move |_, _: &str, table: &str, _| {
+            let mut tables = tables.lock().unwrap_or_else(PoisonError::into_inner);
+            if !tables.contains(table) {
+                tables.insert(table.to_string());
+            }
+        }))?;
         Ok(Store {
             db,
             me: Arc::new(Me {
@@ -254,8 +290,20 @@ impl<A: App> Store<A> {
                 cipher: RecordCipher::new(user, key),
             }),
             app,
-            refused: HashSet::new(),
+            for_app: HashSet::new(),
+            sending: Default::default(),
+            asking: Default::default(),
+            moving: Default::default(),
+            staying: Default::default(),
+            log: vec![],
+            changed,
         })
+    }
+
+    /// The tables changed since the last time, for what is on screen.
+    pub fn take_changed(&mut self) -> Vec<String> {
+        let mut changed = self.changed.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *changed).into_iter().collect()
     }
 
     /// The app at its own tables. [work] gets this phone's user too.
@@ -266,8 +314,7 @@ impl<A: App> Store<A> {
         work(&mut self.app, &mut self.db, &self.me.user)
     }
 
-    /// What the encryption keeps, for what goes past the queue: a new session
-    /// with someone whose keys were fetched.
+    /// What the encryption keeps, for what goes past the queue.
     pub fn with_keys<T>(&mut self, work: impl FnOnce(&mut Keys) -> Result<T>) -> Result<T> {
         let tx = self.db.transaction()?;
         let done = work(&mut Keys {
@@ -276,6 +323,48 @@ impl<A: App> Store<A> {
         })?;
         tx.commit()?;
         Ok(done)
+    }
+
+    /// This phone's keys, to be published ([`crypto::own_keys`]), with the one for
+    /// the new encryption: who sees it writes to us in that (§6a.9).
+    pub fn own_keys(&mut self, now: i64, more: bool) -> Result<(Bundle, Vec<OnceKey>)> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut records = Keys {
+            db: &tx,
+            cipher: &self.me.cipher,
+        };
+        let mut made = crypto::own_keys(&mut records, now, more)?;
+        let time = UNIX_EPOCH + Duration::from_millis(now as u64);
+        made.0.quantum = Some(crypto::quantum_key(&mut records, time)?);
+        tx.commit()?;
+        Ok(made)
+    }
+
+    /// What we and [user] can compare ([`crypto::safety_number`]).
+    pub fn safety_number(&mut self, user: &str) -> Result<Option<String>> {
+        let me = self.me.user.clone();
+        self.with_keys(|keys| Ok(crypto::safety_number(keys, &me, user)?))
+    }
+
+    /// What we sent before [cutoff], as long as the server keeps it, and what has
+    /// timed out cannot be asked for any more.
+    pub fn forget_sent(&mut self, cutoff: i64, now: i64) -> Result<()> {
+        let keys = Keys {
+            db: &self.db,
+            cipher: &self.me.cipher,
+        };
+        let stale = resend::stale(&keys, cutoff, now)?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        self.with_keys(|keys| {
+            for op in &stale {
+                keys.remove("sent", op)?;
+            }
+            Ok(())
+        })
     }
 
     /// §10.6: the newest server time among the ops handled, where the next

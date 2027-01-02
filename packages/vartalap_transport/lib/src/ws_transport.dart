@@ -451,7 +451,7 @@ class WsTransport implements Transport {
 
     Uint8List bytes;
     try {
-      bytes = opFrame(frame).writeToBuffer();
+      bytes = opBytes(frame);
     } on FormatException {
       // An id the wire cannot carry (decision 218): what the server would
       // refuse, so the op fails rather than retrying forever.
@@ -636,6 +636,9 @@ class WsTransport implements Transport {
 /// server derives the sender from the op id and stamps the rest on
 /// fanout (decision 218). Throws [FormatException] for an id the wire
 /// cannot carry.
+Uint8List opBytes(OutboundFrame frame) =>
+    frame.whole ?? opFrame(frame).writeToBuffer();
+
 pb.WsEnvelope opFrame(OutboundFrame frame) => pb.WsEnvelope(
       type: pb.WsType.WS_OP,
       ops: pb.EnvelopeBatch(envelopes: [

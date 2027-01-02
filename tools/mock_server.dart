@@ -1849,7 +1849,8 @@ class MockServer {
       'devices': [
         for (final MapEntry(:key, :value)
             in (state.deviceKeys[userId] ?? {}).entries)
-          publicBundle(key, value)
+          publicBundle(key, value,
+              quantum: req.uri.queryParameters['quantum'] == 'true')
       ]
     });
   }
@@ -1857,8 +1858,21 @@ class MockServer {
   Future<void> _handleClaimKeys(HttpRequest req, String userId) async {
     if (_authenticate(req) == null) return;
     final body = await _readJsonBody(req);
+    final quantum = body['quantum'] == true;
+    if (body['deviceId'] == null) {
+      // a key of each of their phones (decision 401)
+      await _enrollIfSimulated(userId);
+      _respondJson(req, 200, {
+        'devices': [
+          for (final device in [...?state.deviceKeys[userId]?.keys])
+            claimKeys(state.deviceKeys, userId, device, null, quantum: quantum)
+        ]
+      });
+      return;
+    }
     final claimed = claimKeys(state.deviceKeys, userId,
-        body['deviceId'] as String, body['generation'] as String);
+        body['deviceId'] as String, body['generation'] as String,
+        quantum: quantum);
     if (claimed == null) {
       _respondJson(req, 404, {
         'error': {
@@ -3663,7 +3677,7 @@ class MockServer {
     final opId = uuidText(ask.sublist(0, 16));
     final channelId =
         ask.length == 32 ? uuidText(ask.sublist(16)) : env.channelId;
-    final sent = await crypto.takeForResend(opId);
+    final sent = (await crypto.takeForResend(opId))?.op;
     if (sent == null || sent['ch'] != channelId) return;
     await crypto.resetSession(env.senderUserId, env.senderDeviceId);
     _fanoutPeerChatPayload(

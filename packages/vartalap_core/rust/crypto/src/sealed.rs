@@ -38,7 +38,7 @@ const GROUP_KEY: u8 = 0x4b;
 const SIGNAL_GROUP_KEY: u8 = 0x4c;
 
 /// Which of the two encryptions is in use with a phone (decision 396).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Version {
     /// Ours, as in the Dart code.
     Old,
@@ -294,12 +294,26 @@ pub fn session_device(records: &impl Records, user: &str) -> Result<Option<Strin
     Ok(version(records, user, &device)?.map(|_| device))
 }
 
-/// [user]'s phone [device] could not open what we sent: the next message to it
-/// starts a new session.
-pub fn reset_session(records: &mut impl Records, user: &str, device: &str) -> Result<()> {
+/// [user]'s phone [device] could not open what we sent at [sent]: the next message
+/// to it starts a new session. Once is enough for all that went before: they may
+/// ask for hundreds, and with a session for each they would lose the good ones.
+pub fn reset_session(
+    records: &mut impl Records,
+    user: &str,
+    device: &str,
+    sent: i64,
+    now: i64,
+) -> Result<()> {
     let to = address(user, device);
+    let last = records.read("session_reset", &to)?;
+    let last = last.and_then(|at| std::str::from_utf8(&at).ok()?.parse().ok());
+    // one from the future: the clock was set back
+    if last.is_some_and(|last| sent < last && last <= now) {
+        return Ok(());
+    }
     session::archive(records, &to)?;
     signal::archive(records, &to)?;
+    records.write("session_reset", &to, now.to_string().as_bytes())?;
     records.write("peer_device", user, device.as_bytes())
 }
 
@@ -469,8 +483,12 @@ pub fn drop_group_key(
     group: &str,
     user: &str,
     device: &str,
+    version: Version,
 ) -> Result<()> {
-    records.remove("sender_key", &group::name(group, user, device))
+    match version {
+        Version::Old => records.remove("sender_key", &group::name(group, user, device)),
+        Version::New => signal::drop_group(records, uuid(group)?, &address(user, device)),
+    }
 }
 
 /// The 1:1 payload that hands a member our key for the group, made if there

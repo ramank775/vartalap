@@ -22,7 +22,7 @@ mod signal;
 mod tests;
 
 pub use devices::{accept_devices, devices, sign_devices, Device};
-pub use keys::create_keys;
+pub use keys::{own_keys, OnceKey};
 pub use records::RecordCipher;
 pub use sealed::{
     applied, could_move, drop_group_key, group_key, open, reset_session, seal_devices, seal_dm,
@@ -30,7 +30,7 @@ pub use sealed::{
     Version,
 };
 pub use session::Bundle;
-pub use signal::{quantum_key, QuantumKey};
+pub use signal::{quantum_key, safety_number, QuantumKey};
 
 /// Where the crypto records are kept: the Dart side's `e2ee_records` table,
 /// plaintext here, encrypted by [`RecordCipher`] on the way to the disk.

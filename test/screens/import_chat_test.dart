@@ -112,8 +112,11 @@ void main() {
   }
 
   /// sqflite_ffi, isolates and files answer on the real event loop.
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 8; i++) {
+  /// [until]: longer on a busy machine, until it is there.
+  Future<void> settle(WidgetTester tester, [Finder? until]) async {
+    for (var i = 0;
+        i < 8 || (i < 80 && until != null && until.evaluate().isEmpty);
+        i++) {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 60)));
@@ -173,7 +176,7 @@ void main() {
         'Ravi');
 
     await tester.tap(find.text('Import'));
-    await settle(tester);
+    await settle(tester, find.textContaining('Imported from WhatsApp.'));
     expect(find.byType(ChatScreen), findsOneWidget);
     expect(find.text('Imported 5 messages'), findsOneWidget);
     expect(find.textContaining('Imported from WhatsApp.'), findsOneWidget);

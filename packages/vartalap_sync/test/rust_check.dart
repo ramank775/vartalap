@@ -90,7 +90,8 @@ Future<void> against(InboundReceiver r, Map<String, Object?> job,
       expect(got, want, reason: 'Rust, after $job');
       if (effects == null || refused != null) return;
       final unnamed = (answer['effects'] as List)
-        ..removeWhere((e) => (e as String).startsWith('Unnamed'));
+        // names and the gallery: the app finds out by itself
+        ..removeWhere((e) => (e as String).startsWith(RegExp('Unnamed|Media')));
       expect(unnamed, effects, reason: 'Rust tells the app, of $job');
     });
   }

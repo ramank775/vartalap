@@ -592,6 +592,16 @@ class AuthClient implements AuthTokenProvider {
     return result;
   }
 
+  /// What the Rust core asks of the server: a GET, or a POST of [body].
+  Future<(int, List<int>)> ask(String path, String? body) async {
+    final uri = baseUrl.resolve(path);
+    final headers = _authHeaders();
+    final resp = body == null
+        ? await _client.get(uri, headers: headers)
+        : await _client.post(uri, headers: headers, body: body);
+    return (resp.statusCode, resp.bodyBytes);
+  }
+
   String _deviceKeysPath(String userId) {
     if (!RegExp(r'^[0-9a-f]{9}$').hasMatch(userId)) {
       throw const FormatException('Invalid device-key userId');

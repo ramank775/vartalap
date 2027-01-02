@@ -6,6 +6,7 @@ import 'package:vartalap_transport/vartalap_transport.dart';
 
 import 'backoff.dart';
 import 'clock.dart';
+import 'core_sender.dart';
 
 /// Outbound-op scheduler per SPIKE_B_SYNC.md §5.
 ///
@@ -100,6 +101,44 @@ class SyncScheduler {
   /// dead-letters; it never goes out in plaintext. Unset: as they are.
   Future<List<int>> Function(OutboundOpRow op, String? peer)? seal;
 
+  /// Has the Rust core send what goes over the socket, once [core] has the
+  /// account open: until then that waits. If it does not open, or breaks, the
+  /// flows here send it as before. REST ops and uploads are theirs anyway. To
+  /// be called before [start].
+  void sendBy(Future<AskCore> core, AskServer server) {
+    _coreOpening = true;
+    unawaited(_track(() async {
+      try {
+        final ask = await core;
+        _core = CoreSender(
+          core: ask,
+          server: server,
+          store: store,
+          wire: wsTransport,
+          clock: clock,
+          signedIn: () => !_authPaused,
+          onAuthFailure: _signedOut,
+          onBroken: () {
+            print('SyncScheduler: going on without the core');
+            _core = null;
+            tickSoon();
+          },
+        );
+      } catch (e) {
+        print('SyncScheduler: the core did not open: $e');
+      }
+      _coreOpening = false;
+      tickSoon();
+    }()));
+  }
+
+  CoreSender? _core;
+  bool _coreOpening = false;
+
+  /// What an earlier run left in flight is found. Until then the core waits:
+  /// what it sends would be taken for that, and go twice.
+  bool _swept = false;
+
   /// Fires whenever an outbound op gets an ACK_AUTH_FAILURE. The auth
   /// layer subscribes and triggers a session refresh; on success it
   /// calls [resumeAfterAuthRefresh] which flips [_authPaused] back to
@@ -134,7 +173,10 @@ class SyncScheduler {
     if (_running) return;
     _running = true;
     _wsAckSub = wsTransport.acks.listen(
-      (ack) => _track(_onAck(ack)),
+      (ack) => switch (_core) {
+        final core? => core.onAck(ack),
+        null => _track(_onAck(ack)),
+      },
       onError: (_) {},
     );
     _restAckSub = restTransport.acks.listen(
@@ -157,7 +199,8 @@ class SyncScheduler {
     for (final t in [wsTransport, restTransport]) {
       _stateSubs.add(t.state.listen(
         (s) {
-          if (s == TransportState.connected) tickSoon();
+          // the core has to know of a lost connection too
+          if (s == TransportState.connected || _core != null) tickSoon();
         },
         onError: (_) {},
       ));
@@ -176,6 +219,7 @@ class SyncScheduler {
       await store.markOpRetrying(
           opId: op.opId, nextRetryAt: now, reason: 'orphaned_in_flight');
     }
+    _swept = true;
     // Not waited for: it may ask the server for keys, and the app's first
     // screen waits for this start.
     unawaited(_track(_dispatchOnce()));
@@ -200,6 +244,7 @@ class SyncScheduler {
       await s.cancel();
     }
     _stateSubs.clear();
+    await _core?.stop();
     // Drain whatever was in flight when the flip happened. We snapshot
     // because a completing item removes itself from [_inFlight] via
     // the whenComplete in [_track], so the set mutates as we await.
@@ -237,6 +282,7 @@ class SyncScheduler {
   // ---------------------------------------------------------------------
 
   Future<void> _dispatchOnce() async {
+    if (_running && _swept) unawaited(_core?.run());
     // Single-flight: if a pass is already selecting/sending, don't
     // start a second overlapping SELECT — it would see the same rows
     // the running pass hasn't flipped to `in_flight` yet. Just ask the
@@ -260,6 +306,10 @@ class SyncScheduler {
         if (!_running) return;
         for (final op in dispatchable) {
           if (!_running) return;
+          if (op.transport == OpTransport.ws &&
+              (_coreOpening || _core != null)) {
+            continue;
+          }
           await _dispatchOne(op);
         }
       } while (_dispatchAgain);
@@ -353,6 +403,7 @@ class SyncScheduler {
           frameClass: frameClassOf(op),
           wakes: live?.wakes,
           ttlSec: ttlSecOf(op),
+          again: op.retryOf != null,
         ),
       ],
     );
@@ -492,6 +543,11 @@ class SyncScheduler {
       nextRetryAt: clock.nowMs(),
       reason: 'auth_failure',
     );
+    _signedOut();
+  }
+
+  void _signedOut() {
+    _authPaused = true;
     if (!_authFailures.isClosed) _authFailures.add(null);
   }
 

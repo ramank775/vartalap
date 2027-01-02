@@ -83,6 +83,33 @@ object PushInbox {
         app = listen(messenger)
     }
 
+    /** Set by MainActivity. */
+    @Volatile
+    var onScreen = false
+
+    /** A wake or a button stored something: the app, if it runs, may have read
+     *  its database before. Main thread only. */
+    fun stored() {
+        app?.invokeMethod("stored", null)
+    }
+
+    /** Has the app do what a notification's button says. [taken]: whether it
+     *  will, once; false too for no word from it. Main thread only. */
+    fun toApp(action: String, channel: String, reply: String?, taken: (Boolean) -> Unit) {
+        var said = false
+        fun say(it: Boolean) {
+            if (!said) taken(it)
+            said = true
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ say(false) }, 2000)
+        val app = app ?: return say(false)
+        app.invokeMethod("act", listOf(action, channel, reply), object : MethodChannel.Result {
+            override fun success(result: Any?) = say(result == true)
+            override fun error(code: String, message: String?, details: Any?) = say(false)
+            override fun notImplemented() = say(false)
+        })
+    }
+
     /**
      * Deals with a wake without Flutter ([NativeWake]) if no engine is there to:
      * one that runs already is as quick, and the app on screen shows what came.
@@ -93,7 +120,7 @@ object PushInbox {
         val done = NativeWake.run(context.applicationContext) ?: return false
         Handler(Looper.getMainLooper()).post {
             // the app may have been opened meanwhile, and not know of it
-            app?.invokeMethod("stored", null)
+            stored()
             if (done.media.length() > 0) ensureReader(context, "--gallery=${done.media}")
         }
         return true

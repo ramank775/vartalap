@@ -14,6 +14,10 @@ pub struct Cx<'a, E> {
     pub now: i64,
     /// What is left to do once it is stored.
     pub effects: Vec<E>,
+    /// For the tester log.
+    pub log: Vec<String>,
+    /// [`Opened::can_move`].
+    can_move: bool,
 }
 
 impl<E> Cx<'_, E> {
@@ -42,14 +46,15 @@ pub enum Opening {
     Read { payload: Vec<u8>, retry_of: String },
     /// Something for the encryption itself, dealt with.
     Taken,
-    /// It will never open here.
-    Never,
+    /// It will never open here, and why.
+    Never(String),
 }
 
 /// An [`Opening`], and what it showed of the sender's phone.
 pub struct Opened {
     pub what: Opening,
     pub new_identity: bool,
+    /// It takes the new encryption, as we do, and we write to it in the old one.
     pub can_move: bool,
 }
 
@@ -91,14 +96,25 @@ impl<A: App> Store<A> {
             env: env.clone(),
             now,
             effects: vec![],
+            log: vec![],
+            can_move: false,
         };
         apply(&mut self.app, &mut cx, open)?;
         if self.app.is_seen(&cx)? {
             resend::applied(&tx, &self.me, env)?;
         }
         self.app.finish(&mut cx)?;
-        let effects = cx.effects;
+        let Cx {
+            effects,
+            log,
+            can_move,
+            ..
+        } = cx;
         tx.commit()?;
+        self.log.extend(log);
+        if can_move && !self.staying.contains(&env.sender_user) {
+            self.moving.insert(env.sender_user.clone());
+        }
         Ok(effects)
     }
 }
@@ -112,6 +128,7 @@ fn apply<A: App, O: Into<Opened>>(
     if env.channel_id.is_empty() || env.op_id.is_empty() || env.payload.is_empty() {
         return Ok(());
     }
+    let op = format!("channel={} op_id={}", env.channel_id, env.op_id);
     let by_server = env.payload[0] == SERVER_EVENT;
     if env.ephemeral {
         if by_server {
@@ -134,22 +151,32 @@ fn apply<A: App, O: Into<Opened>>(
     if is_dm(&env.channel_id) {
         let sender = &env.sender_user;
         if sender.is_empty() || dm_channel(cx.me, sender) != env.channel_id {
+            cx.log.push(format!(
+                "InboundReceiver: dropping {op}, whose chat is not ours with its sender"
+            ));
             return Ok(());
         }
     } else if !app.knows_group(cx)? {
         // not ours to see, so there is nowhere to store it
+        cx.log.push(format!(
+            "InboundReceiver: dropping {op}, of an unknown group"
+        ));
         return Ok(());
     }
     // Opened before a chat is made: a group key never makes one.
     let opened = open(app, cx.db, &env)?.into();
-    if opened.new_identity || opened.can_move {
-        app.noticed(cx, opened.new_identity, opened.can_move)?;
+    if opened.new_identity {
+        app.noticed(cx)?;
     }
+    cx.can_move = opened.can_move;
     match opened.what {
         Opening::Read { payload, retry_of } => app.received(cx, &payload, &retry_of),
         Opening::Taken => Ok(()),
-        Opening::Never => {
+        Opening::Never(why) => {
             if app.unopened(cx)? {
+                let line =
+                    format!("InboundReceiver: cannot decrypt {op} ({why}); asking for a re-send");
+                cx.log.push(line);
                 resend::ask_again(cx.db, cx.me, &env, cx.now)?;
             }
             Ok(())

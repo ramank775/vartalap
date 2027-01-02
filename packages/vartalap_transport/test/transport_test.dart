@@ -572,6 +572,59 @@ void main() {
           reason: 'could not ask is not the same as nothing new');
     });
 
+    test('a quicker way to the page is tried first, until it lets us down',
+        () async {
+      var asked = 0;
+      server.handler = (req) async {
+        asked++;
+        await req.response.close(); // an empty page
+      };
+      final transport = RestTransport(
+        baseUrl: server.uri,
+        auth: _FakeAuth('acc-pull'),
+      );
+      addTearDown(transport.dispose);
+      var tried = 0;
+      Future<({Uint8List page, bool again})?> Function() way =
+          () async => (page: pb.PendingPage(more: true).writeToBuffer(), again: true);
+      transport.quicker = (since, headers) {
+        tried++;
+        expect(since, 7);
+        expect(headers, {'Authorization': 'Bearer acc-pull'});
+        return way();
+      };
+      final page = await transport.pullPendingSync(since: 7);
+      expect((page!.more, page.again, asked), (true, true, 0));
+
+      // it could not, or failed: our own way, and it gets another chance
+      way = () async => null;
+      final own = await transport.pullPendingSync(since: 7);
+      expect((own!.more, own.again, asked), (false, false, 1));
+      way = () => Future.error(StateError('no core'));
+      for (var i = 0; i < 5; i++) {
+        expect(await transport.pullPendingSync(since: 7), isNotNull);
+      }
+      expect((asked, tried), (6, 4), reason: 'three in a row, then no more');
+    });
+
+    test('with no network at all it is not the quicker way that fails',
+        () async {
+      final transport = RestTransport(
+        baseUrl: Uri.parse('http://127.0.0.1:1'),
+        auth: _FakeAuth('acc-pull'),
+      );
+      addTearDown(transport.dispose);
+      var tried = 0;
+      transport.quicker = (_, __) async {
+        tried++;
+        return null;
+      };
+      for (var i = 0; i < 5; i++) {
+        expect(await transport.pullPendingSync(since: 7), isNull);
+      }
+      expect(tried, 5);
+    });
+
     test('classifyHttpStatus maps across the §8.1 table', () {
       expect(classifyHttpStatus(200), isA<AckSuccess>());
       expect(classifyHttpStatus(201), isA<AckSuccess>());

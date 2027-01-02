@@ -292,29 +292,26 @@ class SignalStores
 /// its unused one-time prekeys (AUTH_CONTRACT §17.1) and tops the server
 /// up when it runs low. Idempotent; run at account open and once the
 /// username lands (the key routes sit behind the §2.4 username gate).
+/// [core] makes them in the same records, with `more` a further batch of
+/// one-time ones; null if it cannot, and then they are made here.
 Future<void> ensureKeysPublished(
   Database db,
   E2eeRecordStore records,
   AuthClient client, {
   int batch = 100,
   int low = 20,
+  Future<E2eeKeyUpload?> Function({required bool more})? core,
 }) async {
-  final upload = await db.transaction((txn) async {
-    final stores = SignalStores(records.forTransaction(txn));
-    if (!await stores.hasIdentity()) {
-      await stores.createIdentity();
-      await stores.addPreKeys(batch);
-    } else {
-      await stores.rotateSignedPreKey();
-    }
-    return stores.upload(newest: batch);
-  });
-  final published = await client.publishDeviceKeys(upload);
+  Future<E2eeKeyUpload> keys({required bool more}) async =>
+      await core?.call(more: more) ??
+      await db.transaction((txn) async {
+        final stores = SignalStores(records.forTransaction(txn));
+        final none = !await stores.hasIdentity();
+        none ? await stores.createIdentity() : await stores.rotateSignedPreKey();
+        if (none || more) await stores.addPreKeys(batch);
+        return stores.upload(newest: batch);
+      });
+  final published = await client.publishDeviceKeys(await keys(more: false));
   if (published.preKeyCount >= low) return;
-  final more = await db.transaction((txn) async {
-    final stores = SignalStores(records.forTransaction(txn));
-    await stores.addPreKeys(batch);
-    return stores.upload(newest: batch);
-  });
-  await client.publishDeviceKeys(more);
+  await client.publishDeviceKeys(await keys(more: true));
 }

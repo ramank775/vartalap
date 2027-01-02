@@ -2462,6 +2462,11 @@ signed-prekey-only initialization is possible; never substitute plaintext).
 A missing device or stale generation returns `404 KEYS_NOT_FOUND`; refetch the
 directory and apply the identity-trust policy before trying another generation.
 
+Without `deviceId` and `generation` (decision 401) it takes a key of each device
+the account has, in one request, and answers `{"devices": [<bundle with preKey>]}`,
+empty when none has keys: a first message needs no directory read before it. A
+server from before that answers `400`, and the client does the two requests.
+
 Directory reads and claims share budgets of 1000 requests/account/hour and
 2000 requests/IP/hour. Exceeded publication/read budgets return
 `429 RATE_LIMITED`. The limits use the service's configured cache backend.
