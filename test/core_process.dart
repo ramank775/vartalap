@@ -8,6 +8,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:vartalap_store/vartalap_store.dart';
+
 final _app = Platform.environment['RUST_APP'] ??
     'packages/vartalap_core/rust/target/debug/examples/app';
 
@@ -17,6 +19,14 @@ final String? skipCore =
     File(_app).existsSync() || Platform.environment['CI'] == 'true'
         ? null
         : 'cargo build --examples in packages/vartalap_core/rust';
+
+/// [store], waiting about 5 s for the core's lock, as the app does. `flutter test`
+/// runs with Dart's profiler: its signals end each of SQLite's short sleeps
+/// early, and of the app's 5 s only some 80 ms are left.
+Future<ChatStore> patient(ChatStore store) async {
+  await store.db.execute('PRAGMA busy_timeout = 300000');
+  return store;
+}
 
 class CoreProcess {
   final Process _process;

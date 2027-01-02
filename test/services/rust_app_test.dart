@@ -114,7 +114,8 @@ class OpenApp {
       AskCore Function(AskCore core)? broken}) async {
     final store = path == null
         ? phone.store
-        : await ChatStore.open(path: path, selfUserId: phone.user);
+        : await patient(
+            await ChatStore.open(path: path, selfUserId: phone.user));
     final line = Line(phone, server, up: up);
     final scheduler = SyncScheduler(
         store: store,

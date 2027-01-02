@@ -2201,7 +2201,8 @@ class _Harness {
       _keepers[uri] ??= await databaseFactoryFfi.openDatabase(uri,
           options: OpenDatabaseOptions(singleInstance: false));
     }
-    store = await ChatStore.open(path: uri, selfUserId: userId);
+    store =
+        await patient(await ChatStore.open(path: uri, selfUserId: userId));
     final records = this.records =
         await authService.openCryptoRecords(store.db, userId);
     await store.initSyncPointer(freshSyncPointer(authClient.signedInAt));

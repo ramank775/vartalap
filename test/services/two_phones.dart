@@ -27,6 +27,8 @@ import 'package:vartalap_store/vartalap_store.dart';
 import 'package:vartalap_sync/vartalap_sync.dart';
 import 'package:vartalap_transport/vartalap_transport.dart';
 
+import '../core_process.dart';
+
 final kReceive = Platform.environment['RUST_RECEIVE'] ??
     'packages/vartalap_core/rust/target/debug/examples/receive';
 const kGroup = '0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001';
@@ -90,7 +92,8 @@ class Phone {
     final key =
         Uint8List.fromList(List.generate(32, (_) => random.nextInt(256)));
     final path = '${dir.path}/$user.db';
-    final store = await ChatStore.open(path: path, selfUserId: user);
+    final store =
+        await patient(await ChatStore.open(path: path, selfUserId: user));
     await E2eeRecordStore.createSchema(store.db);
     final records =
         E2eeRecordStore(store.db, accountId: user, wrappingKey: key);
